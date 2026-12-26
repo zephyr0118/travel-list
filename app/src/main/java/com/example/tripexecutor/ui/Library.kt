@@ -66,19 +66,24 @@ fun TripEntity.span():String {
     val z=endDate?.replace("-",".") ?: return a
     return if(z==a) a else a+"  –  "+if(a.take(4)==z.take(4))z.takeLast(5) else z
 }
+@Composable private fun DeleteTripButton(vm:MainViewModel,trip:TripEntity) {
+    IconButton(onClick={vm.requestDeletion(trip)},modifier=Modifier.size(48.dp)) {
+        Icon(Icons.Rounded.DeleteOutline,"删除旅行，"+trip.name,tint=Sub)
+    }
+}
+
 @Composable fun Library(vm:MainViewModel,trips:List<TripEntity>,b:Book?) {
     var archive by rememberSaveable { mutableStateOf(false) }
     var search by rememberSaveable { mutableStateOf(false) }
     var q by rememberSaveable { mutableStateOf("") }
-    val shelf=remember{vm.context.getSharedPreferences("home05",0)}
-    var pinned by remember{mutableStateOf(shelf.getString("pin",null))}
+    val pinned=vm.pinnedTrip
     val todayKey=vm.journeyClock.instant().atZone(ZoneId.systemDefault()).toLocalDate().toString()
     val primary=remember(trips,pinned,todayKey){
         val active=trips.filterNot{it.archived}
         active.find{it.id==pinned} ?: active.filter{it.startDate!=null && (it.endDate ?: it.startDate)>=todayKey}
             .minByOrNull{it.startDate.orEmpty()} ?: active.firstOrNull()
     }
-    val main=b?.trip?.takeUnless { it.archived }
+    val main=b?.trip?.takeIf { row -> !row.archived && trips.any{it.id==row.id} }
     val places=remember(trips,archive,main,q,search){trips.filter { it.archived==archive && (if(search) ("${it.name} ${it.cities} ${it.startDate.orEmpty()}").contains(q.trim(),true) else it.id!=main?.id) }}
     LaunchedEffect(primary?.id,archive,search){
         if(!archive && !search && primary!=null && primary.id!=vm.chosen.value)vm.choose(primary.id)
@@ -121,9 +126,10 @@ fun TripEntity.span():String {
                     Column(Modifier.padding(17.dp)){
                         Row(verticalAlignment=Alignment.CenterVertically){
                             Box(Modifier.weight(1f)){Head(main.name,21)}
-                            IconButton(onClick={pinned=main.id.takeUnless{it==pinned};shelf.edit().putString("pin",pinned).apply()}){
+                            IconButton(onClick={vm.pinTrip(main.id.takeUnless{it==pinned})}){
                                 Icon(Icons.Rounded.PushPin,if(pinned==main.id)"取消置顶" else "置顶",tint=if(pinned==main.id)Blue else Sub)
                             }
+                            DeleteTripButton(vm,main)
                         }
                         Caption(main.span()+"   ·   "+b.days.size+" 天",Ink)
                         val towns=b.days.mapNotNull{it.primaryCity}.distinct()
@@ -177,11 +183,12 @@ fun TripEntity.span():String {
         }
         items(places,key={it.id}) { t->
             Row(Modifier.fillMaxWidth().clickable {vm.choose(t.id);vm.go("日程")}.padding(horizontal=18.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
-                Picture(t.art(),Modifier.size(114.dp,79.dp).clip(Curve),t.cover());Space(15)
+                Picture(t.art(),Modifier.size(80.dp,72.dp).clip(Curve),t.cover());Space(12)
                 Column(Modifier.weight(1f)){Head(t.name,17);Gap(4);Caption((if(t.theme=="虚构演练")"示例  ·  " else "")+t.span())}
-                if(!archive)IconButton(onClick={pinned=t.id;shelf.edit().putString("pin",t.id).apply();vm.choose(t.id);search=false}){
+                if(!archive)IconButton(onClick={vm.pinTrip(t.id);vm.choose(t.id);search=false}){
                     Icon(Icons.Rounded.PushPin,"置顶"+t.name,tint=if(t.id==pinned)Blue else Sub)
                 }
+                DeleteTripButton(vm,t)
             }
         }
         item {

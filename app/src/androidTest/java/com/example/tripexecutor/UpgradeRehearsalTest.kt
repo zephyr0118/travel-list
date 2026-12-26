@@ -32,7 +32,7 @@ class UpgradeRehearsalTest {
         suspend fun waitDone()=withTimeout(60000L){while(update.busy)delay(100)}
         update.checkNow()
         waitDone()
-        check(update.offer?.versionCode==12)
+        check(update.offer?.versionCode==13)
         update.download()
         waitDone()
         check(update.ready)

@@ -3,9 +3,13 @@
 这是一个以本地数据为核心的 Android 旅行规划与当天执行 App。使用 Kotlin、Jetpack Compose、Room、Hilt、
 DataStore、Android Keystore、Coroutines/Flow 与 kotlinx.serialization。
 
-## 6.0.0
+## 6.0.1
 
-Android 包名 `com.example.tripexecutor`，版本码 11。最低 Android 8.0。原 Room v5 结构保持不变。
+首页主卡片和全部旅行列表提供删除按钮，归档页和全程页也支持删除。确认框显示旅行名称与出行日期。确认后可在底部提示消失前撤销最近一次删除，退出应用后无法恢复。
+
+应用不再设置 AI 每日次数、发送间隔或单次任务累计 Token 上限。模型输出长度由服务端决定。已保留授权提示、用量记录、重复调用防护、网络超时和服务商限流响应。
+
+Android 包名 `com.example.tripexecutor`，版本码 12。最低 Android 8.0。原 Room v5 结构保持不变。
 首页可直接描述旅行、使用系统语音输入或选择截图。AI 需要在个人设置中配置沿途授权，启用公开资料后，规划时可查询公开地点、天气和官方信息。搜索引用和地图地标不代表票务库存、实时通行或精确入口。资料不足时，请以现场公告及有效票据为准。
 
 - AI 主路径使用 gpt-6.3-astra、Chat SSE 和受控工具，资料查询使用独立 Responses 搜索。高级会话设置可查看已返回用量和清除统计。缺失用量不能按零计费，网关重放也不能推算为新增费用。

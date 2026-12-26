@@ -23,6 +23,17 @@ interface AppDao {
     suspend fun lastRevision(id: String, assistant: Boolean): Revision?
     @Query("SELECT EXISTS(SELECT 1 FROM revisions WHERE tripId=:id AND (:assistant=0 OR assistant=1))")
     fun canUndo(id:String,assistant:Boolean): Flow<Boolean>
+    @Query("SELECT * FROM revisions WHERE tripId=:id ORDER BY seq")
+    suspend fun historyForTrip(id:String):List<Revision>
+
+    // Abort the entire undo if another operation reused any original key.
+    @androidx.room.Insert
+    suspend fun restoreRemovedRows(
+        trip: TripEntity, days: List<DayEntity>, items: List<ItemEntity>,
+        checks: List<ChecklistEntity>, snapshots: List<TripPlaceSnapshotEntity>,
+        transit: List<TransitDetailEntity>, rates: List<ExchangeRateEntity>,
+        routes: List<RouteCacheEntity>, notes: List<Notebook>, revisions: List<Revision>
+    )
     @Upsert suspend fun saveRevision(value: Revision)
     @Delete suspend fun removeRevision(value: Revision)
     @Query("DELETE FROM revisions WHERE tripId=:id AND seq NOT IN (SELECT seq FROM revisions WHERE tripId=:id ORDER BY seq DESC LIMIT 25)")

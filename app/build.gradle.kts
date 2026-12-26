@@ -15,8 +15,8 @@ android {
         applicationId = "com.example.tripexecutor"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "6.0.0"
+        versionCode = 12
+        versionName = "6.0.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
     }
@@ -44,7 +44,7 @@ android {
 // Isolated upgrade rehearsal only. Release numbering never follows a test flag.
 androidComponents.onVariants(androidComponents.selector().withBuildType("debug")) { variant ->
     if (providers.gradleProperty("upgradeFixture").orNull == "true") {
-        variant.outputs.forEach { it.versionCode.set(12); it.versionName.set("6.0.1") }
+        variant.outputs.forEach { it.versionCode.set(13); it.versionName.set("6.0.2") }
     }
 }
 

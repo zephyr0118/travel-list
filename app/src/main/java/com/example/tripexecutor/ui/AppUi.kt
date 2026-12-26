@@ -41,13 +41,21 @@ import java.io.File
     val id by vm.chosen.collectAsState()
     val b=book?.takeIf { it.trip.id==id }
     val page=vm.screen
-    val snack=remember(id) { SnackbarHostState() }
+    val snack=remember { SnackbarHostState() }
     val state=rememberSaveableStateHolder()
     val ctx=LocalContext.current
     BackHandler(page!="旅行" || vm.busy) { if(vm.busy) vm.cancel() else vm.back() }
     LaunchedEffect(vm,id) {
         vm.messages.collectLatest { text ->
             if(snack.showSnackbar(text,actionLabel=if("可撤销" in text) "撤销" else null,duration=SnackbarDuration.Short)==SnackbarResult.ActionPerformed && vm.chosen.value==id) vm.undo()
+        }
+    }
+    vm.deletion?.let { removed ->
+        LaunchedEffect(removed) {
+            snack.currentSnackbarData?.dismiss()
+            val response=snack.showSnackbar("已删除「"+removed.snapshot.data.trip.name.take(30)+"」",
+                actionLabel="撤销",duration=SnackbarDuration.Long)
+            vm.finishDeletion(removed,response==SnackbarResult.ActionPerformed)
         }
     }
     LaunchedEffect(vm) {
@@ -149,6 +157,25 @@ import java.io.File
             if(saved) state.SaveableStateProvider(if(page=="旅行") page else "$id/$page") { content() } else key(page) { content() }
         }
     }
+    vm.deleteTarget?.let { trip ->
+        AlertDialog(
+            onDismissRequest={if(!vm.saving)vm.requestDeletion(null)},
+            containerColor=C.surface,
+            icon={Icon(Icons.Rounded.DeleteOutline,null,tint=C.error)},
+            title={Text("删除旅行？")},
+            text={Column(Modifier.verticalScroll(rememberScrollState())){
+                Head(trip.name,18)
+                Caption(trip.span())
+                Gap(12)
+                Text("这趟旅行的行程、打卡、清单和旅行对话将一起删除。其他旅行和收藏不受影响。")
+            }},
+            dismissButton={TextButton(enabled=!vm.saving,onClick={vm.requestDeletion(null)}){Text("取消")}},
+            confirmButton={Button(enabled=!vm.saving,onClick=vm::confirmDeletion,
+                colors=ButtonDefaults.buttonColors(containerColor=C.error,contentColor=C.onError)){
+                Text(if(vm.saving)"正在删除…" else "确认删除")
+            }}
+        )
+    }
     vm.selectedNav?.let { s ->
         AlertDialog(containerColor=C.surface,onDismissRequest={vm.selectedNav=null},title={ Head("去哪里") },text={ Column {
             Caption(s.destination())
@@ -159,7 +186,6 @@ import java.io.File
 
 @Composable private fun Overview(vm:MainViewModel,b:Book) {
     val t=b.trip
-    var remove by remember { mutableStateOf(false) }
     val groups=remember(b) { b.items.groupBy { it.dayId } }
     val issues=remember(b) { b.issues() }
     fun day(d:DayEntity) {
@@ -248,9 +274,8 @@ import java.io.File
             Menu("另开一份比较","保留安排，清除完成、购票和实付状态") { vm.runAction { vm.choose(vm.repo.copyTrip(t.id,true)); vm.go("总览",true) } }
             Strip {
                 Action(if(t.archived) "取消归档" else "归档") { vm.change(b,listOf(Op("trip",t.id,mapOf("archived" to (!t.archived).toString()))),true) }
-                Action("删除旅行") { remove=true }
+                Action("删除旅行",Icons.Rounded.DeleteOutline) { vm.requestDeletion(t) }
             }
-            if(remove) Menu("确认删除整趟旅行？","此操作无法撤销，点此确认") { vm.runAction { b.items.forEach { vm.alarms.cancel(it.id) };vm.repo.deleteTrip(t.id);vm.chosen.value=vm.db.dao().getAllTrips().firstOrNull()?.id;vm.go("旅行",true) } }
         }
     }
 }

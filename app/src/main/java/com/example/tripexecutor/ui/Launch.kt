@@ -360,9 +360,9 @@ import androidx.compose.ui.draw.shadow
                     Text("允许查询公开地点和天气，按需使用联网搜索（可能计费）",fontSize=14.sp)
                 }
             }
-            if(scope!=null)Caption("可按需核对资料，每轮最多 10 次请求，其中最多 2 次联网搜索。遵循地图资料开关。")
-            else if(s.mode=="对话")Caption("先生成可编辑的草案，仅按缺项补充。开启公开资料后可联网搜索。受今日上限约束，可随时暂停。")
-            Caption("今日已请求 ${s.count} / ${s.limit} 次 · 按服务商计费")
+            if(scope!=null)Caption("根据需要核对资料，遵循地图资料开关。可随时停止。")
+            else if(s.mode=="对话")Caption("先生成可编辑的草案，仅按缺项补充。开启公开资料后可联网搜索。可随时停止。")
+            Caption("用量按服务商规则计费，可在会话偏好中查看统计。")
             if(s.configured && s.mode!="绘图" && s.mode!="导入" && s.images.isEmpty())Action("本趟持续允许",Icons.Rounded.DoneAll){s.submit(true)}
         }
     },confirmButton={Action(if(s.configured)"仅这次发送" else "去设置",filled=true){if(s.configured)s.submit(false)else{s.consent=false;vm.go("设置")}}},
@@ -374,11 +374,9 @@ import androidx.compose.ui.draw.shadow
     }},confirmButton={Action("新对话",filled=true){history=false;s.open(s.owner,vm.assistantTarget,fresh=true)}})
     if(setting){
         var pref by remember{mutableStateOf(s.thread.preferences)}
-        var max by remember{mutableStateOf(s.limit.toString())}
         var deleting by remember{mutableStateOf(false)}
         AlertDialog(onDismissRequest={setting=false},title={Head("会话偏好")},text={Column(Modifier.verticalScroll(rememberScrollState())){
             Field(pref,"本会话长期偏好",2){pref=it};Gap()
-            Field(max,"每日请求上限（所有会话）",numeric=true){max=it}
             val receipts=s.ledger.rows()
             Caption("今日 · "+receipts.filter{it.date==LocalDate.now().toString()}.summary())
             s.thread.turns.lastOrNull()?.let{t->
@@ -387,6 +385,6 @@ import androidx.compose.ui.draw.shadow
             Action("清除用量统计"){s.ledger.clear();setting=false}
             if(s.thread.consent.isNotBlank())Action("撤回持续授权"){s.update(s.thread.copy(consent=""));setting=false}
             Action(if(deleting)"确认清除此会话" else "清除会话"){if(deleting){s.erase();setting=false}else deleting=true}
-        }},confirmButton={Action("完成",filled=true,enabled=safeText(pref)&&max.toIntOrNull() in 1..500){s.cap(max.toInt());s.update(s.thread.copy(preferences=pref));setting=false}})
+        }},confirmButton={Action("完成",filled=true,enabled=safeText(pref)){s.update(s.thread.copy(preferences=pref));setting=false}})
     }
 }

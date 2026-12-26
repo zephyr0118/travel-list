@@ -37,10 +37,8 @@ internal class Ledger(ctx:Context){
     }
 }
 internal class TaskScope(val session:String=uuid(),val id:String=uuid(),val warm:Boolean=false,
-    val ledger:Ledger?=null,val charge:()->Unit={},val refresh:Boolean=false){
-    var requests=0
+    val ledger:Ledger?=null,val onSend:()->Unit={},val refresh:Boolean=false){
     var units=0
-    val soft get()=requests>=7 || units>=42000
     private val reads=mutableMapOf<String,CompletableDeferred<Answer>>()
     suspend fun once(key:String,read:suspend()->Answer):Answer{
         val deferred=CompletableDeferred<Answer>()
@@ -77,10 +75,8 @@ internal suspend fun Chat.send(body:JsonObject,stage:String,path:String="chat/co
     val streaming=body.str("stream")=="true"
     for(retry in 0..1) {
         val secret=key() ?: throw GatewayFailure("请先在设置中保存密钥")
-        if(task.requests>=10 || task.units>=60000)throw GatewayFailure("本轮已达预算，已有内容已保留")
         val rec=Receipt(task.session,task.id,stage,path,effort,bytes.size,retry=retry,warm=task.warm,refresh=task.refresh)
-        task.charge()
-        task.requests++
+        task.onSend()
         task.ledger?.record(rec)
         val start=System.nanoTime()
         fun elapsed()=(System.nanoTime()-start)/1000000

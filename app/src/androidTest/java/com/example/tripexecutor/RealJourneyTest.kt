@@ -38,13 +38,12 @@ class RealJourneyTest {
    check(p()){"Timed out on ${vm.screen}"}
   }
   val s=vm.studio
-  val old=s.limit
   waitFor{vm.libraryReady && vm.config.value.aiProvider=="ALONG" && s.configured}
   val initial=vm.chosen.value
   val state=ctx.getSharedPreferences("live03",0)
   var id=state.getString("plan",null)
   var island=state.getString("route",null)
-  ui{vm.journeyClock=Clock.fixed(Instant.parse("2027-03-01T02:00:00Z"),ZoneId.of("Asia/Shanghai"));s.cap(500)}
+  ui{vm.journeyClock=Clock.fixed(Instant.parse("2027-03-01T02:00:00Z"),ZoneId.of("Asia/Shanghai"))}
   fun open(owner:String?,fresh:Boolean=false,focus:String?=null){
    if(owner!=null){
     ui{vm.choose(owner)}
@@ -221,6 +220,6 @@ class RealJourneyTest {
     }
     if(label=="L30"){ui{s.erase()};Thread.sleep(1200);check(runBlocking{vm.db.dao().notebooks(null)}.none{it.decode().turns.lastOrNull()?.at==result.at})}
    }
-  } finally{ui{s.cap(old);if(initial!=null)vm.choose(initial)};scenario.close()}
+  } finally{ui{if(initial!=null)vm.choose(initial)};scenario.close()}
  }
 }

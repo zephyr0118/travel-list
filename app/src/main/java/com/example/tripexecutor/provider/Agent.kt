@@ -49,8 +49,6 @@ internal suspend fun Chat.agent(ctx:Context,body:JsonObject,turn:Exchange,b:Book
     if(draw)return finish(send(body,"创作","images/generations").value)
     var packet=body
     val seen=mutableSetOf<Pair<String,String>>()
-    var searches=0
-    var inspected=0
     val online=ctx.publicInfoEnabled()
     suspend fun read(call:Invocation):String{
         val a=Json.parseToJsonElement(call.args).jsonObject
@@ -58,7 +56,6 @@ internal suspend fun Chat.agent(ctx:Context,body:JsonObject,turn:Exchange,b:Book
         if(place.isNotBlank())require(publicName(place))
         when(call.name){
             "inspect"->{
-                if(++inspected>6)return "已达查询预算，按已知资料规划"
                 require(a.keys.all{it in setOf("day","city","place","minutes","weather")})
                 val minutes=a["minutes"]?.jsonPrimitive?.int?.also{require(it in 1..720)}
                 val day=a["day"]?.jsonPrimitive?.int?.also{require(it in 1..60)}
@@ -84,9 +81,8 @@ internal suspend fun Chat.agent(ctx:Context,body:JsonObject,turn:Exchange,b:Book
                 val topic=a.str("topic")
                 require(topic in setOf("开放预约","交通入口","临时公告","内部路线"))
                 val date=a.str("date")?.let(LocalDate::parse)
-                if(turn.category=="导入" || !online || !ctx.publicInfoEnabled() || task.soft || searches>=2)return "未联网或已达研究预算，按建议标注"
+                if(turn.category=="导入" || !online || !ctx.publicInfoEnabled())return "未开启联网研究，按建议标注"
                 val question="$place $topic ${date ?: "常规政策"}"
-                searches++
                 val cache=ctx.getSharedPreferences("along-public-search-6",0)
                 val cacheKey="v1:"+task.session+":"+question
                 if(!task.refresh && System.currentTimeMillis()-cache.getLong(cacheKey+":time",0) in 0..3600000){
@@ -128,7 +124,8 @@ internal suspend fun Chat.agent(ctx:Context,body:JsonObject,turn:Exchange,b:Book
             progress(if(evidence.isEmpty())"未取得有效引用，将保留核对提醒" else "已取得 "+evidence.size+" 组来源 · 正在安排路线")
         }
     }
-    repeat(5){round->
+    var round=0
+    while(true){
         currentCoroutineContext().ensureActive()
         val answer=try{send(packet,"对话",chunk=::chunk)}catch(e:GatewayFailure){
             if(round!=0 || e.hint.takeLast(5) !in listOf("(400)","(422)"))throw e
@@ -138,6 +135,7 @@ internal suspend fun Chat.agent(ctx:Context,body:JsonObject,turn:Exchange,b:Book
             send(JsonObject(packet.minus("tools")+("messages" to messages)),"兼容",chunk=::chunk)
         }
         if(answer.calls.isEmpty())return finish(answer.value)
+        val previousCalls=seen.size
         val outputs=mutableListOf<String>()
         for(c in answer.calls){
             if(!seen.add(c.name to c.args)){
@@ -158,6 +156,7 @@ internal suspend fun Chat.agent(ctx:Context,body:JsonObject,turn:Exchange,b:Book
                 progress("已处理 "+seen.size+" 项资料请求 · "+(if(c.name=="research")"核对公开来源" else "匹配地点和时窗"))
             }
         }
+        if(seen.size==previousCalls)throw GatewayFailure("重复查询已停止，未修改行程")
         val messages=toolHistory(packet.getValue("messages").jsonArray,answer,outputs)
         if(round>=1 && answer.calls.none{it.name=="propose"} && b==null && turn.category=="对话" &&
             Regex("天|日游|安排行程|规划行程").containsMatchIn(turn.question) && !turn.question.previewOnly() && wantsDetails(turn.question)){
@@ -165,6 +164,6 @@ internal suspend fun Chat.agent(ctx:Context,body:JsonObject,turn:Exchange,b:Book
             packet=JsonObject(packet+("tool_choice" to choice))
         }
         packet=JsonObject(packet+("messages" to messages))
+        round++
     }
-    throw GatewayFailure("本轮查询已结束，未获得可安全应用的方案")
 }

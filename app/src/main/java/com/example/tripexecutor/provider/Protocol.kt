@@ -84,7 +84,7 @@ class StreamReader(private val model:String) {
 internal fun responsesBody(input:JsonArray,effort:String,stream:Boolean,search:Boolean,functions:JsonArray=JsonArray(emptyList()))=buildJsonObject{
     require(effort in listOf("low","medium","high","xhigh","max"))
     put("model",ASTRA);put("reasoning",buildJsonObject{put("effort",effort)})
-    put("max_output_tokens",2500);put("stream",stream)
+    put("stream",stream)
     put("tools",buildJsonArray{
         if(search)add(buildJsonObject{put("type","web_search")})
         functions.forEach{add(it)}

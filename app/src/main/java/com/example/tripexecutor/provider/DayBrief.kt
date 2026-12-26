@@ -110,7 +110,7 @@ internal fun StructuredItinerary.gaps(onlyDay:Int?=null)=days.flatMapIndexed{d,d
     }
 }
 
-internal suspend fun Chat.enrich(ctx:Context,reply:Exchange,allowed:()->Boolean,
+internal suspend fun Chat.enrich(ctx:Context,reply:Exchange,
                                 progress:(String)->Unit,partial:suspend(Exchange)->Unit,onlyDay:Int?=null):Exchange{
     var plan=reply.plan ?: return reply
     val notes=mutableListOf<String>()
@@ -133,7 +133,6 @@ internal suspend fun Chat.enrich(ctx:Context,reply:Exchange,allowed:()->Boolean,
     if(plan!=reply.plan)partial(snapshot())
     for(batch in plan.gaps(onlyDay).chunked(10)){
         currentCoroutineContext().ensureActive()
-        if(!allowed() || task.soft)break
         val data=batch.mapIndexed{i,g->
             "★"+(i+1)+" D"+(g.day+1)+" "+g.city+" "+g.item.title+" "+g.item.durationMinutes+"分 "+g.item.notes.orEmpty().take(160)+"；相邻 "+g.previous+" → "+g.next
         }

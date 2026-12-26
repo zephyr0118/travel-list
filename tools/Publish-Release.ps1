@@ -59,7 +59,7 @@ try {
     if((Get-FileHash $temp).Hash -ne $hash){throw 'OCI mismatch'}
    }finally{if(Test-Path -LiteralPath $temp){Remove-Item -LiteralPath $temp}}
   }
-  $live=Invoke-RestMethod "$api/releases/$ReleaseId" -Headers $h -Method Patch -Body '{"draft":false}' -ContentType application/json -MaximumRedirection 0
+  $live=Invoke-RestMethod "$api/releases/$ReleaseId" -Headers $h -Method Patch -Body (@{draft=$false;tag_name=$tag;target_commitish=$Commit;name=$r.name;body=$r.body}|ConvertTo-Json) -ContentType 'application/json; charset=utf-8' -MaximumRedirection 0
   $live.html_url
  }
 }finally{$auth.Clear();if($h){$h.Clear()}}

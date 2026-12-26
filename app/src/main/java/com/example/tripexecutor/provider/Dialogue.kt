@@ -78,7 +78,6 @@ fun conversationBody(model:String,chat:Conversation,question:String,book:Book?,t
         mode=="攻略" || Regex("跨城|[三四五六七八九十3-9]天|多城|冲突|换乘").containsMatchIn(question)->"high"
         else->"medium"
     })
-    put("max_completion_tokens",if(book==null && mode !in setOf("文稿","攻略")) 14000 else 4000)
     put("messages",buildJsonArray {
         fun message(role:String,value:String) { add(buildJsonObject { put("role",role);put("content",value) }) }
         message("system",CORE)
@@ -92,7 +91,7 @@ fun conversationBody(model:String,chat:Conversation,question:String,book:Book?,t
             message("assistant",t.answer.take(1400))
         }
         val text=buildString {
-            appendLine("模式 $mode · $now · 不授权定位 · 本轮最多5轮，优先交通和锁点")
+            appendLine("模式 $mode · $now · 不授权定位 · 优先交通和锁点，资料足够后及时提交")
             if(mode=="对话")clockEvidence(question)?.let{appendLine("时刻计算结果 $it")}
             appendLine("历史状态 "+(earlier.takeLast(8)+complete.drop(boundary)).joinToString{"#"+it.at+it.state})
             if(research.isNotBlank())appendLine("参考资料 "+research)

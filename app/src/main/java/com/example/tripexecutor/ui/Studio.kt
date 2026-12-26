@@ -43,13 +43,9 @@ class Studio(private val vm:MainViewModel) {
     private val dao=vm.db.dao()
     private val mutex=Mutex()
     internal val ledger=Ledger(vm.context)
-    private val prefs=vm.context.getSharedPreferences("studio-limits",0)
     private val provider get()=vm.config.value
     val destination get()="$ALONG · $ASTRA"
     val configured get()=runCatching {vm.keys.has("ALONG")}.getOrDefault(false)
-    val count get()=prefs.getInt(LocalDate.now().toString(),0)
-    var limit by mutableIntStateOf(prefs.getInt("limit",50))
-    fun cap(n:Int){limit=n.coerceIn(1,500);prefs.edit().putInt("limit",limit).apply()}
     fun open(trip:String?,focus:String?=null,text:String="",category:String="对话",send:Boolean=false,selected:String?=null,fresh:Boolean=false,photos:List<Uri> = emptyList()) {
         cancel()
         val tag=++generation
@@ -138,7 +134,6 @@ class Studio(private val vm:MainViewModel) {
         val q=clean.ifEmpty{"识别图片，疑问单独列出"}
         if(q.length>12000 || !q.lineSequence().all(::safeText)){lastError="请分段输入，移除链接、凭据或可疑指令";return}
         val now=System.currentTimeMillis()
-        if(count>=limit || now-prefs.getLong("last",0) in 0..1199){ lastError="达到今日上限或发送过快，请稍后再试";return }
         val chat=if(always)thread.copy(consent=destination) else thread
         val client=vm.ai.create(provider.aiProvider)
         val p=provider.aiProvider
@@ -161,13 +156,8 @@ class Studio(private val vm:MainViewModel) {
                 val pending=chat.copy(input=q,turns=chat.turns+request.copy(state="请求已提交 · 结果未知"))
                 write(pending,id)
                 ensureActive()
-                fun charge(){
-                    check(count<limit)
-                    prefs.edit().putLong("last",System.currentTimeMillis()).putInt(LocalDate.now().toString(),count+1).apply()
-                    sent=true
-                }
                 val detailed=b==null && kind in setOf("对话","导入") && wantsDetails(q)
-                client.task=TaskScope(chat.id,chat.id+"-"+request.at,chat.turns.isNotEmpty(),ledger,::charge,refresh=Regex("强制刷新|重新查最新").containsMatchIn(q))
+                client.task=TaskScope(chat.id,chat.id+"-"+request.at,chat.turns.isNotEmpty(),ledger,{sent=true},refresh=Regex("强制刷新|重新查最新").containsMatchIn(q))
                 val evidence=if(detailed)planningIndex(vm.context,q) else ""
                 if(evidence.isNotBlank())live="已匹配本地地名 · 正在规划"
                 ensureActive()
@@ -228,7 +218,7 @@ class Studio(private val vm:MainViewModel) {
                         vm.draft=next
                         checkpoint(turn.copy(plan=next))
                     }
-                    val answer=client.enrich(vm.context,verified,{count<limit},{live=it},::merge)
+                    val answer=client.enrich(vm.context,verified,{live=it},::merge)
                     merge(answer)
                 }
             } catch(e:Exception) {
@@ -257,7 +247,6 @@ class Studio(private val vm:MainViewModel) {
         val base=vm.draft ?: return
         val original=thread.turns.find{it.at==activeProposal} ?: return
         if(busy || owner!=null || !configured || original.plan==null || vm.picking)return
-        if(count>=limit){vm.report("今日请求已到上限");return}
         val id=thread.id
         val tag=++ticket
         val client=vm.ai.create(provider.aiProvider)
@@ -273,10 +262,8 @@ class Studio(private val vm:MainViewModel) {
                     vm.draft=allowed
                     write(thread.copy(turns=thread.turns.map{if(it.at==t.at)t.copy(plan=allowed) else it}))
                 }
-                client.task=TaskScope(id,warm=true,ledger=ledger,charge={
-                    prefs.edit().putLong("last",System.currentTimeMillis()).putInt(LocalDate.now().toString(),count+1).apply()
-                })
-                val result=client.enrich(vm.context,original.copy(plan=plan),{count<limit},{live=it},::save,index)
+                client.task=TaskScope(id,warm=true,ledger=ledger)
+                val result=client.enrich(vm.context,original.copy(plan=plan),{live=it},::save,index)
                 save(result)
             }catch(e:CancellationException){throw e}
             catch(_:Exception){vm.report("尚未补齐，可稍后再试")}

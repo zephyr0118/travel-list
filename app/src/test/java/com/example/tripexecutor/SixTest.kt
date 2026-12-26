@@ -19,6 +19,23 @@ class SixTest {
     private val a=ItemEntity("a","t","d",PoolState.SCHEDULED,ItemType.SIGHTSEEING,"大同城墙",sortOrder=1,startLocalTime="09:00",durationMinutes=30,createdAt="",updatedAt="")
     private val b=a.copy(id="b",sortOrder=2,startLocalTime="10:00",approach=15,title="第二站")
     private val book=Book(trip,listOf(day),listOf(a,b))
+    @Test fun providerChoosesOutputLength() {
+        val body=conversationBody(ASTRA,Conversation(),"安排三天",null,null,null)
+        assertFalse(body.containsKey("max_completion_tokens"))
+        assertFalse(body.containsKey("max_tokens"))
+        val search=responsesBody(JsonArray(emptyList()),"high",true,true)
+        assertFalse(search.containsKey("max_output_tokens"))
+        // Stop precisely at dispatch. No network, credentials or billable requests.
+        val stop=IllegalStateException("test transport")
+        val client=Chat(apiUrl(ALONG),ASTRA){"synthetic"}
+        client.task=TaskScope(onSend={throw stop})
+        client.task.units=90000
+        runBlocking {
+            repeat(55){
+                assertSame(stop,runCatching{client.send(body,"test")}.exceptionOrNull())
+            }
+        }
+    }
     @Test fun stableBytes(){
         val c=Conversation(turns=listOf(Exchange("最初",null,answer="旧回答",state="待确认")))
         fun prefix(conv:Conversation,q:String,id:String):List<Byte> {

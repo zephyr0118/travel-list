@@ -37,6 +37,70 @@ class MainViewModel @Inject constructor(
     internal val updates=com.example.tripexecutor.platform.Updater(context,viewModelScope)
     var journeyClock:Clock=Clock.systemUTC()
     private val prefs=context.getSharedPreferences("reading",0)
+    private val shelf=context.getSharedPreferences("home05",0)
+    var pinnedTrip by mutableStateOf(shelf.getString("pin",null))
+        private set
+    fun pinTrip(id:String?) {
+        pinnedTrip=id
+        shelf.edit().putString("pin",id).apply()
+    }
+    var deleteTarget by mutableStateOf<TripEntity?>(null)
+        private set
+    internal class Deletion(val snapshot:TravelRepository.RemovedTrip, val wasPinned:Boolean)
+    internal var deletion by mutableStateOf<Deletion?>(null)
+        private set
+    fun requestDeletion(trip:TripEntity?) {
+        if (!saving) deleteTarget=trip
+        else report("正在保存，请稍后再试")
+    }
+    fun confirmDeletion() {
+        val target=deleteTarget ?: return
+        if(saving)return
+        saving=true
+        runAction {
+            try {
+                if(studio.owner==target.id)studio.cancel()
+                val removed=repo.deleteTrip(target)
+                val pinned=pinnedTrip==target.id
+                if(pinned)pinTrip(null)
+                if(chosen.value==target.id) {
+                    val next=trips.value.firstOrNull{it.id!=target.id}
+                    if(next!=null)choose(next.id) else {
+                        chosen.value=null
+                        dayId=null
+                        focus=null
+                        prefs.edit().remove("trip").remove("day").remove("focus").apply()
+                    }
+                }
+                prefs.edit().remove("day"+target.id).remove("focus"+target.id).apply()
+                if(screen!="旅行")go("旅行",true)
+                withContext(Dispatchers.IO) {
+                    removed.data.items.forEach { runCatching { alarms.cancel(it.id) } }
+                }
+                deletion=Deletion(removed,pinned)
+            } finally {
+                deleteTarget=null
+                saving=false
+            }
+        }
+    }
+    internal fun finishDeletion(value:Deletion,undo:Boolean) {
+        if(deletion!==value)return
+        deletion=null
+        if(!undo)return
+        runAction {
+            val b=value.snapshot.data
+            repo.restoreTrip(value.snapshot)
+            if(value.wasPinned && pinnedTrip==null)pinTrip(b.trip.id)
+            if(!b.trip.archived)withContext(Dispatchers.IO){
+                val days=b.days.associateBy{it.id}
+                b.items.filter{it.reminderEnabled && it.status==ItemStatus.PLANNED}.forEach{item->
+                    days[item.dayId]?.let{day->alarms.schedule(item,day.copy(timezoneId=day.timezoneId ?: b.trip.defaultTimezoneId))}
+                }
+            }
+            report("已恢复「"+b.trip.name+"」")
+        }
+    }
     var libraryReady by mutableStateOf(false)
         private set
     val trips=repo.trips.onEach{libraryReady=true}.stateIn(viewModelScope,SharingStarted.Eagerly,emptyList())
