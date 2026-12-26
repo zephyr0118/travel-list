@@ -1,3 +1,8 @@
 #!/bin/sh
-APP_HOME=$(cd "${0%/*}" >/dev/null 2>&1 && pwd -P)
-exec "${JAVA_HOME:-}/bin/java" -classpath "$APP_HOME/gradle/wrapper/gradle-wrapper.jar" org.gradle.wrapper.GradleWrapperMain "$@"
+set -eu
+APP_HOME=$(CDPATH='' cd -P "$(dirname "$0")" && pwd -P)
+JAVA=java
+if [ -n "${JAVA_HOME:-}" ]; then
+    JAVA="$JAVA_HOME/bin/java"
+fi
+exec "$JAVA" -classpath "$APP_HOME/gradle/wrapper/gradle-wrapper.jar" org.gradle.wrapper.GradleWrapperMain "$@"

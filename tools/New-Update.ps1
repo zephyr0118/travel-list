@@ -31,7 +31,7 @@ $manifest=[ordered]@{
  minSdk=26; abi=$abis; publishedAt=[DateTimeOffset]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
  changelog='新增行程资料核查、分日时间轴和途中调整。可在设置中检查更新。'
  sizeBytes=(Get-Item -LiteralPath $apkPath).Length; sha256=$hash
- url="https://140.83.39.23/along-releases/v$name/$file"
+ url="https://140.83.39.23/along-releases/$channel/v$name/$file"
  fallback="https://github.com/zephyr0118/travel-list/releases/download/v$name/$file"; commit=$Commit
 }
 if($DryRun){$manifest | ConvertTo-Json;return}

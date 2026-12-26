@@ -55,7 +55,7 @@ try {
    if($asset.digest -ne "sha256:$hash"){throw 'Draft mismatch'}
    $temp=Join-Path $env:TEMP ([guid]::NewGuid().ToString())
    try{
-    Invoke-WebRequest "https://140.83.39.23/along-releases/$tag/$file" -OutFile $temp -MaximumRedirection 0
+    Invoke-WebRequest "https://140.83.39.23/along-releases/stable/$tag/$file" -OutFile $temp -MaximumRedirection 0
     if((Get-FileHash $temp).Hash -ne $hash){throw 'OCI mismatch'}
    }finally{if(Test-Path -LiteralPath $temp){Remove-Item -LiteralPath $temp}}
   }

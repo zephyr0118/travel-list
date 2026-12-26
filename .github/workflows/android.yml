@@ -1,6 +1,8 @@
 name: Android CI
 on:
   push:
+    branches: ["**"]
+  workflow_dispatch:
   pull_request:
 jobs:
   verify:
@@ -11,6 +13,5 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-          cache: gradle
       - uses: gradle/actions/setup-gradle@v4
-      - run: bash gradlew assembleDebug assembleDebugAndroidTest testDebugUnitTest testReleaseUnitTest lintDebug lintRelease assembleRelease
+      - run: ./gradlew --stacktrace --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process assembleDebug assembleDebugAndroidTest testDebugUnitTest testReleaseUnitTest lintDebug lintRelease assembleRelease
