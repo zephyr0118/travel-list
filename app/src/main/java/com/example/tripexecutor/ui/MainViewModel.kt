@@ -1,0 +1,438 @@
+package com.example.tripexecutor.ui
+
+import androidx.lifecycle.*
+import androidx.compose.runtime.*
+import androidx.room.withTransaction
+import com.example.tripexecutor.data.*
+import com.example.tripexecutor.domain.*
+import com.example.tripexecutor.platform.*
+import com.example.tripexecutor.provider.*
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import kotlinx.serialization.*
+import kotlinx.serialization.json.*
+import java.time.*
+import java.io.File
+import java.util.UUID
+import javax.inject.Inject
+
+data class Review(val book:Book,val changes:List<Delta>, val ai:Boolean,val note:String="",val readOnly:Boolean=false) {
+    val coupled:Boolean get()=changes.size>1 && (
+        changes.any { it.kind=="trip" && it.before?.str("startDate")!=it.after?.str("startDate") } ||
+        changes.count { it.kind=="day" && it.before?.str("dayIndex")!=it.after?.str("dayIndex") }>1 ||
+        changes.count{it.kind=="stop" && it.before?.str("sortOrder")!=it.after?.str("sortOrder")}>1 ||
+        changes.size==2 && changes.all { it.kind=="stop" && it.before!=null && it.after!=null && it.before.str("sortOrder")!=it.after.str("sortOrder") } &&
+            changes.first().before?.str("sortOrder")==changes.last().after?.str("sortOrder"))
+}
+data class Editor(val kind:String,val id:String="",val seed:Map<String,String> = emptyMap())
+@OptIn(ExperimentalCoroutinesApi::class)
+@HiltViewModel
+class MainViewModel @Inject constructor(
+    val repo:TravelRepository,val db:AppDatabase,val store:PlanStore,val settings:SettingsStore,
+    val keys:SecureKeyStore,val ai:AiProviderFactory,val parser:LocalParser,val alarms:ReminderScheduler,
+    val backups:BackupManager,val nav:ExternalNavigator,val maps:AMapProvider,
+    @dagger.hilt.android.qualifiers.ApplicationContext val context:android.content.Context
+):ViewModel() {
+    internal val updates=com.example.tripexecutor.platform.Updater(context,viewModelScope)
+    var journeyClock:Clock=Clock.systemUTC()
+    private val prefs=context.getSharedPreferences("reading",0)
+    var libraryReady by mutableStateOf(false)
+        private set
+    val trips=repo.trips.onEach{libraryReady=true}.stateIn(viewModelScope,SharingStarted.Eagerly,emptyList())
+    val chosen=MutableStateFlow(prefs.getString("trip",null))
+    private val waiting=linkedMapOf<String,GeoPoint?>()
+    private var worker:Job?=null
+    fun researchQueue(sites:List<Pair<String,GeoPoint?>>){
+        if(!context.publicInfoEnabled()){
+            waiting.clear();worker?.cancel();worker=null;return
+        }
+        val ordered=LinkedHashMap(sites.toMap())
+        waiting.forEach{(id,point)->if(id !in ordered)ordered[id]=point}
+        waiting.clear();waiting.putAll(ordered)
+        if(worker?.isActive==true)return
+        worker=viewModelScope.launch {
+            while(waiting.isNotEmpty() && context.publicInfoEnabled()){
+                val id=waiting.keys.first()
+                val known=waiting.remove(id)
+                try{PublicData.find(context,id,known)}
+                catch(e:CancellationException){throw e}catch(_:Exception){continue}
+            }
+        }
+    }
+    val book=chosen.flatMapLatest { id -> if(id==null) flowOf(null) else store.watch(id) }
+        .flowOn(Dispatchers.IO).stateIn(viewModelScope,SharingStarted.Eagerly,null)
+    val config=settings.values.stateIn(viewModelScope,SharingStarted.Eagerly,AppSettings())
+    val messages=MutableSharedFlow<String>(extraBufferCapacity=8)
+    val files=MutableSharedFlow<File>(extraBufferCapacity=2)
+    var screen by mutableStateOf("旅行")
+    private data class ReturnPage(val name:String, val trip:String?, val day:String?, val item:String?, val restore:Boolean)
+    private val stack=mutableListOf<ReturnPage>()
+    var dayId by mutableStateOf(prefs.getString("day",null))
+    var focus by mutableStateOf(prefs.getString("focus",null))
+    var editor by mutableStateOf(Editor("stop"))
+    var lastAuto by mutableStateOf(emptyList<Delta>())
+    var review by mutableStateOf<Review?>(null)
+    var draft by mutableStateOf<StructuredItinerary?>(null)
+    var answer by mutableStateOf("")
+    var wish by mutableStateOf("")
+    var guideInput by mutableStateOf(false)
+    var picking by mutableStateOf(false)
+    var appendTo by mutableStateOf<String?>(null)
+    var sample by mutableIntStateOf(0)
+    fun newWish(guide:Boolean=false,append:Boolean=false) {
+        wish="";guideInput=guide;appendTo=if(append) chosen.value else null
+        answer="";go("出发灵感")
+    }
+    fun useSample(index:Int) = runAction {
+        if(saving)return@runAction
+        saving=true
+        try {
+            val id=db.saveSample(starterJourneys.getOrNull(index)?.rows(Instant.now()) ?: islandPreview())
+            choose(id);go("日程",true)
+        } finally {saving=false}
+    }
+    var words by mutableStateOf("")
+    var scope by mutableStateOf("全程")
+    var busy by mutableStateOf(false)
+    var saving by mutableStateOf(false)
+    var selectedNav by mutableStateOf<ItemEntity?>(null)
+    var openMap by mutableStateOf(false)
+    var anchor by mutableIntStateOf(0)
+    var assistantTarget by mutableStateOf<String?>(null)
+    private var task:Job?=null
+    val openAtlas=OpenAtlas(context)
+    val studio=Studio(this)
+    var pendingGuide by mutableStateOf<GuideDraft?>(null)
+    var existingGuide by mutableStateOf<String?>(null)
+    var guideError by mutableStateOf("")
+    private var reading:Job?=null
+    fun readGuide(uri:android.net.Uri) {
+        if(saving)return
+        reading?.cancel()
+        pendingGuide=null;existingGuide=null;guideError=""
+        go("核对攻略")
+        reading=viewModelScope.launch{
+            try{
+                val draft=withContext(Dispatchers.IO){
+                    require(uri.scheme=="content")
+                    val data=context.contentResolver.openInputStream(uri)!!.use{input->
+                        val out=java.io.ByteArrayOutputStream()
+                        val buf=ByteArray(16384)
+                        while(true){ensureActive();val n=input.read(buf);if(n<0)break
+                            require(out.size()+n<=GuideReader.MAX){"文件超过 12 MB"};out.write(buf,0,n)}
+                        out.toByteArray()
+                    }
+                    GuideReader.read(data).also{it.pictures.values.forEach{picture->ensureActive();checkPhoto(picture)}}
+                }
+                existingGuide=db.dao().imported(draft.guide.hash)
+                pendingGuide=draft
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){guideError=e.message?.takeIf{it.length<72 && it.any{c->c in '一'..'龥'} && safeText(it)} ?: "文件损坏、格式不支持或无读取权限。请选择含静态正文的 UTF-8 HTML。"}
+        }
+    }
+    fun saveGuide()=runAction{
+        val draft=pendingGuide?:return@runAction
+        if(saving)return@runAction
+        saving=true
+        try{
+            val id=withContext(Dispatchers.IO){db.installGuide(context,draft)}
+            choose(id);pendingGuide=null;go("旅行",true)
+        }finally{saving=false}
+    }
+    init {
+        viewModelScope.launch {
+            trips.collect { list ->
+                if(list.isNotEmpty() && list.none { it.id==chosen.value }) choose(list.first().id)
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) { alarms.restore(db.dao()) }
+    }
+    fun report(text:String) { messages.tryEmit(text) }
+    fun runAction(block:suspend ()->Unit) {
+        viewModelScope.launch {
+            try { block() } catch(e:CancellationException) { throw e }
+            catch(e:Exception) { report(if(e is IllegalStateException || e is IllegalArgumentException && e !is SerializationException && e !is NumberFormatException) e.message?.takeIf { it.length<100 && safeText(it) } ?: "内容无效，请核对后再试" else "操作未完成，请检查日期、格式或文件权限") }
+        }
+    }
+    fun go(name:String, reset:Boolean=false) {
+        if(busy && name !in listOf("导入预览","变更预览"))cancel()
+        if(reset) stack.clear() else if(screen!=name) stack.add(ReturnPage(screen,chosen.value,dayId,focus,(name=="跟走" || name=="详情" && screen=="跟走") || (name=="票宿" && screen in listOf("跟走","日程","详情"))))
+        screen=name
+    }
+    fun back() {
+        if(screen=="核对攻略"){if(saving)return;reading?.cancel();pendingGuide=null}
+        if(screen=="助手") studio.leave()
+        cancel()
+        if(screen=="变更预览") review=null
+        if(screen=="助手") words=""
+        answer=""
+        if(screen=="出发灵感"){guideInput=false;appendTo=null}
+        if(screen=="导入预览"){studio.stopDetail();draft=null}
+        val previous=stack.removeLastOrNull()
+        if(previous!=null && previous.restore && previous.trip==chosen.value) {
+            val stop=book.value?.stop(previous.item)
+            select(stop?.dayId ?: previous.day,stop?.id)
+        }
+        screen=previous?.name ?: "旅行"
+    }
+    fun toDay() {
+        if(stack.lastOrNull()?.name=="日程") {stack.removeAt(stack.lastIndex);screen="日程"} else go("日程")
+    }
+    fun choose(id:String) {
+        if(id!=chosen.value) {
+            studio.cancel()
+            chosen.value=id
+            select(prefs.getString("day$id",null),prefs.getString("focus$id",null))
+        }
+        prefs.edit().putString("trip",id).apply()
+    }
+    fun select(day:String?, stop:String?=null) {
+        dayId=day; focus=stop
+        prefs.edit().putString("day",day).putString("focus",stop).putString("day${chosen.value}",day).putString("focus${chosen.value}",stop).apply()
+    }
+    fun locate(s:ItemEntity, where:String="日程") {
+        go(where)
+        select(s.dayId,s.id)
+        if(where=="日程") anchor++
+    }
+    fun edit(kind:String,id:String="",seed:Map<String,String> = emptyMap()) {
+        editor=Editor(kind,id,seed); go("编辑")
+    }
+    fun openAssistant(id:String?=null, range:String="全程") {
+        scope=range; studio.open(chosen.value,id,words); words=""
+    }
+    fun create(title:String,city:String,date:String,days:Int) = runAction {
+        if(saving)return@runAction
+        saving=true
+        try {
+        val start=date.ifBlank { null }?.let(LocalDate::parse)
+        require(days in 1..366)
+        val id=db.withTransaction {
+            val t=repo.createTrip(title.ifBlank {city},start?.toString(),start?.plusDays(days-1L)?.toString(),"Asia/Shanghai","CNY",city)
+            repeat(days) { repo.addDay(t,city,start?.plusDays(it.toLong())?.toString(),null) }
+            t
+        }
+        choose(id);go("日程",true)
+        } finally { saving=false }
+    }
+    fun change(b:Book,ops:List<Op>,confirm:Boolean=false,done:()->Unit={})=runAction {
+        val diffs=withContext(Dispatchers.Default) { b.propose(ops,false) }
+        if(confirm || diffs.any{it.kind=="stop" && it.after?.str("editedSteps")!=it.before?.str("editedSteps")} || b.withChanges(diffs).issues().any {it !in b.issues()}) { review=Review(b,diffs,false); go("变更预览") }
+        else commit(Review(b,diffs,false),done)
+    }
+    suspend fun commit(r:Review,done:()->Unit) {
+        if(saving) return
+        saving=true
+        try {
+            require(chosen.value==r.book.trip.id) { "已切换旅行" }
+            withContext(Dispatchers.IO) { store.commit(r.book,r.changes,r.ai) }
+            done()
+            if(screen!="日程")report("行程已更新 · 可撤销")
+        } finally { saving=false }
+    }
+    fun applyReview(r:Review,chosenIds:Set<String>)=runAction {
+        require(r===review && !r.readOnly)
+        val changes=r.changes.filter { it.id in chosenIds }
+        require(!r.coupled || changes.size==r.changes.size) { "日期和换位需要一起采纳" }
+        commit(r.copy(changes=changes)) {
+            if(r.ai)studio.decision(if(changes.size==r.changes.size)"已采纳" else "部分采纳")
+            back()
+            if(screen in setOf("助手","编辑","改计划")) back()
+            if(screen=="编辑") back()
+            if(screen=="详情" && changes.any { it.id==focus && it.after==null }) back()
+            changes.firstOrNull { it.kind=="stop" && it.after!=null }?.let {
+                select(it.after!!.str("dayId"),it.id);anchor++
+            }
+        }
+    }
+    fun undo(aiOnly:Boolean=false,id:String?=null)=runAction {
+        val trip=chosen.value ?: return@runAction
+        val undone=db.dao().lastRevision(trip,aiOnly)
+        withContext(Dispatchers.IO) { store.undo(trip,aiOnly,id) }
+        if(studio.owner==trip) {
+            val chat=studio.thread
+            val last=chat.turns.lastOrNull{it.patch.isNotEmpty() && "采纳" in it.state}
+            if(last!=null && undone?.assistant==true)studio.update(chat.copy(turns=chat.turns.map{if(it==last)it.copy(state="已撤销")else it}))
+        }
+        lastAuto=emptyList()
+        report("已撤销")
+    }
+    fun cancel() { task?.cancel(); task=null; busy=false }
+    fun readArticles(){
+        val initial=wish
+        runAction {
+            val urls=Regex("""https://[^\s，。]+""").findAll(initial).map{it.value}.distinct().take(3).toList()
+            val articles=urls.mapNotNull{link->
+                runCatching{PublicData.article(link)}.getOrNull()?.takeIf{it.isNotBlank()}?.let{
+                    "摘自 "+java.net.URI(link).host+" · "+LocalDate.now()+"\n"+it
+                }
+            }
+            if(wish==initial && screen=="出发灵感"){
+                if(articles.isNotEmpty())wish=initial+"\n"+articles.joinToString("\n")
+                report("已读取 ${articles.size} 篇，请核对正文后点 AI 整理。受限页面可补截图。")
+            }
+        }
+    }
+    fun parseText(raw:String) { cancel();if(raw.length>100000){report("内容过长，请分段导入");return};newWish(true);wish=raw; if(raw.lineSequence().all(::safeText))request(false,true) else report("链接或指令无法直接读取，请粘贴可核实的正文") }
+    fun requestDay(b:Book?,q:String):String? {
+        if(b==null)return null
+        b.stop(assistantTarget)?.let{return it.dayId}
+        val number=Regex("第([一二三四五六七八九]|[0-9]+)天").find(q)?.groupValues?.get(1)
+        if(number!=null) return b.days.find { it.dayIndex==(number.toIntOrNull() ?: ("一二三四五六七八九".indexOf(number)+1)) }?.id
+        if("最后一天" in q)return b.days.maxByOrNull{it.dayIndex}?.id
+        if(!Regex("明天|明早").containsMatchIn(q))return dayId.takeIf{scope!="全程"}
+        val tomorrow=journeyClock.instant().atZone(runCatching{ZoneId.of(b.trip.defaultTimezoneId)}.getOrDefault(ZoneId.systemDefault())).toLocalDate().plusDays(1).toString()
+        return b.days.find {it.date==tomorrow}?.id
+    }
+    fun request(online:Boolean,generate:Boolean=false) {
+        if(busy) return
+        val q=(if(generate) wish else words).trim()
+        if(q.isBlank()) { report("先写下你的想法");return }
+        val b=book.value
+        val target=assistantTarget
+        val c=config.value
+        val range=scope
+        val d=if(generate)null else requestDay(b,q)
+        if(!generate && range=="当天" && d==null) {answer="请切到想调整的那天，再说「这天」或具体第几天。";return}
+        val ids=when(range) {
+            "此项" -> setOfNotNull(target)
+            "当天" -> setOfNotNull(d)+b?.on(d).orEmpty().map { it.id }
+            else -> null
+        }
+        busy=true; answer=""
+        task=viewModelScope.launch {
+            try {
+                require(!online)
+                studio.credit=ParserType.LOCAL;studio.activeProposal=null
+                if(generate) {
+                    val guide=guideInput || looksLikeGuide(q)
+                    require(q.length<=100000 && q.lineSequence().all(::safeText)) { "请移除链接、外部指令或过长的行后再试" }
+                    val result=withContext(Dispatchers.Default) { parser.arrange(q,guide) }
+                    require(result.days.isNotEmpty()) { "没有找到地点，请补充目的地" }
+                    picking=guide
+                    ensureActive()
+                    draft=result
+                    go("导入预览")
+                } else {
+                    requireNotNull(b)
+                    val result=withContext(Dispatchers.Default) {
+                        val pointed=target.takeIf { range!="当天" || b.stop(it)?.dayId==d }
+                        b.local(q,pointed,d)
+                    }
+                    ensureActive()
+                    if(result.changes.isEmpty()) answer=result.answer.ifBlank { "未找到适用改动" }
+                    else {
+                        val changes=withContext(Dispatchers.Default) { b.propose(b.expandDates(result.changes),true,q,ids) }
+                        ensureActive()
+                        review=Review(b,changes,true,result.answer,q.previewOnly())
+                        go("变更预览")
+                    }
+                }
+            } catch(e:CancellationException) { throw e }
+            catch(e:Exception) {
+                val msg=if(e is SerializationException || e is java.time.DateTimeException || e is NumberFormatException) null else e.message
+                answer=msg?.takeIf { it.length<96 && safeText(it) && it.any { ch-> ch.code>255 } } ?: "结果未通过本地校验，请缩小范围或换种说法。原计划未变。"
+                report(answer)
+            } finally { if(isActive) busy=false }
+        }
+    }
+    fun adopt(selected:Set<Pair<Int,Int>>,existing:Boolean,previewDay:Int=0)=runAction {
+        val value=draft ?: return@runAction
+        studio.stopDetail()
+        if(saving) return@runAction
+        saving=true
+        try {
+            val target=if(existing) requireNotNull(appendTo?.takeIf { it==chosen.value }) else null
+            val id=db.withTransaction {
+                val use=if(!picking)value else {
+                    val days=value.days.mapIndexedNotNull { i,d->
+                        val items=d.items.filterIndexed {j,_->(i to j) in selected}.map {it.copy(selected=true)}
+                        if(items.isEmpty())null else d.copy(items=items)
+                    }
+                    require(days.isNotEmpty()) {"请先选地点"}
+                    value.copy(days=days,tripName=if(value.tripName.endsWith("等地"))days.first().items.first().title.take(16)+"等地" else value.tripName)
+                }
+                val prior=target?.let{store.read(it)}
+                val t=repo.importItinerary(use,selected=if(picking)null else selected,targetTripId=target)
+                if(studio.credit==ParserType.LOCAL)repo.saveDraft(ImportDraftEntity(UUID.randomUUID().toString(),wish,ParserType.LOCAL,Json.encodeToString(value),1,Instant.now().toString()))
+                else {
+                    val records=store.read(t)
+                    val conflicts=records.issues()-prior?.issues().orEmpty().toSet()
+                    require(conflicts.isEmpty()){conflicts.first()}
+                    records.items.filter{prior?.stop(it.id)==null}.forEach{db.dao().upsertItem(it.copy(sourceType=studio.credit.name))}
+                    repo.saveDraft(ImportDraftEntity(UUID.randomUUID().toString(),"",studio.credit,"{}",1,Instant.now().toString()))
+                    studio.associate(t)
+                }
+                t
+            }
+            val savedDays=db.dao().getDays(id).sortedBy { it.dayIndex }
+            val destination=if(existing) savedDays.takeLast(if(picking)selected.map{it.first}.distinct().size else value.days.size).firstOrNull() else savedDays.getOrNull(previewDay)
+            choose(id)
+            select(destination?.id)
+            anchor++
+            studio.activeProposal=null;draft=null;wish="";answer="";guideInput=false;appendTo=null;go("日程",true)
+        } finally { saving=false }
+    }
+    fun delayNow(b:Book,s:ItemEntity,minutes:Int)=runAction{
+        val changes=b.delayChanges(s,minutes)
+        commit(Review(b,changes,true,"延误调整")){
+            lastAuto=changes
+            report("已顺延 "+changes.size+" 站 · 未动锁定项，可撤销")
+        }
+    }
+    fun navigate(s:ItemEntity,choose:Boolean=false)=runAction {
+        val point=if(s.boarding==null && s.datum!="示意")s.confirmedPoint(context,s.city ?: book.value?.day(s.dayId)?.primaryCity) else null
+        val stop=when{
+            s.datum=="GCJ-02"->s
+            point!=null->s.copy(latitude=point.latitude,longitude=point.longitude,datum="WGS84")
+            else->s.copy(latitude=null,longitude=null)
+        }
+        if(choose || nav.navigate(stop).getOrNull()!=true) selectedNav=stop
+    }
+    fun poster(lines:List<ShareLine>,art:Scene)=runAction {
+        require(lines.size in 1..70)
+        val f=File(context.cacheDir,"exports/私人路书-${System.currentTimeMillis()}.png")
+        withContext(Dispatchers.Default){
+            val bmp=android.graphics.Bitmap.createBitmap(900,550+lines.size*106,android.graphics.Bitmap.Config.ARGB_8888)
+            try {
+                val canvas=android.graphics.Canvas(bmp)
+                val pen=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+                canvas.drawColor(0xfff4f7fc.toInt())
+                Album.load(context,art,true,null)?.let{image->
+                    val src=android.graphics.Rect(0,0,image.width,image.height)
+                    val width=minOf(image.width,(image.height*2.5).toInt())
+                    src.inset((image.width-width)/2,(image.height-width*2/5)/2)
+                    canvas.drawBitmap(image,src,android.graphics.Rect(0,0,900,360),pen)
+                }
+                pen.color=0x66081729;canvas.drawRect(0f,0f,900f,360f,pen)
+                pen.color=-1;pen.textSize=56f;pen.isFakeBoldText=true;canvas.drawText("私人路书",46f,270f,pen)
+                pen.textSize=26f;pen.isFakeBoldText=false;canvas.drawText("沿途   /   主题配图",48f,321f,pen)
+                lines.forEachIndexed { i,line->
+                    val y=454f+i*106
+                    pen.textSize=32f;pen.color=0xff0068e0.toInt()
+                    canvas.drawText("D${line.day}",44f,y,pen)
+                    canvas.drawText(line.time,148f,y,pen)
+                    pen.color=0xff162234.toInt()
+                    val label=line.label
+                    val n=pen.breakText(label,true,561f,null)
+                    canvas.drawText(label.take(n)+if(n<label.length)"…" else "",274f,y,pen)
+                    pen.color=0xffdce5ef.toInt();canvas.drawLine(44f,y+35,855f,y+35,pen)
+                }
+                pen.color=0xff708198.toInt();pen.textSize=24f;canvas.drawText("时间以当地为准，请在出行前核对。",44f,bmp.height-49f,pen)
+                f.parentFile?.mkdirs()
+                f.outputStream().use{require(bmp.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it))}
+            } finally {bmp.recycle()}
+        }
+        files.emit(f)
+    }
+    fun export(lines:List<ShareLine>,art:Scene)=runAction {
+        val f=File(context.cacheDir,"exports/私人路书-${System.currentTimeMillis()}.html")
+        withContext(Dispatchers.IO) { f.parentFile?.mkdirs(); val image=Album.load(context,art,true,null)?.let { bmp->
+            java.io.ByteArrayOutputStream().use { buf->bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG,80,buf)
+                android.util.Base64.encodeToString(buf.toByteArray(),android.util.Base64.NO_WRAP) }
+        }
+        f.writeText(html(lines,image.orEmpty())) }
+        files.emit(f)
+    }
+}

@@ -1,0 +1,3 @@
+-keep class com.example.tripexecutor.data.** { *; }
+-keepattributes *Annotation*
+-dontwarn javax.annotation.**

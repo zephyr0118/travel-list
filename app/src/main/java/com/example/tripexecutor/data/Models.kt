@@ -1,0 +1,79 @@
+package com.example.tripexecutor.data
+
+import kotlinx.serialization.Serializable
+
+@Serializable enum class TripStatus { DRAFT, UPCOMING, IN_PROGRESS, COMPLETED, ARCHIVED }
+@Serializable enum class CoverType { AUTO, PHOTO }
+@Serializable enum class PoolState { SCHEDULED, UNSCHEDULED_DAY, TRIP_POOL }
+@Serializable enum class ItemType { SIGHTSEEING, FOOD, HOTEL, TRANSIT, TRANSPORT, SHOPPING, ACTIVITY, FREE_TIME, BUFFER, NOTE }
+@Serializable enum class FixedLevel { HARD, SOFT, FLEXIBLE }
+@Serializable enum class Priority { MUST_GO, PREFER, OPTIONAL }
+@Serializable enum class ItemStatus { PLANNED, ACTIVE, COMPLETED, SKIPPED }
+@Serializable enum class DayViewMode { TIMELINE, MAP }
+@Serializable enum class ParserType { LOCAL, ALONG, BEE, OPENAI, GEMINI, DEEPSEEK, CUSTOM }
+@Serializable enum class Confidence { HIGH, MEDIUM, LOW }
+
+@Serializable
+data class ParsedItem(
+    val title: String,
+    val type: ItemType = ItemType.SIGHTSEEING,
+    val startTime: String? = null,
+    val endTime: String? = null,
+    val durationMinutes: Int? = null,
+    val notes: String? = null,
+    val sourceText: String = "建议",
+    val confidence: Confidence = Confidence.MEDIUM,
+    val cost: Long? = null,
+    val approach: Int? = null,
+    val locked: Boolean = false,
+    val alternative:Boolean=false,
+    val selected: Boolean = confidence != Confidence.LOW,
+    val city:String?=null,
+    val guidance:List<Beat> = emptyList(),
+)
+
+@Serializable
+data class ParsedDay(
+    val dayIndex: Int,
+    val date: String? = null,
+    val city: String? = null,
+    val items: List<ParsedItem>,
+)
+
+@Serializable
+data class StructuredItinerary(
+    val schemaVersion: Int = 1,
+    val tripName: String = "导入的旅行",
+    val startDate: String? = null,
+    val days: List<ParsedDay>,
+    val people: Int? = null,
+    val budgetMinor: Long? = null,
+    val preferences: String? = null,
+    val timezone: String = "Asia/Shanghai",
+    val currency: String = "CNY",
+    val warnings:List<String> = emptyList(),
+)
+
+@Serializable
+data class ItemChange(
+    val itemId: String,
+    val type: ChangeType,
+    val oldStart: String? = null,
+    val newStart: String? = null,
+    val oldDuration: Int? = null,
+    val newDuration: Int? = null,
+    val description: String,
+    val requiresSoftFixedConfirmation: Boolean = false,
+)
+
+@Serializable enum class ChangeType { MOVE_TIME, CHANGE_DURATION, MOVE_TO_POOL, SKIP, REORDER, INSERT, NO_CHANGE }
+
+@Serializable
+data class AdjustmentProposal(
+    val proposalId: String,
+    val changes: List<ItemChange>,
+    val warnings: List<String>,
+    val consumedBufferMinutes: Int,
+    val remainingDelayMinutes: Int,
+    val maximumShiftMinutes: Int? = null,
+)

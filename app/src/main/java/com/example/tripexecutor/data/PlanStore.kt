@@ -1,0 +1,92 @@
+package com.example.tripexecutor.data
+
+import androidx.room.withTransaction
+import com.example.tripexecutor.domain.*
+import com.example.tripexecutor.platform.ReminderScheduler
+import kotlinx.serialization.*
+import kotlinx.serialization.json.*
+import kotlinx.coroutines.flow.map
+import javax.inject.Inject
+
+class PlanStore @Inject constructor(private val db: AppDatabase, private val dao: AppDao, private val alarms: ReminderScheduler) {
+    fun watch(id: String) = db.invalidationTracker.createFlow("trips","days","items","checklists","places").map {
+        db.withTransaction { if(dao.getTrip(id)!=null) read(id) else null }
+    }
+    suspend fun read(id: String) = db.withTransaction {
+        Book(requireNotNull(dao.getTrip(id)),dao.getDays(id),dao.getTripItems(id),dao.getChecklist(id),dao.getPlaces())
+    }
+    private suspend fun persist(changes: List<Delta>) {
+        changes.filter { it.kind=="day" && it.before!=null && it.before["dayIndex"]!=it.after?.get("dayIndex") }.forEach {
+            val d=it.before!!.entity<DayEntity>()
+            dao.upsertDay(d.copy(dayIndex=-d.dayIndex))
+        }
+        changes.sortedBy { if(it.after==null) 1 else 0 }.forEach { delta ->
+            val r=delta.after ?: delta.before!!
+            when(delta.kind) {
+                "trip" -> dao.updateTrip(r.entity())
+                "day" -> if(delta.after==null) dao.deleteDay(r.entity()) else dao.upsertDay(r.entity())
+                "stop" -> if(delta.after==null) {
+                    require(dao.getTransitDetails(r.str("tripId")!!).none { it.itemId==delta.id }) { "关联了旧版票据，可移入待排" }
+                    dao.deleteItem(r.entity())
+                } else dao.upsertItem(r.entity())
+                "place" -> if(delta.after==null) dao.deletePlace(r.entity()) else dao.upsertPlace(r.entity())
+                "check" -> if(delta.after==null) dao.deleteChecklist(r.entity()) else dao.upsertChecklist(r.entity())
+            }
+        }
+        changes.flatMap { listOfNotNull(it.before?.str("dayId"),it.after?.str("dayId"),it.id.takeIf { _ -> it.kind=="day" }) }.distinct().forEach { dao.invalidateRoute(it) }
+    }
+    private suspend fun refresh(changes: List<Delta>) {
+        changes.filter { it.kind=="stop" }.forEach { alarms.cancel(it.id) }
+        alarms.restore(dao)
+    }
+    suspend fun commit(book: Book, changes: List<Delta>, ai: Boolean) {
+        require(changes.isNotEmpty())
+        db.withTransaction {
+            require(book==read(book.trip.id)) { "预览后行程已改动，请重新计算" }
+            val revised=book.withChanges(changes)
+            require(revised.items.all { it.dayId==null || revised.day(it.dayId)!=null } && revised.checks.all { it.itemId==null || revised.stop(it.itemId)!=null })
+            if(ai) require((revised.issues()-book.issues().toSet()).isEmpty()) { "新方案产生冲突，请修改后再试" }
+            persist(changes)
+            dao.saveRevision(Revision(tripId=book.trip.id,assistant=ai,changes=Json.encodeToString(changes)))
+            dao.trimHistory(book.trip.id)
+        }
+        refresh(changes)
+    }
+    suspend fun undo(id: String, ai: Boolean=false, target: String?=null) {
+        val reversed=db.withTransaction {
+            val rev=dao.lastRevision(id,ai) ?: error("暂无可撤销的改动")
+            val current=read(id)
+            val all=Json.decodeFromString<List<Delta>>(rev.changes)
+            val (chosen,keep)=all.partition { target==null || it.id==target }
+            require(chosen.isNotEmpty()) { "上次修改不包含此项" }
+            val inverse=chosen.map { d ->
+                val row=current.rows(d.kind).find { it.str("id")==d.id }
+                val before=if(d.kind=="stop")d.before?.entity<ItemEntity>()?.row() else d.before
+                val after=if(d.kind=="stop")d.after?.entity<ItemEntity>()?.row() else d.after
+                val conflict="${d.label} 后来被修改过，请手动核对"
+                if(before==null || after==null) {
+                    // Undoing an intervening edit restores the fields, not its write timestamp.
+                    // Reject every substantive change before removing a newly created row.
+                    require(row==after || (row!=null && after!=null &&
+                        row.filterKeys {it!="updatedAt"}==after.filterKeys {it!="updatedAt"})) { conflict }
+                    require(current.items.none { it.dayId==d.id } && current.checks.none { it.itemId==d.id }) { conflict }
+                    Delta(d.kind,d.id,row,before)
+                } else {
+                    require(row!=null) { conflict }
+                    val merged=row.toMutableMap()
+                    before.keys.filter { it!="updatedAt" && before[it]!=after[it] }.forEach { k ->
+                        require(row[k]==after[k]) { conflict }
+                        merged[k]=before.getValue(k)
+                    }
+                    Delta(d.kind,d.id,row,JsonObject(merged))
+                }
+            }
+            val restored=current.withChanges(inverse)
+            require(restored.items.count { it.status==ItemStatus.ACTIVE }<=1 && restored.items.all { it.dayId==null || restored.day(it.dayId)!=null }) { "当前进度已改变" }
+            persist(inverse)
+            if(keep.isEmpty()) dao.removeRevision(rev) else dao.saveRevision(rev.copy(changes=Json.encodeToString(keep)))
+            inverse
+        }
+        refresh(reversed)
+    }
+}

@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">沿途</string>
+    <string name="notification_channel">行程提醒</string>
+</resources>
