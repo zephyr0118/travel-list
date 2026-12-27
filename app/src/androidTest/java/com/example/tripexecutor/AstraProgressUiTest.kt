@@ -402,10 +402,12 @@ class AstraProgressUiTest {
             rule.waitUntil(15000){rule.onAllNodesWithText("合成历史第 2 条").fetchSemanticsNodes().isNotEmpty()}
             val index=runBlocking{s.historyIds(null,current).indexOf(old)}
             check(index>=0)
-            rule.onNodeWithTag("planning-history").performScrollToIndex(index+1)
+            // The sheet also has shortcuts and a current conversation row.
+            rule.onNodeWithTag("planning-history").performScrollToKey(old)
+            capture("23-history-arrival")
             rule.waitUntil(15000){rule.onAllNodesWithText("合成历史第 24 条").fetchSemanticsNodes().isNotEmpty()}
             capture("23-lazy-history")
-            rule.onNodeWithText("合成历史第 24 条").performClick()
+            rule.onNodeWithText("合成历史第 24 条").assertIsDisplayed().performClick()
             rule.waitUntil(15000){s.ready && s.thread.id==old}
             check(s.thread.turns.single().answer=="保留原记录")
             runBlocking{dao.eraseNote(old)}

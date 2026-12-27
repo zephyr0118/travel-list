@@ -375,7 +375,7 @@ internal fun VisitSource.variants(editorial: Boolean, scheduled: Int?): List<Int
         val next = remember(b, s) { b.nextVisit(s) }
         if (next != null && s.startLocalTime != null) {
             val route = if (b.skippedOrigin(next)) null else rememberLeg(vm, s, next, s.city ?: b.day(s.dayId)?.primaryCity,
-                next.city ?: b.day(next.dayId)?.primaryCity)?.takeIf { it.isNetworkRoute }
+                next.city ?: b.day(next.dayId)?.primaryCity, b)?.takeIf { it.isNetworkRoute }
             val timing = b.legTiming(s.copy(durationMinutes = preview), next, route?.durationMinutes ?: b.plannedApproach(next))
             val target = next.boarding ?: next.title
             val spare = when {
@@ -405,7 +405,7 @@ internal fun VisitSource.variants(editorial: Boolean, scheduled: Int?): List<Int
     val day = b.day(next.dayId) ?: return
     val recheck = b.skippedOrigin(next)
     val route = if (recheck) null else rememberLeg(vm, s, next, s.city ?: day.primaryCity,
-        next.city ?: day.primaryCity)?.takeIf { it.isNetworkRoute }
+        next.city ?: day.primaryCity, b)?.takeIf { it.isNetworkRoute }
     val timing = remember(b, s, next, route) { b.legTiming(s, next, route?.durationMinutes ?: b.plannedApproach(next)) }
     val view = remember(b, s, next, route) {
         b.connectionView(s, next, route?.mode, route?.distanceMeters, route?.durationMinutes)
@@ -425,8 +425,10 @@ internal fun VisitSource.variants(editorial: Boolean, scheduled: Int?): List<Int
         }
         Icon(Icons.Outlined.ChevronRight, null, Modifier.size(19.dp), tint = muted)
     }
-    if (s.face() != StopFace.NOTE && next.face() != StopFace.NOTE) {
-        if (!recheck) rememberPassage(vm, s, next, day)?.let { PassageNote(vm, it) }
+    if (hasLegEntry(vm,b,s,next)) {
+        val proof = if(recheck) null else rememberMeasured(vm,s,next,b)?.proof
+        val expired = proof?.let { rememberReceiptExpired(it.validUntil) } == true
+        if (!recheck && proof==null) rememberPassage(vm, s, next, day)?.let { PassageNote(vm, it) }
         Row(Modifier.fillMaxWidth().testTag("guide-leg").clickable(role = Role.Button,
             onClickLabel = "查看去下一站的交通信息") { open = true }.heightIn(min = 54.dp),
             verticalAlignment = Alignment.CenterVertically) {
@@ -434,9 +436,13 @@ internal fun VisitSource.variants(editorial: Boolean, scheduled: Int?): List<Int
             Space(8)
             Column(Modifier.weight(1f)) {
                 val description = listOfNotNull(if (recheck) "重新核对交通" else null,
-                    timing.caption(view, route != null, s, next), timing.margin).joinToString(" · ")
+                    timing.caption(view, route != null, s, next), timing.margin,
+                    if (proof?.carTime == true) "按驾车估算" else null,
+                    if (expired) "已过期，请复核" else null).joinToString(" · ")
                 Text(description, color = if (timing.conflict) C.error else journeyBlue,
                     fontSize = 14.sp, lineHeight = 21.sp, fontWeight = FontWeight.Medium)
+                if(proof!=null)Text(proof.short,color=Sub,fontSize=13.sp,lineHeight=19.sp,
+                    maxLines=2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 if (timing.boarding && timing.arrival != null && timing.target != null)
                     Text("预计 " + timing.arrival + " " + timing.destinationLabel + " · " + timing.targetLabel + " " + timing.target, color = muted,
                         fontSize = 13.sp, lineHeight = 20.sp)

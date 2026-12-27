@@ -38,24 +38,32 @@ internal fun legDistanceText(metres: Int): String =
 /** Read only. Switching profile, correcting either endpoint or choosing transit
  * removes the old geometry immediately, without starting another request. */
 @Composable internal fun LegMap(vm: MainViewModel, origin: GeoPoint?, destination: GeoPoint?, mode: String,
-    startName: String = "", endName: String = "") {
-    if (origin == null || destination == null || mode !in setOf("步行", "骑行", "打车", "驾车")) return
-    val key = RoadKey(origin, destination, if (mode == "打车") "驾车" else mode)
+    startName: String = "", endName: String = "", measured: CloudApproach? = null) {
+    if (origin == null || destination == null || mode !in setOf("步行", "骑行", "驾车", "公交", "打车")) return
+    val key = measured?.key ?: RoadKey(origin, destination, mode)
+    if(key.mode!=mode || key.from!=origin || key.to!=destination)return
     val roads by vm.openAtlas.roads.collectAsState()
-    val route = roads[key] ?: return
-    if (route.source.isRemoteRoad() && System.currentTimeMillis() - route.checkedAt !in 0L until 86_400_000L) return
+    val route = measured?.line ?: roads[key] ?: return
+    if(route.points.size<2)return
+    if (measured==null && route.source.isRemoteRoad() && System.currentTimeMillis() - route.checkedAt !in 0L until 86_400_000L) return
     var fullscreen by rememberSaveable(key) { mutableStateOf(false) }
     val elements = remember(key, route) { listOf(MapLine("leg", origin, destination, key)) }
     val name = "$mode ${legDistanceText(route.distanceMeters)}，约 ${route.durationMinutes} 分钟"
-    val whenChecked = remember(route.checkedAt) {
+    val localZone = measured?.proof?.zone?.let{ZoneId.of(it)} ?: ZoneId.systemDefault()
+    val whenChecked = remember(route.checkedAt,localZone) {
         if (route.checkedAt <= 0L) "" else " · " + Instant.ofEpochMilli(route.checkedAt)
-            .atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MM.dd HH:mm")) + " 查询"
+            .atZone(localZone).format(DateTimeFormatter.ofPattern("MM.dd HH:mm")) +
+            if(measured!=null) " 当地时间查询" else " 查询"
     }
     val offsets = if (max(route.startOffset, route.endOffset) > 0)
         " · 起终点分别偏移约 ${route.startOffset}、${route.endOffset} 米" else ""
     val notices = listOfNotNull("台阶".takeIf { route.stairs }, "坡段".takeIf { route.slopes })
     val terrain = if (notices.isEmpty()) "" else " · 含" + notices.joinToString("和")
-    val caption = "${route.source}$whenChecked$offsets$terrain" +
+    val caution = if(measured?.proof?.partial==true)" · 仅画已取得的分段" else ""
+    val expired = measured?.proof?.let{rememberReceiptExpired(it.validUntil)} == true
+    val expiryNote = if(expired)" · 已过期，出发前请复核" else ""
+    val estimate = if(measured?.proof?.carTime==true)" · 按驾车路网估算，不含等车" else ""
+    val caption = "${route.source}$whenChecked$offsets$terrain$caution$estimate$expiryNote" +
         if (route.source == "离线 OSM") " · 按 60 米/分钟估算" else ""
     val shape = remember(route) { route.points.map { it.project() } }
     val points = remember(key, shape) { shape + origin.project() + destination.project() }
@@ -134,7 +142,8 @@ internal fun legDistanceText(metres: Int): String =
     }
     Gap(10)
     routeMap(false)
-    Caption(caption)
+    if(measured==null)Caption(caption) else
+        (offsets+terrain).removePrefix(" · ").takeIf{it.isNotBlank()}?.let{Caption(it)}
     if (fullscreen) Dialog(onDismissRequest = { fullscreen = false },
         properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.fillMaxSize().background(C.surface).safeDrawingPadding().padding(16.dp)) {
@@ -145,7 +154,9 @@ internal fun legDistanceText(metres: Int): String =
             Box(Modifier.weight(1f).clip(RoundedCornerShape(20.dp))) { routeMap(true) }
             Gap(8)
             Caption(caption)
-            Caption("蓝色为起点，橙色为终点。未计入接近路网的时间，临时封路与通行条件以现场为准。")
+            measured?.proof?.meetingNote?.let{Caption(it,journeyBlue)}
+            Caption(if(mode=="公交")"蓝点出发，橙点到达。含步行和换乘，班次请于当天核对。"
+                else "蓝点出发，橙点到达。未计入接近路网的时间，请依现场标志通行。")
         }
     }
 }

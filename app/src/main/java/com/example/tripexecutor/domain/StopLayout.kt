@@ -15,6 +15,12 @@ fun ItemEntity.layout():StopLayout {
         "bus" -> return StopLayout.BUS
         "taxi","walk" -> return StopLayout.LINK
     }
+    if(isDepartureOnly()) return when(subtype) {
+        "flight" -> StopLayout.AIR
+        "ferry" -> StopLayout.FERRY
+        "rail" -> StopLayout.RAIL
+        else -> StopLayout.RESERVATION
+    }
     if(subtype=="luggage_drop" || subtype=="luggage_pickup" || subtype=="check_out") return StopLayout.LUGGAGE
     // Most stops are ordinary places. Avoid parsing a guide or allocating
     // matching expressions just to number or reuse their list rows.

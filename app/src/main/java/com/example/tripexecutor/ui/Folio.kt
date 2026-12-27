@@ -218,7 +218,7 @@ internal fun ItemEntity.galleryRevision(trip: TripEntity, cityHint: String?, pen
  editing?.let{e->
   var time by remember{mutableStateOf(e.time)}
   var body by remember{mutableStateOf(e.action)}
-  AlertDialog(onDismissRequest={editing=null},title={Head("调整分时步骤")},text={Column{
+  TravelChoice(onDismissRequest={editing=null},title={Head("调整分时步骤")},text={Column{
    Field(time,"开始 HH:mm"){time=it};Field(body,"做什么",3){body=it}
   }},confirmButton={Action("预览",enabled=body.isNotBlank()){
    val list=beats.map{if(it.id==e.id)it.copy(time=time,action=body,origin="手动编辑")else it}
@@ -234,15 +234,28 @@ internal fun ItemEntity.galleryRevision(trip: TripEntity, cityHint: String?, pen
     ?: (if (trail.isEmpty()) dayNotes else dayNotes?.substringAfter('\n', ""))?.trim()
         ?.takeUnless { it.isBlank() || it=="建议" || it==s.entranceNote || it==s.bookingNote }
     ?: sourceGuide?.why ?: local?.why
- GuideLead(vm, b, s, city, lead, showMap)
- PalaceBooking(vm, sourceGuide, s, b.day(s.dayId))
+ val why = sourceGuide?.why ?: local?.why
+ val gate = s.entranceNote?.takeIf { it.isNotBlank() } ?: sourceGuide?.entranceByName()
+ val warning = sourceGuide?.bookingWindow(s, b.day(s.dayId))?.monday == true
+ val introduction = remember(lead, why, gate) {
+    val first = lead?.takeIf { it.length > 13 } ?: why ?: lead
+    val entry = gate?.takeUnless {
+        val short = it.removePrefix(city.orEmpty()).removePrefix(s.title)
+        first.orEmpty().contains(it) || lead.orEmpty().contains(it) ||
+            short.length >= 2 && (lead.orEmpty().contains(short) || first.orEmpty().contains(short))
+    }
+    listOfNotNull(first, lead?.takeIf { it != first && it.length <= 13 },
+        entry?.let { "入口 · $it" }).distinct().joinToString("  ")
+ }
+ if (warning) PalaceBooking(vm, sourceGuide, s, b.day(s.dayId))
+ GuideLead(vm, b, s, city, introduction, showMap)
  if (photos.isNotEmpty()) {
-    Gap(12)
+    Gap(10)
     GalleryRail(photos, focusPhoto) { zoomUri = it.uri }
     GuidePhotoCaption(photos)
  }
- val why = sourceGuide?.why ?: local?.why
- if (why != null && why != lead) GuideAside(why, s.id)
+ if (!warning) PalaceBooking(vm, sourceGuide, s, b.day(s.dayId))
+ if (why != null && !introduction.contains(why)) GuideAside(why, s.id)
  if (local != null && sourceGuide == null) {
     Gap(8)
     ArticleParagraph(local.slow, "local-" + s.id)

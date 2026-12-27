@@ -11,9 +11,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.*
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
@@ -35,37 +33,16 @@ internal fun MainViewModel.planWish(raw:String,solo:Boolean) {
     studio.open(null,text=wish+style,send=true,fresh=true)
 }
 
-/** Drawn in app units. A decoration for planning, never a photograph of a place. */
-@Composable internal fun TravelRibbon(modifier:Modifier=Modifier) {
-    val blue=Blue
-    val night=C.surface.luminance()<.45f
-    Canvas(modifier){
-        val w=size.width
-        val h=size.height
-        val cloud=if(night)Color(0xff2c4b66) else Color(0xffe6f6ff)
-        val sea=if(night)Color(0xff275967) else Color(0xffb0e8ed)
-        val sun=if(night)Color(0xfffece8c) else Color(0xffffbf70)
-        drawCircle(cloud,w*.32f,Offset(w*.63f,h*.53f))
-        drawCircle(sun,w*.115f,Offset(w*.72f,h*.38f))
-        val hills=Path().apply{
-            moveTo(w*.21f,h*.77f);lineTo(w*.48f,h*.42f);lineTo(w*.64f,h*.62f)
-            lineTo(w*.76f,h*.51f);lineTo(w,h*.77f);close()
-        }
-        drawPath(hills,sea)
-        val path=Path().apply{
-            moveTo(w*.04f,h*.67f)
-            cubicTo(w*.12f,h*.25f,w*.42f,h*.17f,w*.45f,h*.42f)
-            cubicTo(w*.50f,h*.78f,w*.08f,h*.39f,w*.87f,h*.13f)
-        }
-        drawPath(path,blue,style=Stroke(1.45.dp.toPx(),cap=StrokeCap.Round,
-            pathEffect=PathEffect.dashPathEffect(floatArrayOf(2.5.dp.toPx(),4.dp.toPx()))))
-        drawCircle(blue,4.dp.toPx(),Offset(w*.04f,h*.67f))
-        drawCircle(Color.White,1.7.dp.toPx(),Offset(w*.04f,h*.67f))
-        val plane=Path().apply{
-            moveTo(w*.75f,h*.12f);lineTo(w*.96f,h*.04f);lineTo(w*.89f,h*.28f)
-            lineTo(w*.84f,h*.18f);close()
-        }
-        drawPath(plane,blue)
+/** The same 60 dp picture frame and text rhythm as a station in the drawer. */
+@Composable internal fun ShelfFrame(picture: Photo?, description: String = "封面原图与来源", show: (Photo) -> Unit) {
+    val shape = RoundedCornerShape(17.dp)
+    val open = if (picture == null) Modifier else Modifier.clickable(
+        role = Role.Button, onClickLabel = description) { show(picture) }
+    Box(Modifier.size(60.dp).shadow(4.dp, shape, ambientColor = Color.Black.copy(.32f),
+        spotColor = Color.Black.copy(.16f)).background(paper, shape).padding(2.dp)
+        .clip(shape).background(Tint).then(open), contentAlignment = Alignment.Center) {
+        if (picture == null) Icon(Icons.Outlined.Place, null, Modifier.size(20.dp), tint = Sub)
+        else RealImage(picture.uri, description, Modifier.matchParentSize())
     }
 }
 
@@ -73,11 +50,14 @@ internal fun MainViewModel.planWish(raw:String,solo:Boolean) {
     if(vm.studio.busy)return
     var query by rememberSaveable{mutableStateOf("")}
     val focus=LocalFocusManager.current
-    val shape=RoundedCornerShape(18.dp)
+    val shape=CircleShape
     Row(Modifier.fillMaxWidth().padding(horizontal=20.dp,vertical=7.dp)
-        .background(C.primaryContainer.copy(alpha=.7f),shape)
+        .shadow(5.dp,shape,ambientColor=Color(0xffa9d9fa).copy(.38f),spotColor=Color(0xffbfb3fc).copy(.28f))
+        .background(paper,shape).border(1.dp,
+            Brush.horizontalGradient(if(paper==Color.White)listOf(Color(0xffc8ecff),Color(0xffdbd7ff),Color(0xfff4e9ff))
+                else listOf(hairline,Blue.copy(.45f))),shape)
         .padding(start=16.dp,end=4.dp,top=2.dp,bottom=2.dp),verticalAlignment=Alignment.CenterVertically){
-        Icon(Icons.Outlined.AutoAwesome,null,Modifier.size(19.dp),Blue)
+        Icon(JourneyIcons.assistant,null,Modifier.size(22.dp),coal)
         BasicTextField(query,{query=it},Modifier.weight(1f).heightIn(min=48.dp)
             .semantics{contentDescription="新旅行需求"}.padding(horizontal=10.dp,vertical=13.dp),
             maxLines=4,textStyle=TextStyle(color=Ink,fontSize=15.sp,lineHeight=22.sp),
@@ -94,7 +74,7 @@ internal fun MainViewModel.planWish(raw:String,solo:Boolean) {
     }
 }
 
-@Composable internal fun TripHero(vm:MainViewModel,b:Book,today:LocalDate,live:Boolean,pinned:Boolean) {
+@Composable internal fun CurrentTripRow(vm:MainViewModel,b:Book,today:LocalDate,live:Boolean,pinned:Boolean) {
     val t=b.trip
     val custom=t.cover()
     val ctx=LocalContext.current.applicationContext
@@ -136,78 +116,87 @@ internal fun MainViewModel.planWish(raw:String,solo:Boolean) {
         upcoming==today->"今天出发"
         else->"旅行手记"
     }
-    val shape=RoundedCornerShape(20.dp)
     val towns=remember(b){b.days.mapNotNull{it.primaryCity?.takeIf(String::isNotBlank)}.distinct()}
     val route=remember(b){b.route.filterNot{it.status==ItemStatus.SKIPPED}}
     val done=remember(route){route.count{it.status==ItemStatus.COMPLETED}}
-    Column(Modifier.fillMaxWidth()){
-        Box(Modifier.fillMaxWidth().clip(shape).background(Tint)
-            .clickable(role=Role.Button,onClickLabel="打开行程"){vm.go("日程")}
-            .heightIn(min=if(live)132.dp else 162.dp)){
+    val shape=RoundedCornerShape(23.dp)
+    val light=paper==Color.White
+    val shade=if(light)Color(0xffe7f4ff) else Color(0xff1a3045)
+    val base=if(light)Color(0xfffdf7df) else Color(0xff353021)
+    val first=!live && route.isNotEmpty()
+    Column(Modifier.fillMaxWidth().clip(shape).background(if(first)base else shade)){
+        Column(Modifier.fillMaxWidth().clip(shape).background(shade)
+            .clickable(role=Role.Button,onClickLabel="打开行程"){vm.go("日程")}){
+          Box(Modifier.fillMaxWidth()){
             if(picture!=null){
-                RealImage(picture.uri,picture.label,Modifier.matchParentSize(),true)
-                Box(Modifier.matchParentSize().background(Brush.verticalGradient(
-                    0f to Color.Black.copy(.03f),.30f to Color.Black.copy(.12f),
-                    .70f to Color(0xa0061d2b),1f to Color(0xdf061d2b))))
+                RealImage(picture.uri,"封面原图与来源",
+                    Modifier.fillMaxWidth().height(134.dp).clickable(role=Role.Button,onClickLabel="查看原图与来源"){
+                        showPhoto=true
+                    })
             }else{
-                Box(Modifier.matchParentSize().background(C.primaryContainer))
-                TravelRibbon(Modifier.align(Alignment.TopEnd)
-                    .padding(top=11.dp,end=56.dp).width(118.dp).height(68.dp))
+                TripMapCover(b,route)
             }
-            Column(Modifier.fillMaxWidth().padding(start=18.dp,end=12.dp,top=8.dp,bottom=17.dp)){
-                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                    Text(status,Modifier.background(C.surface.copy(.95f),CircleShape).padding(horizontal=11.dp,vertical=6.dp),
-                        color=Ink,fontSize=12.sp,lineHeight=16.sp,fontWeight=FontWeight.Medium)
-                    Spacer(Modifier.weight(1f))
-                    if(picture!=null)IconButton(onClick={showPhoto=true}){
-                        Icon(Icons.Outlined.Photo,"封面原图与来源",Modifier.size(35.dp)
-                            .background(Color.Black.copy(.58f),CircleShape).padding(8.dp),Color.White)
-                    }
-                    Box {
-                        IconButton(onClick={options=true}){
-                            Icon(Icons.Outlined.MoreHoriz,"管理旅行，"+t.name,Modifier.size(35.dp)
-                                .background(C.surface.copy(.92f),CircleShape).padding(6.dp),Ink)
-                        }
-                        DropdownMenu(options,{options=false}){
-                            DropdownMenuItem(text={Text(if(pinned)"取消置顶" else "置顶旅行")},leadingIcon={Icon(Icons.Outlined.PushPin,null)},
-                                onClick={options=false;vm.pinTrip(t.id.takeUnless{pinned})})
-                            DropdownMenuItem(text={Text("旅行资料")},leadingIcon={Icon(Icons.Outlined.Edit,null)},
-                                onClick={options=false;vm.edit("trip",t.id)})
-                            DropdownMenuItem(text={Text("删除旅行",color=C.error)},leadingIcon={Icon(Icons.Outlined.DeleteOutline,null,tint=C.error)},
-                                onClick={options=false;vm.requestDeletion(t)})
-                        }
-                    }
+            Row(Modifier.align(Alignment.TopStart).padding(start=14.dp,top=13.dp)
+                .clip(CircleShape).background(paper.copy(.95f)).padding(horizontal=10.dp,vertical=5.dp),
+                verticalAlignment=Alignment.CenterVertically){
+                if(pinned){Icon(Icons.Outlined.PushPin,"已置顶",Modifier.size(13.dp),coal);Space(3)}
+                Text(status,fontSize=12.sp,lineHeight=17.sp,fontWeight=FontWeight.Medium,color=coal)
+            }
+            Box(Modifier.align(Alignment.TopEnd).padding(3.dp)){
+                IconButton(onClick = { options = true },
+                    modifier=Modifier.drawBehind{drawCircle(if(light)Color.White.copy(.94f) else shade,16.dp.toPx())}) {
+                    Icon(Icons.Outlined.MoreHoriz, "管理旅行，" + t.name, Modifier.size(22.dp), coal)
                 }
-                Gap(if(live && picture!=null)6 else 27)
-                val color=if(picture==null)Ink else Color.White
-                Text(t.name,Modifier.padding(end=6.dp),fontWeight=FontWeight.Bold,color=color,
-                    fontSize=23.sp,lineHeight=29.sp,maxLines=3,overflow=TextOverflow.Ellipsis)
-                Gap(6)
-                Text(listOfNotNull(t.startDate?.let{t.span()},b.days.size.takeIf{it>0}?.let{"$it 天"},
-                    route.size.takeIf{it>0}?.let{if(done>0)"已走 $done / $it 站" else "$it 站"}).joinToString("  ·  "),
-                    color=color,fontSize=13.sp,lineHeight=19.sp,fontWeight=FontWeight.Medium)
+                DropdownMenu(options, { options = false }, shape = Curve, containerColor = paper) {
+                    DropdownMenuItem(text = { Text(if (pinned) "取消置顶" else "置顶旅行") },
+                        leadingIcon = { Icon(Icons.Outlined.PushPin, null) },
+                        onClick = { options = false; vm.pinTrip(t.id.takeUnless { pinned }) })
+                    DropdownMenuItem(text = { Text("旅行资料") }, leadingIcon = { Icon(Icons.Outlined.Edit, null) },
+                        onClick = { options = false; vm.edit("trip", t.id) })
+                    DropdownMenuItem(text = { Text("删除旅行", color = C.error) },
+                        leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null, tint = C.error) },
+                        onClick = { options = false; vm.requestDeletion(t) })
+                }
             }
-        }
-        Column(Modifier.fillMaxWidth().padding(top=9.dp)) {
-            DepartureWeather(vm,b)
-            if(!live && route.isNotEmpty()){
-                val start=b.current ?: route.first()
-                FirstDeparture(b,start,towns,done==route.size){vm.locate(start)}
-            }else if(!live && towns.isNotEmpty()){
-                Text(towns.joinToString("  →  "),Modifier.padding(vertical=7.dp),color=Sub,
+          }
+          Column(Modifier.fillMaxWidth().padding(start=16.dp,end=16.dp,top=12.dp,bottom=5.dp)){
+            Text(t.name,fontWeight=FontWeight.SemiBold,color=coal,fontSize=19.sp,lineHeight=25.sp,
+                maxLines=3,overflow=TextOverflow.Ellipsis)
+            val span=listOfNotNull(t.startDate?.let{t.span()},
+                b.days.size.takeIf{it>0}?.let{"$it 天"},
+                route.size.takeIf{it>0}?.let{if(done>0)"已走 $done / $it 站" else "$it 站"})
+            if(span.isNotEmpty()){
+                Gap(4)
+                Text(span.joinToString("  ·  "),color=if(light)Color(0xff506378) else Sub,
+                    fontSize=13.sp,lineHeight=19.sp,style=numberStyle)
+            }
+            if(!live && route.isEmpty() && towns.isNotEmpty()){
+                Text(towns.joinToString("  →  "),Modifier.padding(top=4.dp),color=Sub,
                     fontSize=14.sp,lineHeight=20.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
             }
-            Strip {
-                Action(if(live)"查看当前站" else "继续行程",Icons.Outlined.East,filled=true){
+            Gap(3)
+            BoxWithConstraints(Modifier.fillMaxWidth()){
+              val compact=maxWidth<270.dp || LocalDensity.current.fontScale>1.12f
+              Row(Modifier.fillMaxWidth().then(if(compact)Modifier.horizontalScroll(rememberScrollState()) else Modifier),
+                  verticalAlignment=Alignment.CenterVertically){
+                HomeShortcut(if(live)"查看当前站" else "继续行程",Icons.Outlined.NearMe,plain=true){
                     val current=b.current
                     if(live && current!=null)vm.locate(current,"跟走") else vm.go("日程")
                 }
-                Space(4)
-                Action("票宿",Icons.Outlined.ConfirmationNumber){vm.go("票宿")}
-                Action("清单",Icons.Outlined.Checklist){vm.go("清单")}
+                if(compact)Space(14) else Spacer(Modifier.weight(1f))
+                HomeShortcut("票宿",Icons.Outlined.ConfirmationNumber){vm.go("票宿")}
+                Space(7)
+                HomeShortcut("清单",Icons.Outlined.Checklist){vm.go("清单")}
+              }
             }
+          }
+        }
+        if(first){
+            val start=b.current ?: route.first()
+            FirstDeparture(b,start,towns,done==route.size){vm.locate(start)}
         }
     }
+    DepartureWeather(vm,b)
     if(showPhoto && picture!=null)PhotoViewer(listOf(picture),0){showPhoto=false}
 }
 
@@ -226,17 +215,61 @@ internal fun MainViewModel.planWish(raw:String,solo:Boolean) {
     }
     val places=listOfNotNull(start.boarding ?: start.title,start.dropoff ?: connected?.title)
         .distinct().joinToString("  →  ")
-    val city=day?.primaryCity ?: towns.firstOrNull()
-    Row(Modifier.fillMaxWidth().clip(Curve).clickable(role=Role.Button,onClickLabel="定位到"+start.title,onClick=open)
-        .heightIn(min=62.dp).padding(vertical=9.dp),verticalAlignment=Alignment.CenterVertically){
+    val city=start.city?.takeIf(String::isNotBlank) ?: day?.primaryCity?.takeIf(String::isNotBlank)
+        ?: towns.firstOrNull()
+    Row(Modifier.fillMaxWidth().clickable(role=Role.Button,onClickLabel="定位到"+start.title,onClick=open)
+        .heightIn(min=56.dp).padding(start=16.dp,end=12.dp,top=10.dp,bottom=11.dp),verticalAlignment=Alignment.CenterVertically){
+        Icon(Icons.Outlined.Schedule,null,Modifier.size(18.dp),coal)
+        Space(10)
         Column(Modifier.weight(1f)) {
-            Text(listOfNotNull(label,city,start.startLocalTime).joinToString("   ·   "),color=Blue,
+            Text(listOfNotNull(label,city,start.startLocalTime).joinToString("   ·   "),color=if(paper==Color.White)Color(0xff706345) else Sub,
                 fontSize=13.sp,lineHeight=18.sp,fontWeight=FontWeight.Medium)
-            Gap(3)
-            Text(places,fontSize=16.sp,lineHeight=23.sp,fontWeight=FontWeight.Medium,
+            Gap(1)
+            Text(places,fontSize=14.sp,lineHeight=20.sp,fontWeight=FontWeight.Medium,
                 color=Ink,maxLines=2,overflow=TextOverflow.Ellipsis)
         }
         Space(6)
         Icon(Icons.Outlined.ChevronRight,null,tint=Sub,modifier=Modifier.size(20.dp))
+    }
+}
+
+
+@Composable private fun HomeShortcut(label:String,icon:androidx.compose.ui.graphics.vector.ImageVector,
+    plain:Boolean=false,tap:()->Unit){
+    Row(Modifier.heightIn(min=48.dp).clip(CircleShape).clickable(role=Role.Button,onClick=tap),
+        verticalAlignment=Alignment.CenterVertically){
+        Row(Modifier.background(if(plain)Color.Transparent else paper.copy(.82f),CircleShape)
+            .padding(horizontal=if(plain)0.dp else 10.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
+            Icon(icon,null,Modifier.size(if(plain)18.dp else 16.dp),coal)
+            Space(5)
+            Text(label,fontSize=13.sp,lineHeight=18.sp,fontWeight=FontWeight.Medium,color=coal)
+        }
+    }
+}
+
+/** Only the first stop with an identified position is used as the camera centre.
+ * The same packaged tiles as the journey map are drawn without a synthetic track. */
+@Composable private fun TripMapCover(b:Book,route:List<ItemEntity>){
+    val pin=remember(b,route){
+        route.firstNotNullOfOrNull{it.worldPoint(b.day(it.dayId)?.primaryCity)?.project()}
+    }
+    if(pin==null){Spacer(Modifier.height(42.dp));return}
+    val dark=paper!=Color.White
+    val scale=LocalDensity.current.density
+    BoxWithConstraints(Modifier.fillMaxWidth().height(110.dp).clipToBounds()){
+        val width=maxWidth.value
+        val height=maxHeight.value
+        val view=remember(pin,width,height){
+            val camera=fitCamera(listOf(pin),null,width.toDouble(),height.toDouble(),0.0,12.0,maxZoom=13.8f)
+            MapViewport(camera,width,height,height)
+        }
+        val stage=regionalStage(view,dark,listOf(pin),emptySet())
+        if(stage==RegionalStage.EMPTY)EarthLayer(view,scale,dark)
+        val center=view.projected(pin)
+        Icon(Icons.Outlined.Place,null,Modifier.offset((center.x-11).dp,(center.y-20).dp).size(22.dp),
+            if(dark)Color(0xffa1e3ff) else Color(0xff006da2))
+        Text("© OpenStreetMap",modifier=Modifier.align(Alignment.BottomEnd).padding(5.dp)
+            .background(paper.copy(.94f),RoundedCornerShape(5.dp)).padding(horizontal=4.dp),
+            fontSize=10.sp,lineHeight=14.sp,color=Sub)
     }
 }

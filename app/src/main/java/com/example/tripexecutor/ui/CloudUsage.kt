@@ -45,7 +45,10 @@ internal fun JsonObject.cloudMeter():CloudMeter{
         ?.takeIf{output==null || it<=output}
     val total=counter("total","total_tokens","totalTokens") ?:
         if(input!=null && output!=null)input+output else null
-    val charge=get("charge") as? JsonObject
+    val charge=(get("charge") as? JsonObject)?.takeIf{
+        (!it.containsKey("estimated") || it["estimated"]==JsonPrimitive(false)) &&
+            (counter("unknown") ?: 0L)==0L
+    }
     val amount=charge?.cloudString("amount")?.takeIf{it.matches(Regex("[0-9]{1,12}(?:[.][0-9]{1,8})?"))}
     val currency=charge?.cloudString("currency")?.takeIf{it.matches(Regex("[A-Z]{3}"))}
     return CloudMeter(input,output,total,cached,uncached,reasoning,counter("unknown"),
@@ -53,7 +56,9 @@ internal fun JsonObject.cloudMeter():CloudMeter{
 }
 
 private val toolNames=mapOf("place" to "定位","inside" to "园内走法","photos" to "图像",
-    "facts" to "时效与公告","route" to "路网","validate" to "行程检查","notes" to "笔记")
+    "facts" to "时效与公告","route" to "路网","validate" to "行程检查","notes" to "笔记",
+    "arrival" to "出入口","weather" to "天气","rail" to "列车","flight" to "航班状态",
+    "air_options" to "航班选择","air_fares" to "机票价格","notice" to "公告","read_note" to "笔记详情")
 private val modelTag=Regex("""[A-Za-z0-9][a-zA-Z0-9_.-]{0,68}""")
 private val effort=mapOf("low" to "低","medium" to "中","high" to "高","xhigh" to "很高","max" to "最高")
 private val stages=mapOf("compose" to "攻略创作","repair" to "修订","extract" to "提取",
@@ -78,9 +83,13 @@ private fun JsonObject.prettyTime():String?=cloudDouble("elapsed")?.takeIf{it in
         if(job.legacy)"早期版本" else cloudModels[job.model],
         if(!job.legacy)"版本与摘要已核对" else null
     ).joinToString("  ·  "))
-    if(usage==null || meter==null)return
+    if(usage==null || meter==null){
+        Caption("未收到用量明细，实际费用以服务商账单为准。")
+        return
+    }
     Menu("任务用量",meter.summary()){details=!details}
     if(!details)return
+    if(job.version>1)Caption("模型统计累计至这版成稿，包含先前修改的请求。")
     if(actual.isNotEmpty())Caption("本次模型 · "+actual.joinToString("、"))
     val counts=listOfNotNull(
         meter.input?.let{"输入 "+it},meter.output?.let{"输出 "+it},
@@ -94,10 +103,34 @@ private fun JsonObject.prettyTime():String?=cloudDouble("elapsed")?.takeIf{it in
         toolNames.mapNotNull{(key,label)->tools?.prettyCount(label,key)}
     if(breakdown.isNotEmpty())Caption(breakdown.joinToString(" · "))
     Caption(meter.charge?.let{"服务返回费用 "+it} ?: "服务未提供结算金额，实际费用请以账单为准。")
+    val queries=remember(usage){usage.aiDispatchReceipt()}
+    if(queries.isNotEmpty()){
+        var inspect by rememberSaveable(job.resultKey){mutableStateOf(false)}
+        val summary=buildList {
+            val callsMade=queries.sumOf{it.attempts}
+            val reuse=queries.sumOf{it.reused+it.joined}
+            val skipped=queries.sumOf{it.withheld}
+            if(callsMade>0)add("发起 "+callsMade+" 次")
+            if(reuse>0)add("复用 "+reuse+" 次")
+            if(skipped>0)add("未发起 "+skipped+" 次")
+        }.joinToString(" · ").ifBlank{"内部处理"}
+        Menu("旅行资料查询",if(job.version>1)"本版 · "+summary else summary){inspect=!inspect}
+        if(inspect){
+            queries.forEach{row->
+                Column(Modifier.fillMaxWidth().padding(vertical=7.dp)){
+                    Text(row.label,color=coal,fontSize=14.sp,lineHeight=21.sp)
+                    Caption(row.summary)
+                }
+            }
+            Caption("按这版规划的云端记录估算。超时的请求可能计费，工具操作显示上限。服务商余额、其他渠道用量及实际扣费未知。")
+            Gap(12)
+        }
+    }
     if(calls.isNotEmpty()){
         Gap(10)
         Head("各轮调用",16)
-        calls.forEachIndexed{i,call->
+        var visible by rememberSaveable(job.resultKey){mutableIntStateOf(12)}
+        calls.take(visible).forEachIndexed{i,call->
             val model=call.modelLabel() ?: "模型未标注"
             val strength=effort[call.cloudString("effort")]?.let{"推理"+it}
             val phase=stages[call.cloudString("stage")]
@@ -110,5 +143,7 @@ private fun JsonObject.prettyTime():String?=cloudDouble("elapsed")?.takeIf{it in
                     call.prettyCount("输出","output"),call.prettyCount("推理","reasoning")).joinToString(" · "))
             }
         }
+        if(calls.size>visible)Action("再显示 "+minOf(12,calls.size-visible)+" 轮"){visible+=12}
+        else if(visible>12)Action("收起调用记录"){visible=12}
     }
 }

@@ -71,6 +71,16 @@ internal class CloudPlan(val vm:MainViewModel) {
     var privateMode by mutableStateOf(localPref.getBoolean("offline",false))
         private set
     val canSync get()=!privateMode && !options.revoked && !options.revoking && !withdrawing
+    val authorizedForSegment get()=authorized && service?.vault?.hasSegmentAuthorization==true
+    val canSearchPlaces get()=ready && canSync && authorizedForSegment
+    suspend fun searchPlaces(name:String,city:String,kind:String):List<PlaceResult> {
+        val current=checkNotNull(service)
+        val ticket=generation
+        check(canSearchPlaces)
+        val data=current.searchPublicPlace(placeSearchRequest(name,city,kind))
+        check(ticket==generation && service===current && canSearchPlaces)
+        return data.editorChoices(city)
+    }
     fun get(key:String?)=history.firstOrNull{it.key==key}
     fun working(key:String)=key in controls
     fun session(id:String,trip:String?)=history.filter{it.session==id && it.belongsTo(trip)}

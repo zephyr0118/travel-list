@@ -11,10 +11,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
@@ -53,55 +50,33 @@ private fun LegTiming.detail(): String? = when {
         timing.transferCheck(from, to, view.mode) != null -> journeyBlue
         else -> muted
     }
-    val rail = if (paper == Color.White) Color(0xffb8c9d3) else C.outline
-    val showClock = !edit && timing.boarding && timing.spare != null
     val hint = if (edit) null else timing.detail()
     val margin = if (timing.boarding || timing.conflict || (timing.spare ?: 16L) <= 15L) timing.margin else null
-    val glyphX = if (edit) 14.dp else 30.dp
-    Row(Modifier.fillMaxWidth().testTag("leg:" + to.id).clickable(role = Role.Button,
-        onClickLabel = from.title + "到" + to.title + "的交通信息", onClick = open)
-        .drawBehind {
-            val x = glyphX.toPx()
-            val path = PathEffect.dashPathEffect(floatArrayOf(2.dp.toPx(), 4.dp.toPx()))
-            drawLine(rail, Offset(x, 5.dp.toPx()), Offset(x, size.height - 5.dp.toPx()),
-                strokeWidth = 1.6.dp.toPx(), pathEffect = path)
-        }
-        .heightIn(min = if (edit) 48.dp else 56.dp)
-        .padding(vertical = 8.dp),
+    val hasTiming = !edit && timing.boarding && timing.spare != null
+    val text = if (timing.travel == null && !timing.conflict && timing.limitLabel == null) view.caption else route
+    Row(Modifier.fillMaxWidth().testTag("leg:" + to.id).heightIn(min = if (edit) 48.dp else 52.dp)
+        .clickable(role = Role.Button, onClickLabel = from.title + "到" + to.title + "的交通信息", onClick = open)
+        .padding(start = if (edit) 44.dp else 74.dp, end = 6.dp, top = 5.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.width(glyphX * 2).height(32.dp), contentAlignment = Alignment.Center) {
-            Icon(legIcon(view.mode), null, Modifier.background(paper, CircleShape).padding(5.dp)
-                .size(17.dp), tint = tint)
-        }
-        Space(if (edit) 12 else 14)
-        Column(Modifier.weight(1f)) {
-            if (recheck) {
-                Text("从「" + (from.dropoff ?: from.title) + "」重新核对交通", color = journeyBlue,
-                    fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Gap(2)
-            }
-            if (showClock) {
-                Text(route, fontSize = 13.sp, lineHeight = 19.sp, color = muted)
+        Icon(legIcon(view.mode), view.mode, Modifier.size(14.dp), tint)
+        Space(5)
+        Column(Modifier.weight(1f, fill = false)) {
+            if (recheck) Text("从「" + (from.dropoff ?: from.title) + "」重新核对交通",
+                color = journeyBlue, fontSize = 12.sp, lineHeight = 16.sp)
+            Text(listOfNotNull(text, margin.takeUnless { hasTiming }).joinToString(" · "),
+                color = if(tint == muted) Sub else tint, fontSize = 12.sp, lineHeight = 16.sp,
+                fontWeight = if(timing.conflict) FontWeight.SemiBold else FontWeight.Normal)
+            if (hasTiming) {
                 Gap(3)
                 TimingStrip(timing)
-            } else {
-                val count = listOfNotNull(route, margin).joinToString("  ·  ")
-                Text(count, fontSize = 13.sp, lineHeight = 19.sp, color = tint,
-                    fontWeight = if (timing.conflict) FontWeight.SemiBold else FontWeight.Medium)
-                if (hint != null) {
-                    Gap(2)
-                    Text(hint, fontSize = 13.sp, lineHeight = 19.sp, color = if (timing.conflict) C.error else coal,
-                        style = numberStyle)
-                }
+            } else if (hint != null) {
+                Text(hint, fontSize = 12.sp, lineHeight = 17.sp,
+                    color = if (timing.conflict) C.error else Sub, style = numberStyle)
             }
-            if (directions != null) {
-                Gap(2)
-                Text("建议 · " + directions, color = muted, fontSize = 13.sp, lineHeight = 19.sp,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
+            if (!edit && directions != null) Text(directions, color = Sub, fontSize = 12.sp,
+                lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        Icon(Icons.Outlined.ChevronRight, null, Modifier.size(18.dp), tint = tint)
+        Icon(Icons.Outlined.ChevronRight, null, Modifier.size(13.dp), tint)
     }
 }
 
@@ -164,7 +139,7 @@ private fun LegTiming.detail(): String? = when {
             to.startLocalTime == null -> to
             else -> null
         }
-        if (missing != null) {
+        if (missing != null && b.trip.id!="preview") {
             Row(Modifier.fillMaxWidth().testTag("leg-add-time")
                 .clickable(role = Role.Button, onClickLabel = "补充「" + missing.title + "」的安排时间") {
                     close()
@@ -221,7 +196,7 @@ private fun LegTiming.detail(): String? = when {
                     }
                 }
             }
-            if (timing.conflict) {
+            if (timing.conflict && b.trip.id!="preview") {
                 Row(Modifier.fillMaxWidth().testTag("delay-alternatives").clickable(role = Role.Button, onClickLabel = "让 AI 比较替代交通") {
                     close()
                     val late = if (delay == 0) "按计划走" else "晚走 $delay 分钟"

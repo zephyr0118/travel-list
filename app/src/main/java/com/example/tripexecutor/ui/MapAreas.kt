@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AlertDialog
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
@@ -102,7 +101,7 @@ internal fun MapAreaPicker(indexed: Boolean, dismiss: () -> Unit, select: (MapAr
         mapAreas(PlaceAreas.forMap(), local)
     }
     val found = remember(areas, query, indexed) { mapAreaSearch(areas, query, indexed) }
-    AlertDialog(onDismissRequest = dismiss, title = { Head("选择地图区域") }, text = {
+    TravelChoice(onDismissRequest = dismiss, title = { Head("选择地图区域") }, text = {
         Column {
             Field(query, "搜索城市、省份或区县") { query = it }
             if (found.isEmpty()) Caption(if (indexed) "未找到该区域，可以换个地名试试" else "正在加载区域")

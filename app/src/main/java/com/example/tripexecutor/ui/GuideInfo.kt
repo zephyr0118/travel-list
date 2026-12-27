@@ -42,7 +42,7 @@ import kotlinx.coroutines.*
     val heading = Modifier.fillMaxWidth().semantics { heading() }
     if (large && !extra.isNullOrBlank()) {
         Column(heading) {
-            Text(title, color = coal, fontWeight = FontWeight.Bold, fontSize = 18.sp, lineHeight = 26.sp)
+            Text(title, color = coal, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, lineHeight = 23.sp)
             Text(extra, color = journeyBlue, fontSize = 13.sp, lineHeight = 19.sp)
         }
     } else Row(heading, verticalAlignment = Alignment.CenterVertically) {
@@ -57,8 +57,8 @@ import kotlinx.coroutines.*
     if (body.isBlank()) return
     var expanded by rememberSaveable(key, body) { mutableStateOf(false) }
     var clipped by remember(body) { mutableStateOf(false) }
-    Text(body, Modifier.fillMaxWidth(), color = if (paper == Color.White) Color(0xff304353) else Ink,
-        fontSize = 15.sp, lineHeight = 25.sp, maxLines = if (expanded) Int.MAX_VALUE else lines,
+    Text(body, Modifier.fillMaxWidth(), color = if (paper == Color.White) Color(0xff333333) else Ink,
+        fontSize = 14.sp, lineHeight = 22.sp, maxLines = if (expanded) Int.MAX_VALUE else lines,
         overflow = TextOverflow.Ellipsis, onTextLayout = { if (!expanded) clipped = it.hasVisualOverflow })
     if (clipped || expanded) {
         TextButton(onClick = { expanded = !expanded },
@@ -98,33 +98,34 @@ import kotlinx.coroutines.*
     val time = model.clock
     val duration = s.durationMinutes?.takeIf { it > 0 && model.start != null && model.end != null }
         ?.let { shortMinutes(it.toLong()) }
-    val whenWhere = listOfNotNull(day?.tabName(), zone, model.status.takeUnless { ticket }, if (s.isAiSuggestion()) "AI 建议" else null)
-        .distinct().joinToString(" · ")
-    if (time != null) {
-        FlowRow(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.Center,
-            horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-            Text(time, Modifier.alignByBaseline(), style = numberStyle, color = journeyBlue,
-                fontSize = 17.sp, fontWeight = FontWeight.Bold, lineHeight = 24.sp)
-            if (duration != null) Text(duration, Modifier.alignByBaseline(), color = muted, fontSize = 13.sp, lineHeight = 20.sp)
-        }
-    }
     val location = city?.takeIf(String::isNotBlank) ?: s.address?.takeIf { it.isNotBlank() && it != s.title }
-    val where = listOfNotNull(whenWhere.takeIf { it.isNotBlank() }, location).joinToString("   ·   ")
-    if (where.isNotEmpty()) {
-        val map = if (model.face == StopFace.NOTE) Modifier else Modifier.clickable(
-            role = Role.Button, onClickLabel = "在地图查看此站", onClick = showMap)
-        Row(Modifier.fillMaxWidth().then(map).heightIn(min = 44.dp).padding(vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            if (model.face != StopFace.NOTE) {
-                Icon(Icons.Outlined.Place, null, Modifier.size(16.dp), tint = muted)
-                Space(5)
+    val line = listOfNotNull(day?.tabName(), location, zone, model.status.takeUnless { ticket },
+        if (s.isAiSuggestion()) "AI 建议" else null).distinct().joinToString(" · ")
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        if (!ticket) {
+            val tint = model.tint()
+            Text(model.category, Modifier.background(tint.copy(alpha = .12f), RoundedCornerShape(6.dp))
+                .padding(horizontal = 7.dp, vertical = 2.dp), fontSize = 12.sp, lineHeight = 17.sp,
+                fontWeight = FontWeight.Medium, color = tint)
+        }
+        if (time != null) Text(time, Modifier.padding(vertical = 1.dp), style = numberStyle, color = coal,
+            fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium)
+        if (duration != null) Text(duration, Modifier.background(chalk, RoundedCornerShape(6.dp))
+            .padding(horizontal = 7.dp, vertical = 2.dp), color = Sub, fontSize = 12.sp, lineHeight = 17.sp)
+        if (line.isNotBlank()) {
+            val map = if (model.face == StopFace.NOTE) Modifier else Modifier.clickable(
+                role = Role.Button, onClickLabel = "在地图查看此站", onClick = showMap)
+            Row(map.padding(vertical = 1.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (model.face != StopFace.NOTE) {
+                    Icon(Icons.Outlined.Place, null, Modifier.size(14.dp), tint = Sub)
+                    Space(2)
+                }
+                Text(line, color = Sub, fontSize = 12.sp, lineHeight = 18.sp)
             }
-            Text(where, Modifier.weight(1f, fill = false), color = muted,
-                fontSize = 13.sp, lineHeight = 20.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
-            if (model.face != StopFace.NOTE) Icon(Icons.Outlined.ChevronRight, null,
-                Modifier.size(17.dp), tint = muted)
         }
     }
+    Gap(7)
     remember(s) { s.cloudAnchorNote() }?.let { note ->
         Text(note, Modifier.fillMaxWidth().testTag("guide-anchor").padding(bottom = 6.dp),
             fontSize = 14.sp, lineHeight = 21.sp, color = journeyBlue,
@@ -343,30 +344,53 @@ import kotlinx.coroutines.*
     val ctx=vm.context
     val indexed by CityAtlas.indexed.collectAsState()
     val locationTick by PublicData.choiceRevisionTick.collectAsState()
-    val facts=key(s,city){
-        produceState<PlaceDiagnostics?>(null,s,revision,city,indexed,locationTick) {
-            value=withContext(Dispatchers.Default){s.placeDiagnostics(ctx,city)}
+    var expanded by rememberSaveable(s.id){mutableStateOf(false)}
+    var recheck by remember(s,city){mutableIntStateOf(0)}
+    var notice by remember(s,city){mutableStateOf<String?>(null)}
+    var readFailed by remember(s,city){mutableStateOf(false)}
+    val facts=key(s,city,recheck){
+        produceState<PlaceDiagnostics?>(null,s,revision,city,indexed,locationTick,expanded) {
+            try{
+                value=withContext(Dispatchers.Default){
+                    // A city drawing and its POIs are paged out independently.
+                    // Resolve current choices locally, including after a stale tap.
+                    if(expanded && s.latitude==null && s.longitude==null)loadForRoute(ctx,listOf(city))
+                    s.placeDiagnostics(ctx,city)
+                }
+                readFailed=false
+            }catch(e:CancellationException){throw e}
+            catch(_:Exception){value=null;readFailed=true}
         }.value
     }
-    val saved=remember(s,revision,city,locationTick){PublicData.choice(ctx,s,city)}
+    val saved=remember(s,revision,city,locationTick,recheck){PublicData.choice(ctx,s,city)}
     val enabled=ctx.publicInfoEnabled()
     val options=facts?.candidates.orEmpty()
-    var expanded by rememberSaveable(s.id){mutableStateOf(false)}
     val action=rememberCoroutineScope()
-    var saving by remember{mutableStateOf(false)}
+    var saving by remember(s,city){mutableStateOf(false)}
     fun select(option:PlaceOption?) {
         if(saving)return
         saving=true
         action.launch {
             try{
                 val ok=withContext(Dispatchers.IO){PublicData.choose(ctx,s,city,option)}
-                vm.report(if(!ok)"地点资料已变化，请重新选择" else if(option==null)"已恢复自动匹配" else "已选用此地点，原行程内容保留")
+                if(!ok){
+                    notice="地点资料已变化，请重新选择"
+                    recheck++
+                }else{
+                    notice=null
+                    vm.report(if(option==null)"已恢复自动匹配" else "已选用此地点，原行程内容保留")
+                }
+            }catch(e:CancellationException){throw e}
+            catch(_:Exception){
+                notice="暂时无法保存选择，已保留原行程。"
+                recheck++
             }finally{saving=false}
         }
     }
     val caption=when {
         saved!=null -> "手动选择 · "+saved.name
         checking -> "正在核对公开资料"
+        readFailed -> "暂时无法读取本机资料"
         options.size>1 -> "有 ${options.size} 个候选地点"
         facts!=null -> facts.summary()
         options.size==1 -> options.first().name+" · "+options.first().source
@@ -406,9 +430,17 @@ import kotlinx.coroutines.*
         }.value
     }
     if(enabled)PublicSourceStatus(placesOnly=true)
+    notice?.let{
+        Text(it,Modifier.semantics{liveRegion=LiveRegionMode.Polite}.padding(vertical=5.dp),
+            fontSize=14.sp,lineHeight=21.sp,color=C.error)
+    }
+    if(readFailed)Action("重新读取本机资料"){readFailed=false;recheck++}
+    fun campus(name:String)="校区" in name || "校區" in name
     if(facts!=null) {
+        val location=if(facts.location==PlaceIssue.BRANCHES && options.isNotEmpty() && options.all{campus(it.name)})
+            "请确认校区" else facts.location.label
         val checked=facts.checked.takeIf{it>0}?.let{Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate()}
-        Caption(listOfNotNull(facts.location.label,facts.entrance.label.takeUnless { facts.entrance==PlaceIssue.NOT_CHECKED },
+        Caption(listOfNotNull(location,facts.entrance.label.takeUnless { facts.entrance==PlaceIssue.NOT_CHECKED },
             checked?.let{"核对于 $it"}).distinct().joinToString(" · "))
         if(facts.media!=PlaceIssue.NOT_CHECKED)Caption("实景图 · "+facts.media.label)
     }
@@ -425,7 +457,11 @@ import kotlinx.coroutines.*
             PlaceRole.VISITOR->"游客中心"
             PlaceRole.AREA->"片区"
             PlaceRole.TICKET->"售票"
-            PlaceRole.BRANCH->"分店"
+            PlaceRole.BRANCH->when{
+                campus(opt.name)->"校区"
+                "分馆" in opt.name || "分館" in opt.name->"分馆"
+                else->"分店"
+            }
             PlaceRole.PEAK->"山顶"
             PlaceRole.STATION->"站点"
             PlaceRole.STREET->"街道"

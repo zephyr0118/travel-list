@@ -63,3 +63,24 @@ func TestReaderDoesNotOpenArbitraryDetails(t *testing.T) {
 		t.Fatal("browser started without permission")
 	}
 }
+
+func TestCleanPublicLink(t *testing.T) {
+	const id = "00112233445566778899abcd"
+	for _, host := range []string{"www.xiaohongshu.com", "m.xiaohongshu.com", "xiaohongshu.com", "www.rednote.com"} {
+		for _, path := range []string{"/explore/", "/discovery/item/"} {
+			if publicID("https://"+host+path+id) != id {
+				t.Fatal("public note lost")
+			}
+		}
+	}
+	for _, input := range []string{"https://a.invalid/explore/" + id,
+		"https://www.rednote.com/explore/" + id + "?value=test",
+		"https://www.rednote.com/explore/" + id + "#other",
+		"https://personal@www.rednote.com/explore/" + id,
+		"https://www.rednote.com:3456/explore/" + id,
+		"https://m.xiaohongshu.com/explore/" + id + "/other"} {
+		if publicID(input) != "" {
+			t.Fatal("expected clean public origin")
+		}
+	}
+}

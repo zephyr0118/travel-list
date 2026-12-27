@@ -29,7 +29,7 @@ import kotlinx.coroutines.delay
         else "此前有 $count 项检索结果未知。默认跳过相同查询，保留待核说明。",C.error)
     Row(Modifier.fillMaxWidth().toggleable(s.freshOnce,role=Role.Checkbox){s.freshOnce=it}
         .heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
-        Checkbox(s.freshOnce,null);Space()
+        AiCheck(s.freshOnce);Space(12)
         Column {
             Text("仅这次重新核查",fontSize=14.sp)
             Caption("跳过已查的公开资料和相同截图的导入结果，可能再次计费。")
@@ -142,14 +142,14 @@ private fun Long.elapsedLabel():String{
         t.plan!=null->"草案可查看"
         else->"查看上次回复"
     }
-    Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=6.dp).clip(Curve)
-        .background(Tint).clickable{s.returnToTask()}.padding(start=14.dp,top=9.dp,bottom=9.dp,end=4.dp),
+    Row(Modifier.fillMaxWidth().padding(horizontal=20.dp,vertical=6.dp).clip(Curve)
+        .background(chalk).clickable{s.returnToTask()}.padding(start=14.dp,top=9.dp,bottom=9.dp,end=4.dp),
         verticalAlignment=Alignment.CenterVertically){
-        if(task.running)CircularProgressIndicator(Modifier.size(20.dp),color=Blue,strokeWidth=2.dp)
-        else Icon(Icons.Rounded.AutoAwesome,null,Modifier.size(20.dp),tint=Blue)
+        if(task.running)CircularProgressIndicator(Modifier.size(20.dp),color=coal,strokeWidth=2.dp)
+        else Icon(JourneyIcons.assistant,null,Modifier.size(22.dp),tint=coal)
         Space(12)
         Column(Modifier.weight(1f)){
-            Head(status,15,Blue)
+            Head(status,15,coal)
             Text(task.events.lastOrNull()?.message ?: t.question,color=Sub,fontSize=13.sp,
                 lineHeight=20.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
         }
@@ -171,7 +171,7 @@ private fun Long.elapsedLabel():String{
             Box(Modifier.weight(1f)){Caption("检索仍在等待，下一步未发出")}
             Action("联网后继续",Icons.Rounded.Refresh){confirming=true}
         }
-        if(confirming)AlertDialog(onDismissRequest={confirming=false},title={Head("继续剩余安排？")},
+        if(confirming)AiSheet(scrollBody=true,onDismissRequest={confirming=false},title={Head("继续剩余安排？")},
             text={Text("保留本机已有成果，只发送尚未发出的下一步。正在等待的检索不会重发。继续生成可能产生新的费用。")},
             confirmButton={Action("确认继续",filled=true){confirming=false;s.confirmConnection()}},
             dismissButton={Action("继续等待"){confirming=false}})
@@ -184,17 +184,17 @@ private fun Long.elapsedLabel():String{
             Space()
             Caption("正在保存已核对的调整")
         }else{
-            Row(Modifier.weight(1f).heightIn(min=48.dp).clip(RoundedCornerShape(12.dp))
-                .background(if(draft!=null)Tint else C.surface)
+            Row(Modifier.weight(1f).heightIn(min=48.dp).clip(RoundedCornerShape(20.dp))
+                .background(if(draft!=null)chalk else paper)
                 .clickable{if(draft!=null)s.preview(t) else jump()}
                 .padding(horizontal=9.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
-                Icon(if(draft!=null)Icons.Rounded.Route else Icons.Rounded.ArrowDownward,
-                    null,Modifier.size(18.dp),tint=Blue)
+                Icon(if(draft!=null)JourneyIcons.route else Icons.Rounded.ArrowDownward,
+                    null,Modifier.size(18.dp),tint=coal)
                 Space(5)
                 Text(if(draft!=null)"查看 ${draft.days.size} 天草案" else "回到当前进展",
                     Modifier.weight(1f),fontSize=14.sp,lineHeight=19.sp,fontWeight=FontWeight.Medium,
-                    maxLines=2,overflow=TextOverflow.Ellipsis,color=Blue)
-                if(draft!=null)Icon(Icons.Rounded.ChevronRight,null,Modifier.size(18.dp),tint=Blue)
+                    maxLines=2,overflow=TextOverflow.Ellipsis,color=coal)
+                if(draft!=null)Icon(Icons.Rounded.ChevronRight,null,Modifier.size(18.dp),tint=muted)
             }
             if(s.readingHistory && draft!=null)
                 IconButton(onClick=jump){Icon(Icons.Rounded.ArrowDownward,"回到当前进展",tint=Blue)}
@@ -318,8 +318,7 @@ internal fun constraintEcho(q:String):String{
     // task has contributed anything. Do not count it as freshly produced.
     val routeNew=j.events.any{it.artifactId=="route"}
     val draftNew=j.firstEditableMs!=null
-    val shape=RoundedCornerShape(18.dp)
-    Column(Modifier.fillMaxWidth().background(Tint,shape).padding(horizontal=14.dp,vertical=10.dp)){
+    AiFrame{
         Row(Modifier.fillMaxWidth().planningVisibility(s,current,verified=!j.running).heightIn(min=48.dp).clickable{
             expanded=!expanded
             if(expanded){
@@ -330,10 +329,10 @@ internal fun constraintEcho(q:String):String{
         },
             verticalAlignment=Alignment.CenterVertically){
             if(running)CircularProgressIndicator(Modifier.size(18.dp),color=Blue,strokeWidth=2.dp)
-            else Icon(if(j.resumable)Icons.Rounded.PauseCircle else Icons.Rounded.AutoAwesome,null,Modifier.size(18.dp),tint=Blue)
+            else Icon(if(j.resumable)Icons.Rounded.PauseCircle else JourneyIcons.assistant,null,Modifier.size(20.dp),tint=coal)
             Space()
             Column(Modifier.weight(1f)){
-                Head(if(running)"沿途 AI · 处理中" else j.state.label,15,Blue)
+                Head(if(running)"沿途 AI · 处理中" else j.state.label,16,coal)
                 if(running)WaitingSince(j)
             }
             if(events.size>lines.size || expanded)Caption(if(expanded)"收起" else "${events.size} 条进展")
@@ -343,10 +342,10 @@ internal fun constraintEcho(q:String):String{
         if(running && t.category=="对话"){
             val requested=remember(t.question){constraintEcho(t.question)}
             if(requested.isNotBlank())Row(Modifier.fillMaxWidth()){
-                Caption("本次要求",Blue)
+                Caption("本次要求",muted)
                 Space()
                 FlowRow(Modifier.weight(1f),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                    requested.split(" · ").forEach{part->Caption(part,Blue)}
+                    requested.split(" · ").forEach{part->Caption(part,coal)}
                 }
             }
         }
@@ -393,15 +392,15 @@ internal fun constraintEcho(q:String):String{
         if(planVisible){
             Gap(6)
             Column(Modifier.fillMaxWidth().planningVisibility(s,current,result=draftNew,editable=draftNew)
-                .clip(RoundedCornerShape(12.dp)).background(C.surface)
-                .padding(horizontal=12.dp,vertical=4.dp)){
+                .clip(RoundedCornerShape(17.dp)).background(chalk)
+                .padding(horizontal=13.dp,vertical=5.dp)){
                 Row(Modifier.fillMaxWidth().clickable(enabled=!s.committing){s.preview(t)}
                     .heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
                     Column(Modifier.weight(1f)){
-                        Head(if(j.running)"先看已排好的 ${draft.days.size} 天" else "查看草案 · ${draft.days.size} 天",15,Blue)
+                        Head(if(j.running)"先看已排好的 ${draft.days.size} 天" else "查看草案 · ${draft.days.size} 天",16,coal)
                         if(j.running)Caption("未定稿 · 编辑时将暂停补充")
                     }
-                    Icon(Icons.Rounded.ChevronRight,null,tint=Blue)
+                    Icon(Icons.Rounded.ChevronRight,null,tint=muted)
                 }
                 val dates=when{
                     expanded->draft.days

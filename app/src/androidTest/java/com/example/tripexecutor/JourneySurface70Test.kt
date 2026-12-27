@@ -326,11 +326,11 @@ class JourneySurface70Test {
             val title = rule.onNode(hasText("南京站") and within).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
             val clock = rule.onNode(hasText("12:30") and within).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
             val end = rule.onNode(hasText("17:15") and within).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-            if (size < 335) {
-                check(title.right <= clock.left && end.top >= clock.bottom)
-            } else {
-                check(title.top >= clock.bottom && end.left > clock.right)
-            }
+            // Both panes use the same vertical timetable, with times aligned on the right.
+            val endName = rule.onNode(hasText("青岛站") and within).assertIsDisplayed()
+                .fetchSemanticsNode().boundsInRoot
+            check(title.right <= clock.left && endName.right <= end.left && end.top >= clock.bottom)
+            check(kotlin.math.abs(end.right - clock.right) <= 1f)
             shot("pane-" + size)
         }
         verify(304)
@@ -690,9 +690,10 @@ class JourneySurface70Test {
         shot("official-daily")
         val leg = rule.onNodeWithTag("leg:" + hill.id)
         leg.performScrollTo().performClick()
+        rule.onNodeWithText("看明细").assertIsDisplayed().performClick()
         rule.waitUntil(10_000) { rule.onNodeWithTag("passage-gate").isDisplayed() }
         rule.onNodeWithTag("passage-gate").assertHasClickAction()
-        rule.onNodeWithText("神武门 → 景山南门").assertIsDisplayed()
+        rule.onNode(hasText("神武门 → 景山南门") and hasAnyAncestor(hasTestTag("leg-passage"))).assertIsDisplayed()
         shot("official-leg")
         for (mode in listOf("步行", "骑行", "驾车", "打车", "公交")) {
             rule.onNodeWithTag("leg-mode-" + mode).performScrollTo().assertHasClickAction()
@@ -775,8 +776,10 @@ class JourneySurface70Test {
     @Test fun overviewReturnsToSelectedDayAndAnUntimedTrailKeepsItsOrder() {
         val (vm, b) = fixture()
         rule.onNode(hasText("总览") and hasAnyAncestor(hasTestTag("trip-tabs"))).performClick()
-        rule.onNodeWithTag("overview-day-2").assertIsDisplayed()
+        rule.onNodeWithTag("overview-day-1").assertIsDisplayed()
+        rule.onNodeWithTag("overview-day-2").assertDoesNotExist()
         rule.onNodeWithText("展开全部").performScrollTo().performClick()
+        rule.onNodeWithTag("overview-day-2").performScrollTo().assertIsDisplayed()
         rule.onNodeWithTag("overview-day-3").performScrollTo().performClick()
         val trail = b.on(b.days[2].id).first()
         rule.waitUntil(8000) { vm.dayId == trail.dayId }

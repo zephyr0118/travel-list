@@ -171,5 +171,5 @@ private fun ItemEntity.geo()=if(latitude!=null && longitude!=null && datum=="GCJ
             }
         }
     }
-    if(ask) AlertDialog(onDismissRequest={ask=false},title={ Head("查看高德底图") },text={Text("开启后移动地图会把可视中心坐标和缩放级别发送给高德，使用你的地图密钥。离开此页即关闭。")},confirmButton={Action("查看底图",filled=true){enabled=true;ask=false}},dismissButton={Action("取消"){ask=false}})
+    if(ask) TravelChoice(onDismissRequest={ask=false},title={ Head("查看高德底图") },text={Text("开启后移动地图会把可视中心坐标和缩放级别发送给高德，使用你的地图密钥。离开此页即关闭。")},confirmButton={Action("查看底图",filled=true){enabled=true;ask=false}},dismissButton={Action("取消"){ask=false}})
 }

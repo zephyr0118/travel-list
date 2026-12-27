@@ -94,6 +94,68 @@ class Map61InteractionTest {
         }
     }
 
+    @Test fun onlyLoadsPublicCandidatesOnTapAndDiscardsThemOnRevocation() {
+        check(InstrumentationRegistry.getInstrumentation().targetContext.packageName.endsWith(".debug"))
+        val title = androidx.compose.runtime.mutableStateOf("景山西街12号")
+        val allowed = androidx.compose.runtime.mutableStateOf(false)
+        val pending = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val entry = PlaceResult("verified", "景山公园南门", "北京市 · 西城区",
+            GeoPoint(39.923,116.396), MapSearchSource.ALONG, "公共地图")
+        val calls = mutableListOf<Triple<MapSearchSource,String,String>>()
+        val chosen = mutableListOf<Map<String,String>>()
+        fun searchButton() = rule.onNodeWithText("用沿途查找地点")
+        try {
+            rule.runOnUiThread {
+                rule.activity.setContent {
+                    TripExecutorTheme {
+                        androidx.compose.foundation.layout.Column(
+                            Modifier.fillMaxWidth().verticalScroll(androidx.compose.foundation.rememberScrollState())
+                        ) {
+                            EditorMapLookup(title.value, "北京", "这段地址不应发送", "",
+                                search = { source, name, city ->
+                                    calls.add(Triple(source,name,city))
+                                    when (calls.size) {
+                                        1 -> pending.await()
+                                        2 -> throw java.io.IOException("server-only detail")
+                                    }
+                                    listOf(entry,entry.copy(name = "其他候选",source = MapSearchSource.OSM))
+                                }, choose = { chosen.add(it.editorFields()) }, clear = {}, cloud = allowed.value)
+                        }
+                    }
+                }
+            }
+            searchButton().assertDoesNotExist()
+            rule.runOnIdle { allowed.value = true }
+            searchButton().assertIsNotEnabled()
+            rule.runOnIdle { title.value = "  景山公园  " }
+            searchButton().assertIsEnabled()
+            rule.runOnIdle { assertTrue(calls.isEmpty()) }
+            searchButton().performClick()
+            rule.waitUntil(4_000) { calls.size == 1 }
+            rule.runOnIdle { allowed.value = false }
+            searchButton().assertDoesNotExist()
+            pending.complete(Unit)
+            rule.runOnIdle { allowed.value = true }
+            rule.onNodeWithText(entry.name).assertDoesNotExist()
+            searchButton().performClick()
+            rule.onNodeWithText("沿途地点暂时查不到结果",substring = true).assertExists()
+            rule.onNodeWithText("server-only detail",substring = true).assertDoesNotExist()
+            searchButton().performClick()
+            rule.onNodeWithText("其他候选").assertDoesNotExist()
+            rule.onNodeWithText("公共地图 · 北京市 · 西城区").assertExists()
+            rule.runOnIdle { assertTrue(chosen.isEmpty()) }
+            rule.onNodeWithText(entry.name).performScrollTo().performClick()
+            rule.runOnIdle {
+                assertEquals(List(3) { Triple(MapSearchSource.ALONG,"景山公园","北京") },calls)
+                assertEquals("WGS84",chosen.single()["datum"])
+                assertEquals("116.396",chosen.single()["longitude"])
+            }
+        } finally {
+            pending.complete(Unit)
+            rule.runOnUiThread { rule.activity.setContent {} }
+        }
+    }
+
     @Test fun switchingSearchServicesInvalidatesTheOldCandidatesEvenAfterAFailure() {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
         check(ctx.packageName.endsWith(".debug"))

@@ -44,7 +44,8 @@ _KIND = {
 }
 _GENERIC = set("公园 车站 酒店 机场 火车站 高铁站 客栈 老城 古城 古镇 旧城 自由活动 休息 自由时间 早餐 午餐 晚餐 夜宵 美食 小吃 餐厅 餐馆 民宿 景点 商场 广场 地铁站 博物馆 美术馆 图书馆 学校 酒吧 接驳 打车 市中心 景区 附近 住宿 入口 出口 东门 西门 南门 北门 主入口 游客中心 游客服务中心 售票处 动车站 登机口 检票口 机场大巴 火车 高铁 航班 交通 hotel restaurant cafe museum airport station park".split())
 _UNAVAILABLE = re.compile(r"待建|预留站|停业|已停运|已关闭|在建|未开放|未开通|已拆除|废弃|建设中|筹建")
-_GATE = re.compile(r"入口|出口|东门|西门|南门|北门|门点|检票|游客中心|售票|停车场|进站口|出站口")
+_NUMBERED_GATE = re.compile(r"\d{1,2}号门$")
+_GATE = re.compile(r"入口|出口|东门|西门|南门|北门|门点|检票|游客中心|售票|停车场|进站口|出站口|\d{1,2}号门$")
 _BRANCH = re.compile(r"(?:[东西南北本主新老中总分][分]?馆|校区|院区|旗舰店|总店|分店|[道路街巷]店|航站楼|站房|t\d{1,2})$")
 _TERMINAL = re.compile(r"t\d{1,2}$")
 _REVIEW = {"SIGHTSEEING", "ACTIVITY", "景点"}
@@ -271,6 +272,8 @@ def _forms(label, city, district):
 
 def _kind_ok(kind, label, row):
     current = row["kind"]
+    if _NUMBERED_GATE.search(label) and kind in _REVIEW | {"", "ATTRACTION"}:
+        return current in {"gate", "entrance", "city_gate", "cave_entrance"}
     if current in _ACCESS and not (_GATE.search(label) or kind in _KIND and current in _KIND[kind]):
         return False
     if current in {"bus_stop", "bus_station", "metro", "subway_entrance"} and not (
@@ -355,6 +358,58 @@ def _query(db, form, prefix):
                              where term.name>=? and term.name<? limit 301""", (form, form + "\U0010ffff"))
     return db.execute("""select poi.*, term.score from term join poi on poi.n=term.row_num
                          where term.name=? limit 3001""", (form,))
+
+
+def scoped_hall(db, site, feature, district=""):
+    """Resolve a physical worship hall via an indexed name inside a verified site.
+
+    An ordinary city lookup cannot tell homonymous halls apart. Only allow an
+    exact stored name/alias and a separate building within the immediate site.
+    Never derive a point from the parent, an itinerary anchor or a train stop.
+    """
+    missing = _out("missing", "未确认独立殿堂位置", code="not_found")
+    label = key(feature)
+    if not label.endswith(("殿", "堂")) or not public_label(feature):
+        return missing
+    root = by_id(db, site)
+    worship = {"temple", "shrine", "place_of_worship"}
+    if not root or root["kind"] not in worship or _UNAVAILABLE.search(root["name"]):
+        return missing
+    parent = point(root)
+    city = city_alias(locality(parent["city"]))
+    ids = {site}
+    districts = {locality(d) for d in (district, root["district"]) if d}
+    # A Wikidata parent may lack the district supplied by its OSM counterpart.
+    # Restrict the join to the same public entity in this immediate vicinity.
+    if root["q"]:
+        peers = db.execute("SELECT * FROM poi WHERE q=? AND q!='' LIMIT 12", (root["q"],))
+        for row in peers:
+            if (row["kind"] in worship and city_alias(locality(row["city"])) == city and
+                    metres(coords(parent), coords(point(row))) <= 350):
+                ids.add(row["id"])
+                if row["district"]:
+                    districts.add(locality(row["district"]))
+    if not city or len(districts) > 1:
+        return missing
+    matches = {}
+    for i, row in enumerate(_query(db, label, False)):
+        if i == 3000:
+            return missing
+        if (row["score"] < 96 or row["id"] in ids or row["kind"] not in worship | {"building"}
+                or not row["id"].startswith(("w", "r")) or _UNAVAILABLE.search(row["name"])
+                or not key(row["name"]).endswith(("堂", "殿"))
+                or city_alias(locality(row["city"])) != city
+                or (districts and locality(row["district"]) not in districts)
+                or (row["parent_id"] and row["parent_id"] not in ids)):
+            continue
+        p = point(row)
+        distance = metres(coords(parent), coords(p))
+        if distance <= 100 and (row["parent_id"] or distance > 1):
+            matches[p["id"]] = dict(p, aliases=[feature], siteId=site)
+    if len(matches)!=1:
+        return missing
+    return _out("matched", "按景点范围和公开名称核对殿堂建筑，入口请按现场指引确认",
+                list(matches.values()), code="named_hall")
 
 
 @dataclass

@@ -31,18 +31,18 @@ import java.util.Locale
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
             .clickable(canCheck,role=Role.Button,onClickLabel="检查更新"){ updates.checkNow() }
             .padding(vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
-            Box(Modifier.size(46.dp).background(C.primaryContainer,CircleShape),contentAlignment=Alignment.Center){
+            Box(Modifier.size(21.dp),contentAlignment=Alignment.Center){
                 if(active && !updates.receiving) CircularProgressIndicator(Modifier.size(21.dp),strokeWidth=2.dp)
-                else Icon(Icons.Outlined.SystemUpdate,null,tint=Blue)
+                else Icon(Icons.Outlined.SystemUpdate,null,tint=coal)
             }
             Space(13)
             Column(Modifier.weight(1f)){
-                Head(if(offer==null) "沿途 $version" else "发现新版本 "+offer.versionName,17)
+                Head(if(offer==null) "沿途 $version" else "发现新版本 "+offer.versionName,16)
                 if(updates.status!="当前版本 "+version)Caption(updates.status)
             }
             if(canCheck && offer==null){
                 Space(8)
-                Text("检查更新",color=Blue,fontSize=14.sp,fontWeight=FontWeight.Medium)
+                Text("检查更新",color=coal,fontSize=14.sp,fontWeight=FontWeight.Medium)
             }
         }
         if(offer!=null){

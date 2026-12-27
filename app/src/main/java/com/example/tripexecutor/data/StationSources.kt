@@ -72,7 +72,9 @@ internal data class StationSources(
     val pendingName:String?=null,
     val pendingCity:String?=null,
     val departure:DeparturePoint?=null,
-    val guide:SiteGuide?=null
+    val guide:SiteGuide?=null,
+    val cloudVisit:String?=null,
+    val incomingReceipt:String?=null
 ) {
     fun stored():String=Json.encodeToString(this)
 
@@ -84,14 +86,16 @@ internal data class StationSources(
             val result=Json.decodeFromString<StationSources>(value)
             require(result.version==1 && result.entries.all{it.valid()} &&
                 (result.entries.isNotEmpty() || result.areaPoint!=null || !result.pendingName.isNullOrBlank() ||
-                    result.departure!=null || result.guide!=null) && result.guide?.valid()!=false &&
-                result.departure?.valid()!=false &&
+                    result.departure!=null || result.guide!=null || result.cloudVisit!=null) && result.guide?.valid()!=false &&
+                result.departure?.valid()!=false && result.cloudVisit?.matches(hash)!=false &&
+                (result.incomingReceipt==null || result.cloudVisit!=null && result.incomingReceipt.matches(hash)) &&
                 result.areaPoint?.valid()!=false && (result.pendingName==null || result.areaPoint==null))
             return result
         }
 
         // A single citation is at most a few KiB. This bound is on the
         // serialized item, never the number of topics, tools or searches.
+        private val hash=Regex("[0-9a-f]{64}")
         private const val MAX_BYTES=768*1024
 
         fun forStop(item:ParsedItem,source:String?,previous:ParsedItem?,city:String?):String? {
@@ -103,12 +107,15 @@ internal data class StationSources(
             val departure=item.departurePoint?.takeIf{it.matches(item.type,item.title,item.city ?: city,
                 item.boarding,item.dropoff,arrival?.latitude,arrival?.longitude)}
             val guide=item.siteGuide?.takeIf{name==null && it.matches(item.title,item.city ?: city)}
-            if(entries.isEmpty() && area==null && name==null && departure==null && guide==null)return null
+            val visit=item.cloudVisit?.takeIf{it.matches(hash) && (arrival!=null || departure!=null)}
+            val leg=item.incomingReceipt?.takeIf{visit!=null && it.matches(hash)}
+            if(entries.isEmpty() && area==null && name==null && departure==null && guide==null && visit==null)return null
             val linked=item.type!=ItemType.TRANSIT && item.type!=ItemType.TRANSPORT && entries.any{it.fromPlace!=null}
             val origin=previous?.takeIf{linked}
             val encoded=StationSources(entries,origin?.title?.trim(),origin?.let{it.city ?: city},
                 restored=source!=ParserType.ALONG.name,areaPoint=area,pendingName=name,
-                pendingCity=(item.city ?: city).takeIf{name!=null},departure=departure,guide=guide).stored()
+                pendingCity=(item.city ?: city).takeIf{name!=null},departure=departure,guide=guide,
+                cloudVisit=visit,incomingReceipt=leg).stored()
             require(encoded.encodeToByteArray().size<=MAX_BYTES){"此站资料过大，请分开保存"}
             return encoded
         }

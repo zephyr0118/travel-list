@@ -21,6 +21,7 @@ class TravelRepository @Inject constructor(
     private val dao: AppDao,
 ) {
     val trips: Flow<List<TripEntity>> = dao.observeTrips()
+    fun footprints() = dao.watchFootprints()
     val places: Flow<List<PlaceEntity>> = dao.observePlaces()
     val drafts: Flow<List<ImportDraftEntity>> = dao.observeDrafts()
     fun trip(id: String) = dao.observeTrip(id)

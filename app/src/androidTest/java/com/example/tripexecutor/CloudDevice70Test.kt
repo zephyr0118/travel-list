@@ -58,6 +58,11 @@ class CloudDevice70Test {
         val vm=rule.runOnIdle{ViewModelProvider(rule.activity)[MainViewModel::class.java]}
         if(stage=="legacy"){legacy();return}
         rule.waitUntil(30_000){vm.cloud.ready}
+        val localStages=setOf("reader","large","attachments","states","answers","frontage","airport",
+            "shore","gate","recinte","geo","walks","access","europe","europe3","rotation","noticeoffline")
+        if(stage in localStages)check(!vm.studio.configured && !vm.cloud.authorized && !vm.cloud.privateMode){
+            "The local cloud fixtures require a separate debug emulator with no account and default settings"
+        }
         if(stage=="reader" || stage=="large"){reader(vm);return}
         if(stage=="attachments"){attachments(vm);return}
         if(stage=="states"){states(vm);return}
@@ -81,6 +86,11 @@ class CloudDevice70Test {
     }
 
     private fun screenshot(name:String){
+        if(name in setOf("map","reader-map","reader-day","editable")){
+            rule.waitUntil(15_000){
+                rule.onAllNodesWithText("正在绘制地图",substring=true).fetchSemanticsNodes().isEmpty()
+            }
+        }
         rule.waitForIdle()
         // Dialog window alpha is animated by Android, outside Compose's test
         // clock. Capture an opaque frame for review without delaying actions.
@@ -137,6 +147,8 @@ class CloudDevice70Test {
         rule.waitUntil(30_000){rule.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()}
     }
     /** Replay the published pins only; no account or personal trip needed. */
+    private fun blockIndex(result:CloudResult,index:Int)=index+if(result.weather.isEmpty())1 else 2
+
     private fun publishedPoints(vm:MainViewModel){
         check(!vm.studio.configured && !vm.cloud.authorized)
         val days=cloudCodec.parseToJsonElement(File(folder,"published-geo.json").readText()).jsonObject
@@ -449,8 +461,19 @@ class CloudDevice70Test {
             check(roads[19]?.references?.last()?.id=="n9293688326")
             node("cloud:tab-map").performClick()
             waitTag("cloud:route-map")
-            fun selectDay(day:Int)=rule.onAllNodesWithText("D"+day+" ",substring=true).onFirst().performScrollTo().performClick()
-            fun expand(index:Int)=node("cloud:station-"+book.route[index].id).performScrollTo().performClick()
+            fun selectDay(day:Int){
+                // The date strip scrolls horizontally within the vertical reader.
+                // Bring the map item back into view before scrolling along the strip.
+                node("cloud:detail").performScrollToIndex(1)
+                val tab=node("cloud:map-day-"+day)
+                tab.performScrollTo().assertIsDisplayed().assertTextContains("D"+day+" ",substring=true).performClick()
+                tab.assertIsSelected()
+            }
+            fun expand(index:Int){
+                val tag="cloud:station-"+book.route[index].id
+                waitTag(tag)
+                node(tag).performScrollTo().assertIsDisplayed().performClick()
+            }
             selectDay(1)
             expand(1)
             rule.onNodeWithText("L5 地铁站厅",substring=true).performScrollTo().assertIsDisplayed()
@@ -650,7 +673,7 @@ class CloudDevice70Test {
             val index=result.blocks.indexOfFirst{it.kind==GuideType.HEADING && it.level==3}
             val tag="cloud:block-"+index
             check(index>0)
-            node("cloud:detail").performScrollToIndex(index+1)
+            node("cloud:detail").performScrollToIndex(blockIndex(result,index))
             node(tag).assertIsDisplayed()
             screenshot("rotate-guide-before")
             orientation(vm,true)
@@ -675,7 +698,8 @@ class CloudDevice70Test {
                 vm.cloud.selected=waiting.key;vm.cloud.detail=null
             }
             waitTag("cloud:detail")
-            val field=rule.onAllNodes(hasSetTextAction()).onFirst()
+            node("cloud:detail").performScrollToNode(hasTestTag("cloud:supplement"))
+            val field=node("cloud:supplement").assertIsDisplayed()
             field.performTextInput(staged)
             androidx.test.espresso.Espresso.closeSoftKeyboard()
             rule.waitForIdle()
@@ -764,7 +788,12 @@ class CloudDevice70Test {
             val lost=seed.disconnected(java.io.IOException())
             check(lost.afterReconnect(System.currentTimeMillis()))
             rule.runOnIdle{vm.cloud.publish(seed.key,lost)}
-            rule.onNodeWithText("连接已断开",substring=true).assertExists()
+            check("连接已断开" in lost.failure)
+            if(vm.cloud.connected)rule.onNodeWithText("连接已断开",substring=true).assertExists()
+            else{
+                rule.onNodeWithText(checkNotNull(lost.offlineMessage())).assertIsDisplayed()
+                rule.onNodeWithText("连接已断开",substring=true).assertDoesNotExist()
+            }
             screenshot("state-lost")
             val packets=listOf("pause_requested","paused","waiting","stopping","cancelled","unknown")
             for(state in packets){
@@ -802,7 +831,7 @@ class CloudDevice70Test {
             rule.runOnIdle{vm.cloud.publish(seed.key,staged);vm.cloud.detail=draft}
             waitTag("cloud:tab-guide")
             rule.onNodeWithText("此处是阶段稿",substring=true).assertIsDisplayed()
-            rule.onNodeWithText("待取回").assertIsNotEnabled()
+            rule.onNode(hasText("待取回") or hasContentDescription("待取回")).assertIsNotEnabled()
             screenshot("state-replacing")
             val final=document("在开元寺看双塔，预留一小时参观。")
             val confirmed=done.copy(brief=final.brief)
@@ -816,7 +845,7 @@ class CloudDevice70Test {
             rule.onNodeWithText("此处是阶段稿",substring=true).assertDoesNotExist()
             rule.onNodeWithText("上午先看古寺。").assertDoesNotExist()
             rule.onNodeWithText("在开元寺看双塔",substring=true).assertIsDisplayed()
-            rule.onNodeWithText("查看差异").assertIsEnabled()
+            rule.onNode(hasText("查看差异") or hasContentDescription("查看差异")).assertIsEnabled()
             screenshot("state-final")
             // A missing target can only be saved separately with explicit
             // confirmation. Do not touch an existing fixture or submit.
@@ -891,7 +920,7 @@ class CloudDevice70Test {
         rule.waitUntil(20_000){vm.studio.ready && vm.studio.notes.size==2 && vm.studio.images.size==2}
         waitTag("cloud:attachment:0")
         screenshot("note-compose")
-        rule.onNodeWithText("挑拍照机位").performClick()
+        rule.onNodeWithText("挑拍照机位").performScrollTo().assertIsDisplayed().performClick()
         rule.runOnIdle{check(vm.studio.input.startsWith(text) && "备选角度" in vm.studio.input)}
         node("cloud:attachment:0").performClick()
         waitTag("viewer-photo-0")
@@ -922,7 +951,7 @@ class CloudDevice70Test {
             vm.studio.cloudConsent=null
         }
         rule.onNodeWithContentDescription("移除第2张图片").performClick()
-        rule.onNodeWithContentDescription("移除第1条资料").performClick()
+        rule.onNodeWithContentDescription("移除第1条资料").performScrollTo().assertIsDisplayed().performClick()
         rule.runOnIdle{
             check(vm.studio.images.single()==uris.first())
             check(vm.studio.notes.single()==parcel.notes.last())
@@ -1009,7 +1038,7 @@ class CloudDevice70Test {
             screenshot("table")
             val wide=result.blocks.indexOfFirst{it.kind==GuideType.TABLE && it.table.firstOrNull().orEmpty().size>2}
             if(wide>0){
-                node("cloud:detail").performScrollToIndex(wide+1)
+                node("cloud:detail").performScrollToIndex(blockIndex(result,wide))
                 node("cloud:block-"+wide).assertIsDisplayed()
                 screenshot("wide")
                 node("cloud:block-"+wide).performTouchInput{swipeLeft()}
@@ -1017,7 +1046,7 @@ class CloudDevice70Test {
             }
             val anchor=result.blocks.indexOfFirst{it.kind==GuideType.HEADING && it.level==3}
             check(anchor>0)
-            node("cloud:detail").performScrollToIndex(anchor+1)
+            node("cloud:detail").performScrollToIndex(blockIndex(result,anchor))
             val section="cloud:block-"+anchor
             node(section).assertIsDisplayed()
             val position=node(section).fetchSemanticsNode().boundsInRoot.top
@@ -1034,7 +1063,7 @@ class CloudDevice70Test {
             node("cloud:tab-sources").performClick()
             screenshot("sources")
             val book=rule.runOnIdle{vm.cloud.reading(job.resultKey).offsets["GUIDE"]}
-            Assert.assertEquals(anchor+1,book?.first)
+            Assert.assertEquals(blockIndex(result,anchor),book?.first)
             node("cloud:tab-map").performClick()
             waitTag("cloud:route-map")
             node("cloud:route-map").assertIsDisplayed().assertHeightIsAtLeast(200.dp)
@@ -1076,8 +1105,12 @@ class CloudDevice70Test {
             rule.runOnIdle{vm.scope="全程";vm.studio.open(trip,fresh=true)}
             rule.waitUntil(25_000){vm.studio.ready}
         }else rule.runOnIdle{vm.newWish()}
-        rule.onAllNodes(hasSetTextAction()).onFirst().performTextInput(wording)
-        rule.onNodeWithContentDescription("发送").performClick()
+        val target=if(revision)"ai:input" else "ai:destination"
+        waitTag(target)
+        node(target).assertIsDisplayed().performTextReplacement(wording)
+        node(target).assertTextContains(wording)
+        if(revision)rule.onNodeWithContentDescription("发送").assertIsEnabled().performClick()
+        else node("ai:plan").assertContentDescriptionEquals("发送").assertIsEnabled().performClick()
         waitTag("cloud:permission")
         enable("查公开资料与配图")
         enable("查实际道路")
@@ -1128,13 +1161,18 @@ class CloudDevice70Test {
         node("cloud:route-map").assertIsDisplayed().assertHeightIsAtLeast(200.dp)
         screenshot("map")
         if(result.brief.pictures>0){
-            rule.waitUntil(105_000){vm.cloud.resources.loading[seed.key]!=true}
+            rule.waitUntil(105_000){
+                vm.cloud.resources.photos[seed.key]?.isNotEmpty()==true &&
+                    vm.cloud.resources.loading[seed.key]!=true
+            }
             val photos=vm.cloud.resources.photos[seed.key].orEmpty()
             check(photos.isNotEmpty()){"没有通过许可和内容校验的本机配图"}
             node("cloud:detail").performScrollToNode(hasTestTag("guide-photos"))
-            screenshot("photos")
             val first=photos.first()
+            rule.waitUntil(12_000){rule.onAllNodesWithContentDescription(first.label).fetchSemanticsNodes().isNotEmpty()}
+            screenshot("photos")
             rule.onAllNodesWithContentDescription(first.label).onFirst().performClick()
+            waitTag("viewer-photo-0")
             screenshot("photo-open")
             androidx.test.espresso.Espresso.pressBack()
         }
@@ -1143,8 +1181,14 @@ class CloudDevice70Test {
         screenshot("editable")
         node("draft-stops").performScrollToIndex(0)
         val first=requireNotNull(vm.draft).days.first().items.first()
-        rule.onAllNodesWithText(first.title).onFirst().performClick()
-        rule.onNodeWithText("编辑地点").assertExists()
+        // 8.0 shares the numbered station cards with the live itinerary.
+        // A rail/air card can show just the endpoints, so open its photo by
+        // the actual station title and then verify the editable full title.
+        val station=hasAnyAncestor(hasTestTag("station:0"))
+        rule.onNode(station and hasContentDescription(first.title) and hasClickAction())
+            .performScrollTo().assertIsDisplayed().performClick()
+        rule.onNodeWithText("编辑地点").assertIsDisplayed()
+        rule.onNode(hasSetTextAction() and hasText(first.title)).assertExists()
         screenshot("edit-station")
         rule.onNodeWithText("取消").performClick()
         receipt("retrieved",received)

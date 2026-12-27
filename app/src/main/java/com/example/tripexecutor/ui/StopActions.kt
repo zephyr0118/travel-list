@@ -1,9 +1,7 @@
 package com.example.tripexecutor.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -13,6 +11,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.tripexecutor.data.*
@@ -26,12 +26,13 @@ internal fun ItemEntity.savedPlace(places:List<PlaceEntity>,town:String?) = plac
         (countryCode.isNullOrBlank() || it.countryCode.isNullOrBlank() || countryCode==it.countryCode)
 }
 
-@Composable internal fun SavePlaceAction(vm:MainViewModel,b:Book,s:ItemEntity) {
+@Composable internal fun SavePlaceAction(vm:MainViewModel,b:Book,s:ItemEntity,accessory:Boolean=false,
+    textOnly:Boolean=false) {
     val town=s.city ?: b.day(s.dayId)?.primaryCity
     val existing=remember(b.places,s,town){s.savedPlace(b.places,town)}
     var pending by remember(s.id){mutableStateOf(false)}
-    TripCapsule(if(existing!=null)"已收藏" else "收藏",if(existing==null)Icons.Outlined.BookmarkBorder else null,
-        modifier=Modifier.widthIn(min=72.dp).testTag("place-bookmark"),height=48) {
+    TripCapsule(if(existing!=null)"已收藏" else "收藏",if(existing==null && !textOnly)Icons.Outlined.BookmarkBorder else null,
+        modifier=Modifier.widthIn(min=72.dp).testTag(if(accessory)"place-bookmark-tools" else "place-bookmark"),height=48) {
         if(existing!=null) vm.edit("place",existing.id)
         else if(!pending){
             pending=true
@@ -48,12 +49,21 @@ internal fun ItemEntity.savedPlace(places:List<PlaceEntity>,town:String?) = plac
     }
 }
 
+/** Keep the actual adjacent drop-off, including a confirmed station
+ * represented by a note. Unbound note cards are still not pickup pins. */
+internal fun Book.rideOrigin(target:ItemEntity,bound:(ItemEntity)->Boolean):ItemEntity? {
+    val prior=departureFor(target) ?: return null
+    if(bound(prior))return prior
+    return on(target.dayId).takeWhile{it.id!=target.id}.lastOrNull{
+        it.status!=ItemStatus.SKIPPED && it.face() !in setOf(StopFace.NOTE,StopFace.LINK)
+    }
+}
+
 @Composable internal fun RidePanel(vm:MainViewModel,b:Book,s:ItemEntity,close:()->Unit) {
     var compare by rememberSaveable(s.id){mutableStateOf(false)}
-    val previous=remember(b,s) {
-        if(s.dayId==null || s.status==ItemStatus.SKIPPED)null else b.on(s.dayId).takeWhile{it.id!=s.id}
-            .lastOrNull{it.status!=ItemStatus.SKIPPED && it.face() !in setOf(StopFace.NOTE,StopFace.LINK)}
-    }
+    val previous=remember(vm,b,s){derivedStateOf{
+        b.rideOrigin(s){from->vm.cloud.resources.segment(b,from,s)!=null}
+    }}.value
     if (compare && previous != null) {
         LegPanel(vm,b,previous,s,initialMode="打车",close=close)
         return
@@ -84,7 +94,7 @@ internal fun ItemEntity.savedPlace(places:List<PlaceEntity>,town:String?) = plac
     val undo = s.status == ItemStatus.COMPLETED || s.status == ItemStatus.SKIPPED
     var changing by remember(s.id, s.status) { mutableStateOf(false) }
     TripCapsule(if (undo) "恢复" else "打卡", if (undo) Icons.Outlined.Undo else Icons.Outlined.Done,
-        modifier = Modifier.widthIn(min = 78.dp), height = 48) {
+        modifier = Modifier.widthIn(min = 78.dp).testTag("station-progress-tools"), height = 48) {
         if (!changing) {
             changing = true
             close()
@@ -108,6 +118,14 @@ internal fun ItemEntity.missingStopAction(dayCity: String?): String? {
             dropoff.isNullOrBlank() -> "补充地点"
         else -> null
     }
+}
+
+// The standalone detail page draws its own action bar inside Guide.
+// Keep transient feedback above both the one- and two-line layouts.
+internal val LocalDetailBarHeight=staticCompositionLocalOf<MutableIntState?>{null}
+
+@Composable internal fun DetailSnackbar(state:SnackbarHostState,height:MutableIntState) {
+    SnackbarHost(state,Modifier.padding(bottom=with(LocalDensity.current){height.intValue.toDp()}))
 }
 
 @Composable internal fun DetailActions(
@@ -142,7 +160,7 @@ internal fun ItemEntity.missingStopAction(dayCity: String?): String? {
             checkIn -> vm.change(b, listOf(Op("stop", s.id, mapOf("status" to "COMPLETED")))) {
                 vm.report("已完成本站 · 可撤销")
             }
-            note || missing != null -> vm.edit("stop", s.id)
+            note || timeBlock || missing != null -> vm.edit("stop", s.id)
             else -> vm.navigate(s, true)
         }
     }
@@ -151,28 +169,50 @@ internal fun ItemEntity.missingStopAction(dayCity: String?): String? {
             IconButton(more, modifier = Modifier.testTag("station-more")) {
                 Icon(Icons.Outlined.MoreHoriz, "更多", Modifier.size(22.dp), tint = coal)
             }
-            Button(perform, enabled = !loading && !vm.saving, modifier = Modifier.testTag("station-primary")
-                .heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = journeyBlue, contentColor = C.onPrimary)) {
-                Text(label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            }
+            TripCapsule(label, null, Modifier.testTag("station-primary"),
+                black = true, enabled = !loading && !vm.saving, perform = perform)
         }
         return
     }
-    Column(Modifier.fillMaxWidth().background(paper).navigationBarsPadding()) {
+    val measured=LocalDetailBarHeight.current
+    Column(Modifier.fillMaxWidth().background(paper).navigationBarsPadding()
+        .onSizeChanged{measured?.intValue=it.height}) {
         HorizontalDivider(color = hairline, thickness = .65.dp)
-        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 9.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = more, modifier = Modifier.testTag("station-more").heightIn(min = 48.dp)) {
-                Icon(Icons.Outlined.MoreHoriz, null, Modifier.size(21.dp), tint = coal)
-                Spacer(Modifier.width(6.dp))
-                Text("更多", fontSize = 15.sp, lineHeight = 22.sp, color = coal)
+        val place = s.face() == StopFace.PLACE && !timeBlock && missing == null
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val density=LocalDensity.current
+            val narrow=density.fontScale>1.16f || maxWidth<355.dp
+            val canFinish=place && !done && !checkIn
+            // Budget the live primary label, 已收藏 and 打卡 at the user's
+            // text scale. Extra-large labels get a second row instead of clipping.
+            val stacked=canFinish && maxWidth < 178.dp+with(density){14.sp.toDp()*(label.length+5).toFloat()}
+            val row=Modifier.fillMaxWidth().padding(horizontal=if(narrow)12.dp else 16.dp)
+            val spacing=Arrangement.spacedBy(if(narrow)6.dp else 7.dp)
+            val extras:@Composable RowScope.()->Unit={
+                if(place)SavePlaceAction(vm,b,s,textOnly=narrow)
+                if(canFinish){
+                    TripCapsule("打卡",if(narrow)null else Icons.Outlined.Done,
+                        modifier=Modifier.testTag("station-finish").then(if(stacked)Modifier.weight(1f) else Modifier),
+                        black=true,enabled=!vm.saving){
+                        vm.change(b,listOf(Op("stop",s.id,mapOf("status" to "COMPLETED")))){
+                            vm.report("已完成本站 · 可撤销")
+                        }
+                    }
+                }
             }
-            Button(onClick = perform, enabled = !loading && !vm.saving, modifier = Modifier.testTag("station-primary").weight(1f).heightIn(min = 48.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = journeyBlue, contentColor = C.onPrimary)) {
-                Icon(icon, null, Modifier.size(20.dp))
-                Spacer(Modifier.width(7.dp))
-                Text(label, fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.Bold)
+            Column(Modifier.padding(vertical=8.dp)){
+                Row(row,horizontalArrangement=spacing,verticalAlignment=Alignment.CenterVertically){
+                    TripCapsule(label,if(narrow)null else icon,Modifier.weight(1f).testTag("station-primary"),
+                        black=!place || done || checkIn,enabled=!loading && !vm.saving,perform=perform)
+                    if(!stacked)extras()
+                    IconButton(more,modifier=Modifier.testTag("station-more")){
+                        Icon(Icons.Outlined.MoreHoriz,"更多",Modifier.size(22.dp),tint=coal)
+                    }
+                }
+                if(stacked){
+                    Gap(6)
+                    Row(row,horizontalArrangement=spacing,verticalAlignment=Alignment.CenterVertically,content=extras)
+                }
             }
         }
     }

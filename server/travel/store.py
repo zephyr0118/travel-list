@@ -160,6 +160,9 @@ class Store:
             PRAGMA user_version=1;
             COMMIT;
             """)
+        from .quota import SCHEMA
+        with self.db(True) as db:
+            db.executescript("BEGIN IMMEDIATE;" + SCHEMA + "COMMIT;")
         # Pre-release clients may need to rediscover jobs after a power loss.
         # Backfill consent using the original encrypted request only.
         with self.db(True) as db:
@@ -323,8 +326,10 @@ class Store:
         return {"deleted": True}
 
     def cleanup(self):
+        from .quota import cleanup
         t = self.clock()
         with self.db(True) as db:
+            cleanup(db, t)
             db.execute("DELETE FROM retired WHERE expires<?", (t,))
             db.execute("""INSERT OR REPLACE INTO retired SELECT idem,? FROM plans WHERE updated<? AND
                           state NOT IN ('running','queued','stopping','pause_requested')""", (t + RETENTION, t - RETENTION))

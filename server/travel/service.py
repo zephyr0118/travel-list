@@ -14,6 +14,7 @@ from .executor import Executor
 from .gateway import Gateway
 from .store import Store, busy
 from .workflow import Planner
+from .discovery import Registry
 
 
 def serve_workers(role, workers, closing):
@@ -114,6 +115,7 @@ def main():
     key = (Path(os.environ["CREDENTIALS_DIRECTORY"]) / "seal").read_bytes().strip()
     store = Store(args.root, key)
     atlas = Atlas(args.data, args.cache, online=True, media_url=args.media)
+    atlas.tools_registry = Registry()
     gateway = Gateway()
     if args.role == "init":
         store.init()

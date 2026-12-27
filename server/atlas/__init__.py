@@ -55,6 +55,14 @@ class Atlas:
             result = places._out("missing", "公共地点索引暂不可用，保留行程文字", code="unavailable")
         return dict(result, checkedAt=int(time.time()))
 
+    def scoped_hall(self, site, feature, district=""):
+        try:
+            with readonly(self.db_file) as db:
+                result = places.scoped_hall(db, site, feature, district)
+        except _DATA_ERROR:
+            result = places._out("missing", "未能核对景点内的建筑", code="unavailable")
+        return dict(result, checkedAt=int(time.time()))
+
     def route(self, origin, destination, mode="walk", *, avoid_steps=False, deadline=None):
         try:
             with readonly(self.db_file) as db:

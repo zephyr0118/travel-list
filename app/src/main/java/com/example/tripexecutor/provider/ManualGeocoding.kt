@@ -7,10 +7,12 @@ import kotlinx.serialization.json.*
 enum class MapSearchSource(val label: String, val datum: String) {
     OSM("OpenStreetMap", "WGS84"),
     AMAP("高德地图", "GCJ-02"),
+    ALONG("沿途地点", "WGS84"),
 }
 
 data class PlaceResult(
     val id: String, val name: String, val address: String?, val point: GeoPoint, val source: MapSearchSource,
+    val attribution: String? = null,
 ) {
     init {
         require(id.isNotBlank() && name.isNotBlank() && point.canPlot())

@@ -5,6 +5,9 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
@@ -224,7 +227,7 @@ internal fun Intent.sharedTexts():List<String> {
     }
     Dialog(onDismissRequest={if(picking)picking=false else inbox.clear()},
         properties=DialogProperties(usePlatformDefaultWidth=false)){
-        Surface(Modifier.fillMaxSize().testTag("notes:review"),color=C.surface) {
+        Surface(Modifier.fillMaxSize().testTag("notes:review"),color=paper) {
             if(picking) {
                 NoteTripPicker(available,activeId,target,onDismiss={picking=false}) {
                     target=it
@@ -235,7 +238,8 @@ internal fun Intent.sharedTexts():List<String> {
                 Row(Modifier.fillMaxWidth().padding(start=20.dp,end=6.dp,top=6.dp),
                     verticalAlignment=Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Head("选出想参考的内容",23)
+                        Head("选出想参考的内容",22)
+                        Gap(3)
                         Caption("已选 "+chosen.size+" 篇 · "+images.size+" 张截图")
                     }
                     IconButton(onClick=inbox::clear) {Icon(Icons.Outlined.Close,"取消导入")}
@@ -243,18 +247,22 @@ internal fun Intent.sharedTexts():List<String> {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("notes:list"),state=materialList,contentPadding=PaddingValues(20.dp,12.dp),
                     verticalArrangement=Arrangement.spacedBy(8.dp)) {
                     item{
-                        Caption("先核对文字和来源。这里还没有上传资料，分享链接也不会自动登录。")
+                        Gap(3)
+                        Caption("在本机核对内容。发送前还能调整，这里不会自动登录或上传。")
+                        Gap(6)
                         if(parcel.filtered>0)Caption("已移除 "+parcel.filtered+" 行可疑指令或凭据。",C.error)
                     }
                     itemsIndexed(parcel.notes){i,note->
                         val on=note !in excluded
                         var expanded by remember(note){mutableStateOf(false)}
-                        Column {
+                        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                            .border(if(on)1.5.dp else .8.dp,if(on)coal else C.outlineVariant,RoundedCornerShape(20.dp))
+                            .padding(horizontal=14.dp,vertical=10.dp)) {
                             Row(Modifier.fillMaxWidth().heightIn(min=52.dp).testTag("notes:include:$i").toggleable(value=on,role=Role.Checkbox){
                                 excluded=if(on)excluded+note else excluded-note
                             },verticalAlignment=Alignment.CenterVertically){
-                                Checkbox(on,null)
-                                Spacer(Modifier.width(10.dp))
+                                AiCheck(on)
+                                Space(12)
                                 Column(Modifier.weight(1f)){
                                     Text(note.title?.takeIf(String::isNotBlank) ?: "笔记 "+(i+1),
                                         fontSize=16.sp,fontWeight=FontWeight.SemiBold,maxLines=2,
@@ -265,13 +273,14 @@ internal fun Intent.sharedTexts():List<String> {
                                 }
                             }
                             if(note.text.isNotBlank()){
-                                Text(note.text,modifier=Modifier.padding(start=30.dp,end=3.dp)
-                                    .clickable{expanded=!expanded}.padding(vertical=6.dp),
-                                    style=MaterialTheme.typography.bodyMedium,color=Sub,
+                                Text(note.text,modifier=Modifier.padding(start=31.dp,end=1.dp,top=2.dp,bottom=5.dp)
+                                    .clip(RoundedCornerShape(14.dp)).background(chalk)
+                                    .clickable{expanded=!expanded}.padding(horizontal=9.dp,vertical=10.dp),
+                                    style=MaterialTheme.typography.bodyMedium,color=Ink,
                                     maxLines=if(expanded)Int.MAX_VALUE else 4,overflow=TextOverflow.Ellipsis)
                             }
-                            Row(Modifier.padding(start=20.dp)){
-                                if(note.text.length>80)TextButton(onClick={expanded=!expanded}){Text(if(expanded)"收起" else "展开正文")}
+                            Row(Modifier.padding(start=22.dp).horizontalScroll(rememberScrollState())){
+                                if(note.text.length>80 || note.text.count{it=='\n'}>=4)Action(if(expanded)"收起" else "展开正文"){expanded=!expanded}
                                 note.url?.let{url->
                                     TextButton(onClick={
                                         runCatching{context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url))
@@ -280,7 +289,6 @@ internal fun Intent.sharedTexts():List<String> {
                                     }) {Text("查看原文")}
                                 }
                             }
-                            Line()
                         }
                     }
                     itemsIndexed(parcel.photos){i,uri->
@@ -288,36 +296,33 @@ internal fun Intent.sharedTexts():List<String> {
                         Row(Modifier.fillMaxWidth().testTag("notes:photo:$i").toggleable(value=on,role=Role.Checkbox){
                             skip=if(on)skip+uri else skip-uri
                         }.padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
-                            RealImage(uri.toString(),"截图 "+(i+1),Modifier.size(72.dp).clip(RoundedCornerShape(10.dp)))
+                            RealImage(uri.toString(),"截图 "+(i+1),Modifier.size(60.dp).clip(RoundedCornerShape(16.dp)).background(chalk))
                             Column(Modifier.weight(1f).padding(horizontal=14.dp)){
                                 Head("截图 "+(i+1),16)
                                 Caption("请避开证件、票号和个人消息")
                             }
-                            Checkbox(on,null)
+                            AiCheck(on)
                         }
                     }
                     item {
-                        TextButton(onClick={pick.launch(arrayOf("image/*"))}){
-                            Icon(Icons.Outlined.AddPhotoAlternate,null,Modifier.size(19.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("补充截图")
-                        }
-                        Gap()
-                        Head("放在哪趟旅行里",17)
+                        Gap(5)
+                        TripCapsule("补充截图",Icons.Outlined.AddPhotoAlternate){pick.launch(arrayOf("image/*"))}
+                        Gap(18)
+                        AiSection("放在哪趟旅行里")
                     }
                     item{
                         Row(Modifier.fillMaxWidth().testTag("notes:destination").clip(Curve)
-                            .background(Blue.copy(alpha=.07f))
+                            .background(chalk)
                             .clickable(onClickLabel="选择旅行"){picking=true}
                             .heightIn(min=54.dp).padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
-                            Icon(if(target==null)Icons.Outlined.Add else Icons.Outlined.Map,null,tint=Blue)
+                            Icon(if(target==null)Icons.Outlined.Add else Icons.Outlined.Map,null,tint=coal)
                             Column(Modifier.weight(1f).padding(horizontal=12.dp)){
                                 Head(trip?.name ?: if(target==null)"创建新旅行" else "请重新选择旅行",16)
                                 trip?.let{Caption(it.span())}
                             }
                             if(available.isNotEmpty() || target!=null) {
-                                Text("更换",color=Blue)
-                                Icon(Icons.Outlined.ChevronRight,null,tint=Blue)
+                                Text("更换",color=coal,fontSize=14.sp)
+                                Icon(Icons.Outlined.ChevronRight,null,tint=muted)
                             }
                         }
                         Gap(6)
@@ -325,16 +330,16 @@ internal fun Intent.sharedTexts():List<String> {
                             else if(trip==null)"原旅行已归档或不可用，请选择另一趟旅行。"
                             else "整理为新日程，预览后可追加到旅行，原有日期与安排保留。")
                         Gap(16)
-                        OutlinedTextField(value=input,onValueChange={if(it.length<=4000)input=it},
-                            modifier=Modifier.fillMaxWidth().testTag("notes:input"),minLines=2,maxLines=7,
-                            placeholder={Text("例如，泉州玩两天，不排网红长队")},
-                            label={Text("你的要求或补充正文")},shape=Curve)
-                        if(!enough)Caption("未读到笔记正文。请补充截图或说明目的地；只凭链接无法提取原文。",C.error)
+                        AiField(input,"你的要求或补充正文",Modifier.testTag("notes:input"),
+                            lines=2,hint="例如，泉州玩两天，不排网红长队"){
+                            if(it.length<=4000)input=it
+                        }
+                        if(!enough)Caption("只有分享链接。请补充截图或说明目的地。链接失效时将参考你的补充。",C.error)
                     }
                 }
-                Line()
                 Button(modifier=Modifier.fillMaxWidth().padding(horizontal=20.dp,vertical=10.dp)
                     .heightIn(min=50.dp).testTag("notes:next"),
+                    colors=ButtonDefaults.buttonColors(containerColor=coal,contentColor=paper),
                     enabled=(chosen.isNotEmpty() || images.isNotEmpty()) &&
                         (enough || input.isNotBlank()) && (target==null || trip!=null),
                     onClick={
@@ -365,11 +370,7 @@ internal fun Intent.sharedTexts():List<String> {
             Box(Modifier.weight(1f)){Head("放在哪趟旅行里",21)}
             IconButton(onClick=onDismiss){Icon(Icons.Outlined.Close,"返回笔记选择")}
         }
-        if(trips.size>5)OutlinedTextField(
-            value=query,onValueChange={query=it},singleLine=true,shape=Curve,
-            modifier=Modifier.fillMaxWidth().testTag("notes:search"),
-            leadingIcon={Icon(Icons.Outlined.Search,null)},
-            label={Text("搜索旅行名、城市或日期")})
+        if(trips.size>5)AiField(query,"搜索旅行名、城市或日期",Modifier.testTag("notes:search")){query=it}
         LazyColumn(Modifier.weight(1f).testTag("notes:trips"),contentPadding=PaddingValues(vertical=12.dp)){
             item("new-trip"){DestinationOption("创建新旅行",target==null){onPick(null)}}
             if(results.isEmpty() && query.isNotBlank())item{Caption("没有找到旅行，换个名称或城市试试。")}
@@ -386,10 +387,10 @@ internal fun Intent.sharedTexts():List<String> {
 @Composable private fun DestinationOption(title:String,selected:Boolean,detail:String="",onSelect:()->Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min=48.dp).selectable(selected,role=Role.RadioButton,onClick=onSelect),
         verticalAlignment=Alignment.CenterVertically){
-        RadioButton(selected,null)
+        AiCheck(selected)
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f).padding(vertical=12.dp)){
-            Text(title,color=if(selected)Blue else Ink,fontWeight=if(selected)FontWeight.SemiBold else FontWeight.Normal)
+            Text(title,color=coal,fontWeight=if(selected)FontWeight.SemiBold else FontWeight.Normal)
             if(detail.isNotBlank())Caption(detail)
         }
     }

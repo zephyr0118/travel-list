@@ -92,16 +92,17 @@ import kotlinx.coroutines.flow.*
 }
 
 @Composable internal fun TripCapsule(label:String,icon:ImageVector?,modifier:Modifier=Modifier,
-    black:Boolean=false,height:Int=48,outline:Boolean=false,perform:()->Unit) {
+    black:Boolean=false,height:Int=48,outline:Boolean=false,enabled:Boolean=true,perform:()->Unit) {
     val dark=if(paper==Color.White)Color(0xff202020) else Ink
-    val fg=if(black)paper else coal
+    val fg=if(!enabled)Sub else if(black)paper else coal
     Row(modifier.heightIn(min=height.dp).shadow(if(black || outline)0.dp else 2.dp,CircleShape,spotColor=Color.Black.copy(.08f))
-        .clip(CircleShape).background(if(black)dark else paper).border(if(black)0.dp else if(outline)1.dp else .65.dp,
-            if(black || outline)dark else C.outlineVariant,CircleShape).clickable(role=Role.Button,onClick=perform)
+        .clip(CircleShape).background(if(!enabled)Tint else if(black)dark else paper).border(if(black)0.dp else if(outline)1.dp else .65.dp,
+            if(black || outline)dark else C.outlineVariant,CircleShape).clickable(enabled=enabled,role=Role.Button,onClick=perform)
         .padding(horizontal=if(outline)8.dp else if(height<44)11.dp else 13.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically,
         horizontalArrangement=Arrangement.Center) {
         if(icon!=null){
-            Icon(icon,null,Modifier.size(if(height<44)16.dp else if(icon===JourneyIcons.assistant)22.dp else 20.dp),tint=fg);Space(5)
+            Icon(icon,null,Modifier.size(if(height<44)16.dp else if(icon===JourneyIcons.assistant)22.dp else 20.dp),
+                tint=if(icon===JourneyIcons.assistant && !black && enabled)cyanLine else fg);Space(5)
         }
         Text(label,fontSize=if(outline)12.sp else if(height<44)13.sp else 14.sp,fontWeight=FontWeight.SemiBold,color=fg,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
     }
@@ -113,9 +114,9 @@ import kotlinx.coroutines.flow.*
         // The tool labels are still actionable during a slow drag.
         if (scrolling) .70f else 1f, androidx.compose.animation.core.tween(140), label = "操作栏")
     BoxWithConstraints(Modifier.fillMaxWidth()
-        .background(paper)
-        .navigationBarsPadding()
-        .padding(start=20.dp,end=20.dp,top=6.dp,bottom=6.dp)) {
+        .background(Brush.verticalGradient(listOf(Color.Transparent,paper.copy(.92f),paper)))
+        .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets(bottom=36.dp)))
+        .padding(start=24.dp,end=24.dp,top=20.dp)) {
         val minimum=maxWidth
         val tight = !overview && (maxWidth < 290.dp || LocalDensity.current.fontScale > 1.28f)
         val buttonWidth = if (tight) 64.dp else 80.dp
@@ -179,103 +180,63 @@ internal fun DayEntity.brief(items: List<ItemEntity>): DayBrief {
     return DayBrief(label, route, summary, places.firstOrNull { it.face() == StopFace.PLACE } ?: places.firstOrNull())
 }
 
-@Composable private fun OverviewDay(book: Book, day: DayEntity, brief: DayBrief, open: () -> Unit) {
-    val cover = brief.cover
-    Row(Modifier.fillMaxWidth().testTag("overview-day-" + day.dayIndex)
-        .clickable(role = Role.Button, onClickLabel = "查看当天安排", onClick = open)
-        .padding(vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(brief.title, color = coal, fontSize = 16.sp, lineHeight = 23.sp, fontWeight = FontWeight.Bold,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (brief.path.isNotEmpty()) {
-                Gap(5)
-                Text(brief.path, color = Ink, fontSize = 14.sp, lineHeight = 21.sp, maxLines = 2,
-                    overflow = TextOverflow.Ellipsis)
-            }
-            Gap(4)
-            Text(brief.state, color = muted, fontSize = 12.sp, lineHeight = 18.sp)
-        }
-        if (cover != null && LocalDensity.current.fontScale < 1.5f) {
-            val model = remember(cover, day) { cover.stationView(null, day = day, defaultZoneId = book.trip.defaultTimezoneId) }
-            Space(12)
-            StationPhoto(cover, book.trip, day.primaryCity, model, Modifier.size(62.dp).clearAndSetSemantics { },
-                radius = 14, frame = 0.dp)
-        }
-        Space(6)
-        Icon(Icons.Outlined.ChevronRight, null, Modifier.size(17.dp), tint = muted)
-    }
-}
-
-@Composable internal fun SummaryContent(vm: MainViewModel, b: Book, tab: (String?) -> Unit) {
-    var expanded by rememberSaveable(b.trip.id) { mutableStateOf(false) }
-    val days = remember(b) {
-        val groups = b.route.groupBy { it.dayId }
-        b.days.map { it to it.brief(groups[it.id].orEmpty()) }
-    }
-    val pending = b.on(null).size
-    val count = b.items.count { it.actualCostMinor != null }
-    val tickets = b.items.count { it.type == ItemType.HOTEL || it.type == ItemType.TRANSIT }
-    val packed = b.checks.count { it.checked }
-    val shortlist = if (expanded) days else days.take(2)
-    val due = remember(b) { b.issues() }
-    Column(Modifier.fillMaxWidth().padding(start = 20.dp, top = 14.dp, end = 20.dp, bottom = 22.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("计划概览", Modifier.weight(1f).semantics { heading() }, fontSize = 19.sp,
-                lineHeight = 28.sp, fontWeight = FontWeight.Bold, color = coal)
-            TextButton(onClick = { vm.go("总览") }, contentPadding = PaddingValues(horizontal = 3.dp)) {
-                Text("全程工具", color = journeyBlue, fontSize = 14.sp)
-                Space(4)
-                Icon(Icons.Outlined.Tune, null, Modifier.size(16.dp), tint = journeyBlue)
-            }
-        }
-        if (due.isNotEmpty()) Menu("需要核对的安排", due.first(), Icons.Outlined.Schedule) { vm.go("冲突") }
-        shortlist.forEachIndexed { index, (day, brief) ->
-            if (index > 0) HorizontalDivider(color = hairline, thickness = .7.dp)
-            key(day.id) { OverviewDay(b, day, brief) { tab(day.id) } }
-        }
-        if (days.size > 2) {
-            Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { expanded = !expanded }
-                .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(if (expanded) "收起" else "展开全部", fontSize = 14.sp, color = journeyBlue)
-                Space(4)
-                Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null,
-                    Modifier.size(18.dp), tint = journeyBlue)
-                if (!expanded) {
-                    Space(8)
-                    Text("还有 " + (days.size - 2) + " 天", fontSize = 13.sp, color = muted)
+@Composable internal fun SummaryContent(vm:MainViewModel,b:Book,tab:(String?)->Unit) {
+    var expanded by rememberSaveable(b.trip.id){mutableStateOf(false)}
+    val groups=remember(b){ b.route.groupBy{it.dayId} }
+    val frame=RoundedCornerShape(24.dp)
+    Column(Modifier.fillMaxWidth().padding(horizontal=20.dp,vertical=18.dp)) {
+        Column(Modifier.fillMaxWidth().shadow(6.dp,frame,spotColor=Color.Black.copy(.10f),ambientColor=Color.Black.copy(.11f))
+            .background(paper,frame).border(.65.dp, Tint,frame).padding(horizontal=16.dp)) {
+            Gap(16);Text("计划概览",Modifier.semantics { heading() },fontSize=14.sp,lineHeight=19.sp,fontWeight=FontWeight.Medium,color=coal)
+            Gap(7)
+            (if(expanded)b.days else b.days.take(1)).forEachIndexed { index,d->
+                val items=groups[d.id].orEmpty()
+                val cities=remember(d,items){items.mapNotNull{it.city}.distinct().joinToString("-").ifBlank{d.primaryCity.orEmpty()}}
+                val text=remember(items){items.filter { it.face()==StopFace.PLACE || it.face()==StopFace.TICKET }.ifEmpty{items}
+                    .joinToString("  →  "){ s->
+                        if(s.boarding!=null && s.dropoff!=null)"${s.boarding} → ${s.dropoff}" else s.title
+                    }}
+                if(index>0) HorizontalDivider(thickness=.6.dp,color=Tint)
+                Column(Modifier.fillMaxWidth().testTag("overview-day-" + (index + 1)).clickable{tab(d.id)}.padding(top=14.dp,bottom=18.dp)) {
+                    Row(verticalAlignment=Alignment.CenterVertically) {
+                        Text(d.tabName()+" "+d.title.orEmpty(),Modifier.weight(1f),fontSize=16.sp,lineHeight=21.sp,color=coal,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        Icon(Icons.Outlined.ChevronRight,null,Modifier.size(15.dp),quiet)
+                    }
+                    if(cities.isNotEmpty()){Gap(5);Text(cities,fontSize=12.sp,lineHeight=16.sp,color=quiet)}
+                    if(text.isNotEmpty()){Gap(5);Text(text,color=if(paper==Color.White)Color(0xff333333) else Ink,fontSize=14.sp,lineHeight=17.sp)}
                 }
             }
+            if(expanded) {
+                Menu("待计划",b.on(null).size.takeIf{it>0}?.let{"$it 个地点"}.orEmpty()){tab(null)}
+            }
+            Row(Modifier.fillMaxWidth().clickable{expanded=!expanded}.heightIn(min=42.dp),verticalAlignment=Alignment.CenterVertically){
+                Icon(if(expanded)Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,null,Modifier.size(15.dp),quiet)
+                Space(5);Text(if(expanded)"收起" else "展开全部",fontSize=14.sp,color=muted)
+            }
         }
-        if (expanded || pending > 0 || days.isEmpty()) {
-            Menu("待计划", if (pending > 0) "$pending 个地点" else "", Icons.Outlined.Place) { tab(null) }
+        Gap(14)
+        val due=remember(b){b.issues()}
+        if(due.isNotEmpty())Menu("需要核对的安排",due.first(),Icons.Outlined.Schedule){vm.go("冲突")}
+        Row(Modifier.fillMaxWidth().background(C.primaryContainer.copy(.44f),frame).clickable{vm.go("花费")}
+            .padding(16.dp),verticalAlignment=Alignment.CenterVertically){
+            Column(Modifier.weight(1f)){ Head("旅行账本",15);Gap(9)
+                val count=b.items.count{it.actualCostMinor!=null}
+                Caption(if(count==0)"还没有记录花费" else "已记录 $count 笔花费")
+            }
+            Icon(Icons.Outlined.ChevronRight,null,tint=Sub)
         }
-        Gap(9)
-        HorizontalDivider(color = hairline, thickness = .7.dp)
         Gap(12)
-        val tools = listOf(
-            Triple("旅行账本", if (count == 0) "记一笔" else "已记 $count 笔", "花费"),
-            Triple("车票与住宿", if (tickets == 0) "添加安排" else "$tickets 项", "票宿"),
-            Triple("行李清单", if (b.checks.isEmpty()) "整理行李" else "$packed / " + b.checks.size + " 件", "清单")
-        )
-        val icons = listOf(Icons.Outlined.AccountBalanceWallet, Icons.Outlined.ConfirmationNumber, Icons.Outlined.Checklist)
-        if (LocalDensity.current.fontScale > 1.25f || journeyWidth() < 335.dp) {
-            tools.forEachIndexed { index, (label, status, page) -> Menu(label, status, icons[index]) { vm.go(page) } }
-        } else Row(Modifier.fillMaxWidth()) {
-            tools.forEachIndexed { index, (label, status, page) ->
-                Column(Modifier.weight(1f).clickable(role = Role.Button) { vm.go(page) }
-                    .padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(icons[index], null, Modifier.size(21.dp), tint = journeyBlue)
-                    Gap(7)
-                    Text(label, color = coal, fontSize = 14.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold)
-                    Gap(2)
-                    Text(status, color = muted, fontSize = 12.sp, lineHeight = 18.sp)
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+            listOf("车票与住宿" to "票宿","行李清单" to "清单").forEachIndexed { i,(title,dest)->
+                Column(Modifier.weight(1f).heightIn(min=114.dp).clip(frame)
+                    .background(if(i==0 && paper==Color.White) Color(0xfffff3c5) else Tint).clickable{vm.go(dest)}.padding(16.dp)){
+                    Head(title,15);Gap(8)
+                    Caption(if(i==0)"${b.items.count{it.type==ItemType.HOTEL || it.type==ItemType.TRANSIT}} 项" else "${b.checks.count{it.checked}} / ${b.checks.size} 已打包")
                 }
             }
         }
-        Gap(10)
-        Menu("在路上", b.current?.title ?: "回看旅行", Icons.Outlined.NearMe) {
-            b.current?.let { vm.locate(it, "跟走") } ?: vm.go("回顾")
-        }
+        Menu("全程工具","调整日期、导入攻略与整理旅行",Icons.Outlined.Tune){vm.go("总览")}
+        Menu("在路上",b.current?.title ?: "回看旅行",Icons.Outlined.NearMe){b.current?.let{vm.locate(it,"跟走")} ?: vm.go("回顾")}
     }
 }
 

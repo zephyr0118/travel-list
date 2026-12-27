@@ -77,6 +77,16 @@ internal const val POINT_ACCESS_NOTE="地图标注仅指该地点。沿途、换
 private val metroRelation=Regex("https://www[.]openstreetmap[.]org/relation/[1-9][0-9]{0,18}")
 private val metroLine=Regex("[A-Za-z0-9][A-Za-z0-9 .-]{0,18}")
 private val stationSeparator=Regex("""\s*[-‐‑–—|]\s*""")
+internal fun JsonObject.stationMeeting()=cloudString("precision")=="station_meeting"
+
+private val airportTerminal=Regex("""^([\u3400-\u9fff]{2,19}?)(?:国际)?机场[\s‐‑–—-]*(?:[tT]([1-9][0-9]?)(?:航站楼)?|([1-9][0-9]?|[一二三四五六七八九])号?航站楼)$""")
+private fun airportKey(text:String):Pair<String,Int>?{
+    val m=airportTerminal.matchEntire(text.trim())?.groupValues ?: return null
+    val n=m[2].ifBlank{m[3]}
+    val number=n.toIntOrNull() ?: ("一二三四五六七八九".indexOf(n)+1).takeIf{it>0} ?: return null
+    return m[1] to number
+}
+
 private val stationIdentity=Regex("n[1-9][0-9]{0,18}")
 
 /** Keep both printed name parts in order. A node may present an extra
@@ -84,6 +94,11 @@ private val stationIdentity=Regex("n[1-9][0-9]{0,18}")
 internal fun JsonObject.ticketNameMatches(printed:String,service:String?):Boolean {
     val name=cloudString("name")?.trim()?.ifBlank{null} ?: return false
     if(printed.trim()==name)return true
+    if(cloudString("role")=="STATION" && cloudString("kind")=="terminal" &&
+        pointGeo()!=null && !cloudString("source").isNullOrBlank() && !cloudString("id").isNullOrBlank()){
+        val terminal=airportKey(printed) ?: return false
+        return terminal==airportKey(name)
+    }
     val id=cloudString("id")?.takeIf(stationIdentity::matches) ?: return false
     if(cloudString("role")!="STATION" || cloudString("url")!="https://www.openstreetmap.org/node/"+id.drop(1))return false
     val comparable=if(!containsKey("line"))name else {
@@ -173,7 +188,7 @@ private fun JsonObject.placeEvidence():TravelEvidence? {
 internal fun JsonObject.serverEvidence(day:String?):List<TravelEvidence> = buildList {
     val point=get("point") as? JsonObject
     point?.placeEvidence()?.let(::add)
-    if(point?.anchorRole()!=null)return@buildList
+    if(point?.anchorRole()!=null || point?.stationMeeting()==true)return@buildList
     point?.let{addAll(it.lineEvidence())}
     val facts=get("facts") as? JsonObject ?: return@buildList
     val visit=day.verifiedDate()
@@ -338,12 +353,29 @@ internal fun CloudResult.restoreEdited(edits:String?):CloudResult {
     val edited=if("draft" in root)cloudCodec.decodeFromJsonElement<EditedPlan>(root)
         else EditedPlan(cloudCodec.decodeFromJsonElement<StructuredItinerary>(root),emptyList())
     val picks=edited.selections.groupBy{it.day to it.slot}
+    // Local edit files, including those made in 7.0, carry no authenticated
+    // transient fields. Restore them only from the corresponding source
+    // visit, never by looking up a matching title elsewhere in the trip.
+    fun ParsedItem.identity(town:String?)=listOf(title,type.name,city ?: town,address,subtype,
+        service,boarding,dropoff,entranceNote,timezoneId,arrivalTimezoneId)
+    val repeats=original.days.flatMap{date->date.items.map{it.identity(date.city)}}
+        .groupingBy{it}.eachCount()
     val hydrated=edited.draft.copy(days=edited.draft.days.mapIndexed{d,day->
-        val before=original.days.getOrNull(d)
+        val before=original.days.getOrNull(d)?.takeIf{
+            it.dayIndex==day.dayIndex && it.date==day.date && it.city==day.city && it.timezoneId==day.timezoneId &&
+                edited.draft.timezone==original.timezone && (day.date!=null || edited.draft.startDate==original.startDate)
+        }
         val raw=(plan.cloudList("days").getOrNull(d) as? JsonObject)?.cloudList("items").orEmpty()
+        var previousId:String?=null
         day.copy(items=day.items.mapIndexed{i,item->
             val prior=before?.items?.getOrNull(i)
+            val source=raw.getOrNull(i) as? JsonObject
             val picked=picks[d to i]
+            val sameClock=prior!=null && item.startTime==prior.startTime && item.endTime==prior.endTime &&
+                item.dateShift==prior.dateShift && item.durationMinutes==prior.durationMinutes
+            val identity=item.identity(day.city)
+            val sameVisit=prior!=null && picked==null && !item.alternative && !prior.alternative &&
+                prior.identity(day.city)==identity && (sameClock || repeats[identity]==1)
             val marker=when{
                 prior==null || prior.title!=item.title || prior.type!=item.type->null
                 picked==null->prior.atlasPoint
@@ -355,8 +387,19 @@ internal fun CloudResult.restoreEdited(edits:String?):CloudResult {
                 item.boarding,item.dropoff,attached?.latitude,attached?.longitude)}
             val guide=prior?.siteGuide?.takeIf{item.type==prior.type && it.matches(item.title,item.city ?: day.city) &&
                 (picked==null && prior.address==item.address || attached!=null && prior.atlasPoint!=null)}
+            val visit=prior?.cloudVisit?.takeIf{sameVisit && (attached!=null || departure!=null) &&
+                source?.visitStamp()==it}
+            val sourceId=source?.cloudString("id")
+            val route=source?.get("route") as? JsonObject
+            val incoming=prior?.incomingReceipt?.takeIf{
+                visit!=null && previousId!=null && route!=null &&
+                    route.cloudString("previousId")==previousId && route.cloudString("nextId")==sourceId &&
+                    route.planDigest()==it
+            }
+            if(!item.alternative)previousId=sourceId.takeIf{visit!=null}
             item.copy(atlasPoint=attached,departurePoint=departure,siteGuide=guide,pendingPlace=attached==null &&
-                prior?.pendingPlace==true && prior.title==item.title)
+                prior?.pendingPlace==true && prior.title==item.title,cloudVisit=visit,incomingReceipt=incoming,
+                confirmedTicket=sameVisit && sameClock && item.locked && prior?.locked==true && prior.confirmedTicket)
         })
     })
     return copy(draft=hydrated)

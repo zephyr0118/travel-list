@@ -20,9 +20,11 @@ internal class CloudRequest(
         // The server never chooses a URL. No other host can receive any of
         // the three credentials, even if a valid source URL redirects.
         require((if(legacy)legacyPath else pathPattern).matches(path))
+        if(path=="/places")require(method=="POST" && !legacy && body!=null && body.size<=1024)
+        if(path.endsWith("/segment"))require(method=="POST" && idem!=null && body!=null && body.size<=1024)
     }
     companion object {
-        private val pathPattern=Regex("""/(?:enroll|revoke|plans(?:\?before=\d+(?:\.\d+)?|/pln_[0-9a-f]{32}(?:/(?:result|pause|resume|cancel|supplement|undo|events\?after=\d+))?)?)""")
+        private val pathPattern=Regex("""/(?:enroll|revoke|places|plans(?:\?before=\d+(?:\.\d+)?|/pln_[0-9a-f]{32}(?:/(?:result|pause|resume|cancel|supplement|undo|segment|events\?after=\d+))?)?)""")
         private val legacyPath=Regex("""/tasks(?:/tsk_[0-9a-f]{32}(?:/(?:result|pause|resume|cancel|events\?after=\d+))?)?""")
     }
 }
@@ -58,7 +60,11 @@ internal class CloudHttps(private val account:String,private val authorization:(
             try {
                 ctx.ensureActive()
                 conn.connectTimeout=12_000
-                conn.readTimeout=if(req.body!=null && req.body.size>500_000)90_000 else 26_000
+                conn.readTimeout=when{
+                    req.path.endsWith("/segment")->44_000
+                    req.body!=null && req.body.size>500_000->90_000
+                    else->26_000
+                }
                 conn.instanceFollowRedirects=false
                 conn.useCaches=false
                 conn.requestMethod=req.method

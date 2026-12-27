@@ -74,7 +74,7 @@ func nextHop(ctx context.Context, u *url.URL) (*url.URL, error) {
 	if err != nil {
 		return nil, unavailable
 	}
-	req.Header.Set("User-Agent", "AlongTravel/7.0 (user-selected note link)")
+	req.Header.Set("User-Agent", "AlongTravel/8.0 (user-selected note link)")
 	resp, err := c.Do(req)
 	if err != nil {
 		return nil, unavailable
@@ -85,6 +85,26 @@ func nextHop(ctx context.Context, u *url.URL) (*url.URL, error) {
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	return resp.Location()
+}
+
+// Only a canonical public note ID can be used when a sharing credential is
+// absent. Never carry a supplied query string, fragment or host to Chromium.
+func publicID(raw string) string {
+	if len(raw) > 2400 || strings.ContainsAny(raw, "\\\n\r\t ") {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || u.Scheme != "https" || u.RawPath != "" || u.RawQuery != "" ||
+		u.ForceQuery || u.Fragment != "" || u.Opaque != "" {
+		return ""
+	}
+	switch strings.ToLower(u.Host) {
+	case "www.xiaohongshu.com", "xiaohongshu.com", "m.xiaohongshu.com", "www.rednote.com":
+		if m := targetPath.FindStringSubmatch(u.Path); len(m) == 2 {
+			return m[1]
+		}
+	}
+	return ""
 }
 
 func selectedNote(ctx context.Context, raw string, next redirectStep) (string, string, error) {

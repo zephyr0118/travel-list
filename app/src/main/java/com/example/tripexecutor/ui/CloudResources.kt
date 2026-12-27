@@ -20,14 +20,15 @@ import com.example.tripexecutor.provider.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 import java.io.ByteArrayOutputStream
 import java.net.URL
 import javax.net.ssl.HttpsURLConnection
 import kotlin.math.*
 
-private fun JsonObject.stamp():Long{
-    val raw=cloudLong("checkedAt") ?: return 0
+internal fun JsonObject.stamp(field:String="checkedAt"):Long{
+    val raw=cloudLong(field) ?: return 0
     return when(raw){
         in 1..9_999_999_999L->raw*1000L
         in 10_000_000_000L..99_999_999_999_999L->raw
@@ -36,7 +37,11 @@ private fun JsonObject.stamp():Long{
 }
 
 private fun JsonObject.roadGeometry():List<GeoPoint> {
-    if(cloudString("status")!="routed" || cloudString("crs")!="WGS84")return emptyList()
+    if(containsKey("roadGeometry") || cloudString("status")!="routed" || cloudString("crs")!="WGS84")return emptyList()
+    return coordinates()
+}
+
+internal fun JsonObject.coordinates():List<GeoPoint>{
     val values=cloudList("geometry")
     if(values.size !in 2..18_000)return emptyList()
     return values.map{raw->
@@ -115,9 +120,9 @@ private suspend fun publicBytes(photo:OpenPhoto):ByteArray{
     }finally{connection.disconnect()}
 }
 
-private data class CloudPhoto(val photo:OpenPhoto,val publicKeys:List<String>,
+internal data class CloudPhoto(val photo:OpenPhoto,val publicKeys:List<String>,
                               val stationKeys:List<String>,val title:String)
-private data class SiteKey(val trip:String,val title:String,val lat:Double,val lon:Double)
+internal data class SiteKey(val trip:String,val title:String,val lat:Double,val lon:Double)
 internal const val STEPS_HIGHLIGHT="避开已标出台阶，通行条件还需确认。"
 internal data class CloudWalk(val names:List<String>,val nodes:List<GeoPoint>,
     val legs:List<RouteResult?>,val reason:String,val source:String,
@@ -127,8 +132,9 @@ internal data class CloudStation(val name:String,val role:String,val link:String
     val citations:List<CloudSource>,val route:CloudApproach?,val walk:CloudWalk?,
     val choices:List<CloudPlaceChoice>,val note:String,val kind:String?=null,val mobility:String?=null,
     val departureAccess:List<CloudPlaceChoice> = emptyList())
-private data class ResourceBundle(val photos:List<CloudPhoto>,val lines:List<Pair<RoadKey,RouteResult>>,
-    val walks:Map<SiteKey,CloudWalk>,val stations:Map<Pair<Int,Int>,CloudStation>)
+internal data class ResourceBundle(val photos:List<CloudPhoto>,val lines:List<Pair<RoadKey,RouteResult>>,
+    val walks:Map<SiteKey,CloudWalk>,val stations:Map<Pair<Int,Int>,CloudStation>,
+    val segments:Map<String,SegmentLink> = emptyMap())
 
 internal fun JsonObject.insideWalk():CloudWalk? {
     val sourced=cloudList("nodes").filterIsInstance<JsonObject>()
@@ -150,11 +156,18 @@ internal fun JsonObject.insideWalk():CloudWalk? {
         tourReferences(),sourced.map{it.wheelchairLabel()},avoids)
 }
 
-private fun CloudResult.bundle(job:CloudJob):ResourceBundle {
+internal fun CloudResult.bundle(job:CloudJob):ResourceBundle {
     val files=mutableListOf<CloudPhoto>()
     val lines=mutableListOf<Pair<RoadKey,RouteResult>>()
     val walks=mutableMapOf<SiteKey,CloudWalk>()
     val stations=mutableMapOf<Pair<Int,Int>,CloudStation>()
+    val segments=mutableMapOf<String,SegmentLink>()
+    fun roadFor(row:JsonObject,prior:CloudWaypoint,next:CloudWaypoint):CloudApproach? {
+        val raw=row["route"] as? JsonObject ?: return null
+        val accepted=raw.approach(prior,next)
+        if(!job.legacy)raw.segmentLink(prior,next,accepted)?.let{segments[it.stamp]=it}
+        return accepted
+    }
     plan.cloudList("days").forEachIndexed loop@{d,day->
         val checked=draft?.days?.getOrNull(d) ?: return@loop
         var last:CloudWaypoint?=null
@@ -181,10 +194,10 @@ private fun CloudResult.bundle(job:CloudJob):ResourceBundle {
                 // the traveller boards. The next road starts at the drop-off.
                 val arrival=(row["arrivalPoint"] as? JsonObject)?.takeIf{end!=null}
                 val boarding=(row["point"] as? JsonObject)?.takeIf{begin!=null}
-                if(end!=null && arrival!=null)last=CloudWaypoint(parsed.title,arrival,end)
+                if(end!=null && arrival!=null)last=CloudWaypoint(parsed.title,arrival,end,row)
                 val road=if(prior!=null && begin!=null && boarding!=null)
-                    (row["route"] as? JsonObject)?.approach(prior,CloudWaypoint(parsed.title,boarding,begin)) else null
-                road?.takeUnless{it.approximate}?.let{lines.add(it.key to it.line)}
+                    roadFor(row,prior,CloudWaypoint(parsed.title,boarding,begin,row)) else null
+                road?.takeUnless{it.approximate || it.proof!=null}?.let{lines.add(it.key to it.line)}
                 val reference=arrival ?: boarding
                 stations[checked.dayIndex to i]=initial.copy(role=reference?.cloudString("role").orEmpty(),
                     kind=reference?.cloudString("kind"),
@@ -202,9 +215,20 @@ private fun CloudResult.bundle(job:CloudJob):ResourceBundle {
             val geo=point.pointGeo() ?: return@item
             val same=receipt.latitude==geo.latitude && receipt.longitude==geo.longitude
             if(!same && choices.none{it.id==receipt.selection && it.access})return@item
-            val destination=CloudWaypoint(parsed.title,point,geo)
+            val destination=CloudWaypoint(parsed.title,point,geo,row)
             if(same)last=destination
-            val road=prior?.takeIf{same}?.let{(row["route"] as? JsonObject)?.approach(it,destination)}
+            val road=prior?.takeIf{same}?.let{roadFor(row,it,destination)}
+            if(point.cloudString("precision")=="station_meeting"){
+                // The verified station fixes the meeting point only. Do
+                // not attach a shop's photos, access options or indoor path.
+                stations[checked.dayIndex to i]=initial.copy(
+                    role="STATION",kind=point.cloudString("kind"),route=road,choices=emptyList(),
+                    source=point.cloudString("source")?.cloudMessage().orEmpty(),
+                    note=row.cloudString("locationNote")?.cloudMessage().orEmpty().ifBlank{
+                        "只定位到车站集合点，餐厅和站内走法请另行确认。"
+                    })
+                return@item
+            }
             if(receipt.role.anchorNote()!=null){
                 stations[checked.dayIndex to i]=initial.copy(role=receipt.role,route=road,
                     link=point.cloudString("anchorSourceUrl")?.takeIf{publicSourceHost(it)!=null},
@@ -216,7 +240,7 @@ private fun CloudResult.bundle(job:CloudJob):ResourceBundle {
                 // merchant's hours, pictures or exact entrance.
                 return@item
             }
-            road?.takeUnless{it.approximate}?.let{lines.add(it.key to it.line)}
+            road?.takeUnless{it.approximate || it.proof!=null}?.let{lines.add(it.key to it.line)}
             val inside=row["inside"] as? JsonObject
             val route=inside?.insideWalk()?.takeIf{walk->parsed.siteGuide==null ||
                 inside.cloudString("status")=="routed" && walk.legs.all{it!=null}}
@@ -253,7 +277,7 @@ private fun CloudResult.bundle(job:CloudJob):ResourceBundle {
         first.copy(publicKeys=group.flatMap{it.publicKeys}.distinct(),
             stationKeys=group.flatMap{it.stationKeys}.distinct())
     }
-    return ResourceBundle(pictures,lines,walks,stations)
+    return ResourceBundle(pictures,lines,walks,stations,segments)
 }
 
 /** Media fetches are optional, credential-free and isolated from delivery.
@@ -262,19 +286,23 @@ internal class CloudResources(private val vm:MainViewModel,
     private val mediaContext:android.content.Context=vm.context,
     private val loadPhoto:suspend (OpenPhoto)->ByteArray=::publicBytes) {
     private val slots=Semaphore(3)
-    private val binding=mutableMapOf<String,String>()
+    private val binding=mutableStateMapOf<String,String>()
     private val interrupted=mutableMapOf<String,String>()
     private val albums=mutableMapOf<String,StationAlbum>()
     private val tasks=mutableMapOf<String,Job>()
     private val walks=mutableStateMapOf<String,Map<SiteKey,CloudWalk>>()
     private val stations=mutableStateMapOf<String,Map<Pair<Int,Int>,CloudStation>>()
+    private val legs=mutableStateMapOf<String,Map<String,CloudApproach>>()
+    private val segments=mutableStateMapOf<String,Map<String,SegmentLink>>()
+    private val comparisons=mutableStateMapOf<String,Map<String,List<CloudApproach>>>()
     val photos=mutableStateMapOf<String,List<Photo>>()
     val loading=mutableStateMapOf<String,Boolean>()
     fun reset(){
         tasks.values.toList().forEach{it.cancel()}
         albums.values.forEach(PublicData::closeStationAlbum)
         albums.clear()
-        tasks.clear();binding.clear();interrupted.clear();photos.clear();walks.clear();stations.clear();loading.clear()
+        tasks.clear();binding.clear();interrupted.clear();photos.clear();walks.clear();stations.clear();legs.clear();loading.clear()
+        segments.clear();comparisons.clear()
     }
     fun forgetPictures(){
         // Keep cached road receipts and published walks. File URLs and
@@ -284,8 +312,8 @@ internal class CloudResources(private val vm:MainViewModel,
         albums.clear();tasks.clear();photos.clear();loading.clear();interrupted.clear()
     }
     fun drop(key:String){
-        tasks.remove(key)?.cancel();binding.remove(key);walks.remove(key);stations.remove(key);photos.remove(key);loading.remove(key)
-        interrupted.remove(key)
+        tasks.remove(key)?.cancel();binding.remove(key);walks.remove(key);stations.remove(key);legs.remove(key);photos.remove(key);loading.remove(key)
+        segments.remove(key);comparisons.remove(key);interrupted.remove(key)
         albums.remove(key)?.let(PublicData::closeStationAlbum)
     }
     fun site(trip:String,s:ItemEntity):CloudWalk?{
@@ -299,13 +327,75 @@ internal class CloudResources(private val vm:MainViewModel,
         val index=row.id.substringAfterLast('-').toIntOrNull() ?: return null
         return stations[job.key]?.get(day to index)?.takeIf{it.name==row.title}
     }
+    // Only an exact adjacent visit pair can consume a receipt. Map gestures,
+    // opening details and returning to the app perform no network lookups.
+    fun segment(book:Book,before:ItemEntity,row:ItemEntity):SegmentPlan? {
+        if(row.travelEvidence?.contains("\"incomingReceipt\"")!=true)return null
+        val stamp=row.stationSources()?.incomingReceipt ?: return null
+        val preview=if(row.tripId=="preview")
+            (if(vm.screen=="导入预览")vm.cloud.draftJob else vm.cloud.selectedJob) ?: return null
+        else null
+        for(job in vm.cloud.history){
+            if(preview!=null && !job.sameReceipt(preview) || preview==null && job.resourceTrip!=row.tripId)continue
+            if(binding[job.key]?.startsWith(job.resultKey+"-")!=true)continue
+            val link=segments[job.key]?.get(stamp) ?: continue
+            val view=link.display(before,row,book,comparisons[job.key]?.get(stamp).orEmpty()) ?: continue
+            return SegmentPlan(job,view)
+        }
+        return null
+    }
+    fun canCompare(plan:SegmentPlan):Boolean {
+        val cloud=vm.cloud
+        val job=cloud.get(plan.job.key) ?: return false
+        return cloud.canSync && !cloud.options.localOnly && cloud.connected && cloud.authorizedForSegment && job.permitsSegment() &&
+            job.sameReceipt(plan.job) && job.remote==plan.job.remote && job.brief?.digest==plan.job.brief?.digest &&
+            job.resourceTrip==plan.job.resourceTrip && segments[job.key]?.get(plan.view.link.stamp)===plan.view.link
+    }
+    suspend fun compare(plan:SegmentPlan,mode:String,refresh:Boolean) {
+        fun checkScope(){
+            if(!plan.view.link.allows(mode) || !canCompare(plan))throw CloudFailure("交通查询暂时不可用，已保留原路线。",true)
+        }
+        checkScope()
+        val cloud=vm.cloud
+        val service=cloud.requireService()
+        val (job,view)=plan
+        checkScope()
+        val packet=service.compareSegment(job,view,mode,refresh)
+        checkScope()
+        withContext(Dispatchers.Default){
+            view.link.decode(job,packet,mode,view.window) ?: throw CloudFailure("这段交通的地点或时间不一致，请在地图中核对。",true)
+        }
+        // Never hold a job lock across a network wait. A supplement, undo,
+        // removal or revocation during the request invalidates its response.
+        cloud.lock(job.key).withLock {
+            checkScope()
+            val links=segments[job.key] ?: return@withLock
+            val saved=withContext(Dispatchers.IO){service.vault.keepSegment(job,packet)}
+            val latest=withContext(Dispatchers.Default){decodeSegments(job,links.values,saved)}
+            if(canCompare(plan))comparisons[job.key]=latest
+        }
+    }
+    fun measured(before:ItemEntity,row:ItemEntity,book:Book?=null):CloudApproach? {
+        if(book!=null)return segment(book,before,row)?.view?.current
+        if(row.travelEvidence?.contains("\"incomingReceipt\"")!=true)return null
+        val stamp=row.stationSources()?.incomingReceipt ?: return null
+        val jobs=vm.cloud.history
+        for(job in jobs){
+            if(row.tripId!="preview" && job.resourceTrip!=row.tripId)continue
+            if(binding[job.key]?.startsWith(job.resultKey+"-")!=true)continue
+            val route=legs[job.key]?.get(stamp) ?: continue
+            if(route.matchesPair(before,row))return route
+        }
+        return null
+    }
     fun adoptedApproach(book:Book,row:ItemEntity):CloudApproach?{
+        book.departureFor(row)?.let{measured(it,row,book)}?.let{return it}
         if(row.dayId==null || row.status==ItemStatus.SKIPPED)return null
         val cloud=vm.cloud
         return cloud.history.asSequence().filter{it.resourceTrip==book.trip.id}
             .sortedByDescending{it.updated}.firstNotNullOfOrNull{job->
                 stations[job.key]?.values?.firstNotNullOfOrNull{station->
-                    station.route?.takeIf{it.references.isNotEmpty() && it.matches(book,row)}
+                    station.route?.takeIf{it.proof==null && it.references.isNotEmpty() && it.matches(book,row)}
                 }
             }
     }
@@ -353,8 +443,22 @@ internal class CloudResources(private val vm:MainViewModel,
         tasks[job.key]=vm.cloud.launchWork(onError={loading.remove(job.key)}){
             val bundle=withContext(Dispatchers.Default){result.bundle(job)}
             if(binding[job.key]!=owner)return@launchWork
+            val restored=if(bundle.segments.isNotEmpty() && job.routes && job.search && !job.legacy && !job.localOnly){
+                try{
+                    val vault=vm.cloud.requireService().vault
+                    val packets=withContext(Dispatchers.IO){vault.segments(job)}
+                    withContext(Dispatchers.Default){decodeSegments(job,bundle.segments.values,packets)}
+                }catch(e:CancellationException){throw e}
+                catch(_:Exception){emptyMap()}
+            }else emptyMap()
+            if(binding[job.key]!=owner)return@launchWork
+            segments[job.key]=bundle.segments
+            comparisons[job.key]=restored
             walks[job.key]=bundle.walks
             stations[job.key]=bundle.stations
+            legs[job.key]=bundle.stations.values.mapNotNull{station->
+                station.route?.let{route->route.proof?.let{it.stamp to route}}
+            }.toMap()
             bundle.lines.forEach{(key,route)->vm.openAtlas.acceptPublicRoad(key,route)}
             if(bundle.photos.isEmpty())return@launchWork
             val album=if(bundle.photos.any{it.stationKeys.isNotEmpty()})
@@ -421,9 +525,24 @@ internal val CloudJob.pictureScope get()=search && !legacy && (approved || accep
     if(result.brief.pictures<=0 && photos.isEmpty())return
     Gap(10)
     GalleryRail(photos){selected=it.uri}
+    val missing=result.brief.pictures-photos.size
     if(loading)Caption("行程已可用，正在取回授权配图…",Blue)
-    else if(photos.size<result.brief.pictures && job.pictureScope && !vm.cloud.privateMode && vm.context.publicInfoEnabled())
-        Action("重试其余图片"){resources.accept(job,result,true)}
+    else if(missing>0){
+        val reason=when{
+            vm.cloud.privateMode->"本机模式仅显示已保存的图片"
+            !job.pictureScope->"这份记录未授权重新取图"
+            !vm.context.publicInfoEnabled()->"公开资料查询已关闭"
+            !vm.cloud.canSync->"云端同步已关闭"
+            !vm.cloud.connected->"手机未联网，联网后可重试"
+            else->null
+        }
+        if(photos.isNotEmpty())Gap(9)
+        if(reason!=null)Caption(missing.toString()+" 张配图未保存在本机。"+reason+"。")
+        else{
+            Caption(missing.toString()+" 张配图未能取回或通过核验。")
+            Action("重试其余图片"){resources.accept(job,result,true)}
+        }
+    }
     val current=photos.indexOfFirst{it.uri==selected}
     if(current>=0)PhotoViewer(photos,current){selected=null}
 }
@@ -432,11 +551,26 @@ internal val CloudJob.pictureScope get()=search && !legacy && (approved || accep
     val walk=vm.cloud.resources.site(b.trip.id,s)
     val guide=remember(s.travelEvidence,s.title,s.city,s.type){s.operatorGuide()}
     val leg=vm.cloud.resources.adoptedApproach(b,s)
+    val from=remember(b,s){b.departureFor(s)}
+    val segment=from?.let{vm.cloud.resources.segment(b,it,s)}
+    var transport by rememberSaveable(b.trip.id,s.id,segment?.view?.link?.stamp){mutableStateOf(false)}
     if(leg!=null){
         var show by remember(leg){mutableStateOf(false)}
-        Menu("从上一站抵达",leg.limit.orEmpty()+if(show)" · 收起" else " · 查看原路网"){show=!show}
-        if(show)ApproachDetail(leg,true)
+        val expired=leg.proof?.let{rememberReceiptExpired(it.validUntil)}==true
+        val label=(leg.limit ?: leg.summary)+if(expired)" · 已过期" else ""
+        Menu("从上一站抵达",label+when{
+            show -> " · 收起"
+            leg.proof!=null -> " · 查看路线"
+            else -> " · 查看原路网"
+        }){show=!show}
+        if(show){
+            ApproachDetail(leg,true)
+            if(segment!=null)Action("查看站间交通"){transport=true}
+        }
+    }else if(segment!=null){
+        Menu("从上一站抵达","查看站间交通"){transport=true}
     }
+    if(transport && from!=null && segment!=null)LegPanel(vm,b,from,s){transport=false}
     if(walk!=null)CloudPathCard(walk,previewing,guide?.url)
     if(guide!=null)OperatorSequence(vm,guide,walk)
 }
@@ -497,7 +631,12 @@ internal val CloudJob.pictureScope get()=search && !legacy && (approved || accep
     val editable=vm.screen=="导入预览" && book.trip.id=="preview" &&
         vm.cloud.draftJob?.resultKey==job.resultKey
     val walk=receipt?.walk
-    val routes=receipt?.route?.takeIf{it.matches(book,row)}
+    val from=remember(book,row){book.departureFor(row)}
+    val segment=from?.let{vm.cloud.resources.segment(book,it,row)}?.takeIf{it.job.sameReceipt(job)}
+    val routes=segment?.view?.current ?: receipt?.route?.takeIf{it.proof==null && it.matches(book,row)}
+    val expired=routes?.proof?.let{rememberReceiptExpired(it.validUntil)}==true
+    var transport by rememberSaveable(job.resultKey,row.id){mutableStateOf(false)}
+    if(transport && from!=null && segment!=null)LegPanel(vm,book,from,row){transport=false}
     val mapLink=picked?.url ?: receipt?.link
     val links=(receipt?.citations.orEmpty()+evidence.map{CloudSource(it.pageTitle ?: it.topic,it.url)})
         .filter{it.url!=mapLink && it.url!=guide?.url && publicSourceHost(it.url)!=null &&
@@ -519,7 +658,8 @@ internal val CloudJob.pictureScope get()=search && !legacy && (approved || accep
         walk?.let{"园内 "+it.names.size+" 站"},
         guide?.let{"导览 "+it.steps.size+" 站"},
         if(links.isNotEmpty())links.size.toString()+" 条资料" else null,
-        routes?.let{if(expanded)"站间接驳" else "上站"+it.summary},
+        routes?.let{if(expanded)"站间接驳" else "上站"+it.summary} ?: segment?.let{"站间交通"},
+        if(!expanded && expired)"已过期，请复核" else null,
         routes?.limit?.takeUnless{expanded}
     )
     if(labels.isEmpty())return
@@ -548,6 +688,7 @@ internal val CloudJob.pictureScope get()=search && !legacy && (approved || accep
                 access.forEach{entry->Menu(entry.name,entry.mobility.orEmpty()){vm.context.openSource(entry.url)}}
             }
             if(routes!=null)ApproachDetail(routes,false)
+            if(segment!=null)Action("查看站间交通"){transport=true}
             if(walk!=null)CloudPathCard(walk,sequenceUrl=guide?.url)
             if(guide!=null)OperatorSequence(vm,guide,walk)
             if(region in atlasAreaRoles && region.anchorNote()==null)Caption("这个位置用于地图总览。到达时请另核对实际入口。")
@@ -579,9 +720,9 @@ internal val CloudJob.pictureScope get()=search && !legacy && (approved || accep
         open=true
     }
     if(!open)return
-    AlertDialog(onDismissRequest={open=false},title={Head(if(access)"抵达哪里" else "你想去的是哪一处",19)},
+    TravelChoice(onDismissRequest={open=false},title={Head(if(access)"抵达哪里" else "你想去的是哪一处",19)},
         text={
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())){
+            Column(Modifier.fillMaxWidth()){
                 Caption(row.title+" · 选择后请重新核对前后两段交通，日期和时区保持不变。")
                 if(options.any{it.mobility!=null})Caption(POINT_ACCESS_NOTE)
                 options.forEach{candidate->

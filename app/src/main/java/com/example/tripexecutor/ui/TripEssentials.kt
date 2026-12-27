@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -21,64 +22,78 @@ import androidx.compose.ui.unit.sp
 import com.example.tripexecutor.data.*
 import com.example.tripexecutor.domain.*
 
-internal fun ItemEntity.nextTicket()=type==ItemType.TRANSIT &&
+/** Legacy tickets use TRANSIT. Cloud train and air reservations are TRANSPORT
+ * and an end-of-trip deadline need not include a destination or a travel time. */
+internal fun ItemEntity.ticketOrDeparture()=type==ItemType.TRANSIT || isDepartureOnly() ||
+    type==ItemType.TRANSPORT && (face()==StopFace.TICKET || purchased==true || travelWindow!=null)
+
+internal fun ItemEntity.nextTicket()=ticketOrDeparture() &&
     (status==ItemStatus.PLANNED || status==ItemStatus.ACTIVE)
 
-@Composable private fun DepartureEnd(clock:String?, title:String, modifier:Modifier, reverse:Boolean=false) {
-    Column(modifier,horizontalAlignment=if(reverse)Alignment.End else Alignment.Start) {
-        Text(clock ?: "时间待定",fontWeight=FontWeight.Bold,fontSize=if(clock==null)16.sp else 24.sp,
-            lineHeight=31.sp,color=Ink)
-        Text(title,fontSize=15.sp,lineHeight=21.sp,fontWeight=FontWeight.Medium,color=Ink,
-            maxLines=3,overflow=TextOverflow.Ellipsis)
+@Composable private fun TicketEnd(title:String,clock:String?) {
+    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Top){
+        Text(title,Modifier.weight(1f),fontSize=16.sp,lineHeight=22.sp,fontWeight=FontWeight.SemiBold,color=coal)
+        Space(6)
+        Text(clock ?: "时间待核",modifier=Modifier.widthIn(max=112.dp),style=numberStyle,
+            fontSize=14.sp,lineHeight=22.sp,fontWeight=FontWeight.Medium,color=muted)
     }
 }
 
-/** Shares the time-zone and next-day calculation with the day drawer. */
+@Composable internal fun TicketPair(b:Book,row:ItemEntity){
+    val day=b.day(row.dayId)
+    val model=row.stationView(null,day=day,defaultZoneId=b.trip.defaultTimezoneId)
+    val start=row.boarding?.takeIf{it.isNotBlank()} ?: row.title.substringBefore("→").trim()
+    val end=row.dropoff?.takeIf{it.isNotBlank()} ?: row.title.substringAfter("→","").trim()
+    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Top){
+        Box(Modifier.size(56.dp).clip(RoundedCornerShape(17.dp))
+            .background(if(paper==Color.White)Color(0xffe8e1fd) else Color(0xff38344e)),contentAlignment=Alignment.Center){
+            Icon(model.icon(),null,Modifier.size(22.dp),coal)
+        }
+        Space(14)
+        Column(Modifier.weight(1f)) {
+            val purchased=when{
+                row.purchased==true->"已购票"
+                row.isDepartureOnly()->"固定出发"
+                row.service.isNullOrBlank()->"计划班次"
+                else->"待核票"
+            }
+            Text(listOfNotNull(row.service?.ifBlank{null} ?: model.category,purchased).joinToString("  ·  "),
+                color=if(paper==Color.White)Color(0xff8565ae) else Color(0xffc8a6f6),fontWeight=FontWeight.Medium,
+                fontSize=13.sp,lineHeight=18.sp)
+            Gap(3)
+            TicketEnd(start,row.startLocalTime?.let{row.dayLabel()+it})
+            if(end.isNotEmpty() && !row.isDepartureOnly()){
+                val duration=row.durationMinutes?.takeIf{it>0}
+                if(duration!=null)Text(humanMinutes(duration.toLong()),color=muted,fontSize=13.sp,lineHeight=21.sp)
+                else Gap(9)
+                TicketEnd(end,b.ticketArrive(row))
+            }
+            row.boardingLabel(day)?.let{Gap(5);Caption(it,Blue)}
+            row.clockZones(day,b.trip.defaultTimezoneId)?.let{Gap(5);Caption("两地当地时间  "+it)}
+            if(row.service!=null && row.sourceVisit==null && row.title!=start && !row.title.contains("→")){
+                Gap(5);Caption(row.title)
+            }
+            val foot=listOfNotNull(row.approach?.takeIf{it>0}?.let{"路上约 $it 分"},
+                row.gate?.takeIf{it>0}?.let{"提前 $it 分进站"},
+                row.actualCostMinor?.let{"实付 "+moneyAmount(it,row.currency ?: b.trip.baseCurrency)+" "+(row.currency ?: b.trip.baseCurrency)})
+            if(foot.isNotEmpty()){Gap(5);Caption(foot.joinToString("  ·  "))}
+        }
+    }
+}
+
 @Composable internal fun DepartureSlip(b:Book,row:ItemEntity,detail:String?=null,open:()->Unit){
     val day=b.day(row.dayId)
     val date=b.at(row)?.toLocalDate()?.let{it.monthValue.toString()+" 月 "+it.dayOfMonth+" 日"}
-        ?: day?.let{"第 "+it.dayIndex+" 天"+row.dayLabel().trimEnd()}
-    val departure=row.boarding?.takeIf{it.isNotBlank()} ?: row.title.substringBefore("→").trim()
-    val arrival=row.dropoff?.takeIf{it.isNotBlank()} ?: row.title.substringAfter("→","").trim()
-    val arrivalTime=b.ticketArrive(row)
-    val label=if(row.purchased==true)"已购票" else if(row.service.isNullOrBlank())"计划班次" else "待核票"
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(C.primaryContainer)
-        .clickable(role=Role.Button,onClickLabel="查看下一程",onClick=open).padding(16.dp)) {
-        Row(verticalAlignment=Alignment.CenterVertically){
-            Text(listOfNotNull("下一程",date,row.service).joinToString("  ·  "),Modifier.weight(1f),
-                color=Blue,fontWeight=FontWeight.Medium,fontSize=14.sp,lineHeight=20.sp)
-            Space(8)
-            Caption(label,Blue)
-            Icon(Icons.Outlined.ChevronRight,null,Modifier.size(17.dp),tint=Blue)
+        ?: day?.let{"第 "+it.dayIndex+" 天"}
+    PaperGroup(Modifier.clickable(role=Role.Button,onClickLabel="查看下一程",onClick=open)) {
+        Row(Modifier.padding(top=11.dp,bottom=11.dp),verticalAlignment=Alignment.CenterVertically){
+            Text(listOfNotNull("下一程",date).joinToString("  ·  "),Modifier.weight(1f),
+                color=coal,fontWeight=FontWeight.Medium,fontSize=15.sp,lineHeight=21.sp)
+            Icon(Icons.Outlined.ChevronRight,null,Modifier.size(18.dp),tint=muted)
         }
-        Gap(10)
-        BoxWithConstraints(Modifier.fillMaxWidth()){
-            if(arrival.isEmpty() || LocalDensity.current.fontScale>1.35f || maxWidth<242.dp){
-                Column{
-                    DepartureEnd(row.startLocalTime,departure,Modifier.fillMaxWidth())
-                    if(arrival.isNotEmpty()){
-                        Gap(8)
-                        Icon(Icons.Outlined.South,null,Modifier.size(18.dp),tint=Blue)
-                        DepartureEnd(arrivalTime,arrival,Modifier.fillMaxWidth())
-                    } else if(arrivalTime!=null) Caption("预计 "+arrivalTime+" 抵达",Ink)
-                }
-            }else Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                DepartureEnd(row.startLocalTime,departure,Modifier.weight(1f))
-                Column(Modifier.padding(horizontal=6.dp).widthIn(max=82.dp),
-                    horizontalAlignment=Alignment.CenterHorizontally){
-                    row.durationMinutes?.takeIf{it>0}?.let{Caption(humanMinutes(it.toLong()),Blue)}
-                    Icon(Icons.Outlined.East,null,Modifier.size(20.dp),tint=Blue)
-                }
-                DepartureEnd(arrivalTime,arrival,Modifier.weight(1f),true)
-            }
-        }
-        row.clockZones(day,b.trip.defaultTimezoneId)?.let{Gap(6);Caption(it,Ink)}
-        val check=row.boardingLabel(day)
-        if(check!=null || !detail.isNullOrBlank()){
-            Gap(10);HorizontalDivider(color=Blue.copy(.19f));Gap(10)
-            check?.let{Caption(it,Ink)}
-            detail?.takeIf{it.isNotBlank()}?.let{Caption(it,Ink)}
-        }
+        TicketPair(b,row)
+        if(!detail.isNullOrBlank()){Gap(9);Caption(detail)}
+        Gap(12)
     }
 }
 

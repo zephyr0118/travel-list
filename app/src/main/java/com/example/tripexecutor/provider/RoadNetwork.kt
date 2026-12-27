@@ -8,8 +8,9 @@ import com.example.tripexecutor.domain.str
 import kotlinx.serialization.json.*
 import kotlin.math.*
 
-internal data class RoadKey(val from: GeoPoint, val to: GeoPoint, val mode: String) {
+internal data class RoadKey(val from: GeoPoint, val to: GeoPoint, val mode: String, val receipt: String? = null) {
     fun url(): String {
+        require(receipt == null)
         val profile = when (mode) {
             "步行" -> "foot"
             "骑行" -> "bike"
@@ -46,6 +47,7 @@ internal fun ItemEntity.arrivalRoad(): ArrivalRoad? {
     return when (arrival.substringBefore(' ')) {
         "步行" -> ArrivalRoad.WALK
         "骑行" -> ArrivalRoad.CYCLE
+        // A shared car profile supplies only the in-vehicle estimate.
         "驾车", "打车" -> ArrivalRoad.DRIVE
         "" -> if (approach != null || type == ItemType.TRANSIT || type == ItemType.TRANSPORT)
             null else ArrivalRoad.AUTOMATIC

@@ -24,7 +24,13 @@ jobs:
         run: |
           python -W error::ResourceWarning -m unittest discover -s tests -v
           python -W error::ResourceWarning -m unittest discover -s atlas/tests -v
+          python -W error::ResourceWarning -m unittest -v deploy.test_preflight
           for script in deploy/*.sh; do bash -n "$script"; done
+      - name: Check railway cache without accessing 12306
+        working-directory: tools/rail-reader
+        run: |
+          node --check guard.mjs
+          node --test bootstrap.test.mjs
       - name: Check read-only note selection without an account
         working-directory: tools/xhs-reader
         run: python -m unittest -v test_selected_notes.py

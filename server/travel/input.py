@@ -10,9 +10,10 @@ from urllib.parse import urlsplit, urlunsplit
 from .gateway import MODELS
 from .store import LIMIT, Problem, encode, require
 
-PRIVATE = re.compile(r"(?i)(?:authorization|cookie|x-client-token|api[_-]?key)\s*[:=]|(?:sk-|along_|ghp_)[a-z0-9_-]{16,}")
+PRIVATE = re.compile(r"(?i)(?:authorization|cookie|x-client-token|api[_-]?key|"
+                     r"xsec[_-]?token|access[_-]?token|session[_-]?id|refresh[_-]?token)\s*(?:%3d|[:：=])|(?:sk-|along_|ghp_)[a-z0-9_-]{16,}")
 NAME = re.compile(r"[\w-]{1,96}", re.ASCII)
-# These URLs are provenance only. No HTTP requests to a supplied URL.
+# Keep only public provenance. A separate, authorized reader may later handle a supported path.
 NOTE_HOSTS = {"xhslink.com", "www.xhslink.com", "xiaohongshu.com", "www.xiaohongshu.com",
               "www.rednote.com", "m.xiaohongshu.com"}
 INJECTION = re.compile(r"(?i)(?:ignore.{0,25}(?:instructions|system|developer)|忽略.{0,20}(?:规则|指令|系统)|"

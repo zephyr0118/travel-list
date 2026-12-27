@@ -106,7 +106,7 @@ val atlas=listOf(
     var note by rememberSaveable(s.id) { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.weight(1f).fillMaxWidth().clipToBounds().testTag("guide-scroll"),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp)) {
+            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 24.dp)) {
             item("station/" + s.id) {
                 if (!inline) {
                     Gap(12)

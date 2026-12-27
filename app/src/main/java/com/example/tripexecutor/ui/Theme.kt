@@ -16,6 +16,9 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.*
+import androidx.compose.foundation.interaction.*
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -40,14 +43,12 @@ val Blue @Composable get()=C.primary
 val Ink @Composable get()=C.onSurface
 val Sub @Composable get()=C.onSurfaceVariant
 val Tint @Composable get()=C.surfaceVariant
-val Curve=RoundedCornerShape(14.dp)
+val Curve=RoundedCornerShape(16.dp)
 
 @Composable fun TripExecutorTheme(darkTheme:Boolean=isSystemInDarkTheme(),content:@Composable ()->Unit) {
-    val light=lightColorScheme(primary=Color(0xff006c92),onPrimary=Color.White,primaryContainer=Color(0xffe6f5fc),
-        onPrimaryContainer=Color(0xff003f58),secondary=Color(0xff086762),secondaryContainer=Color(0xffe2f6f2),
-        onSecondaryContainer=Color(0xff074f4d),surfaceContainerHigh=Color.White,surfaceContainer=Color(0xfff4f7f9),
-        surface=Color.White,background=Color.White,onBackground=Color(0xff132632),onSurface=Color(0xff132632),
-        onSurfaceVariant=Color(0xff536471),surfaceVariant=Color(0xfff4f7f9),outlineVariant=Color(0xffe3ebef),error=Color(0xffac391a))
+    val light=lightColorScheme(primary=Color(0xff007fae),onPrimary=Color.White,primaryContainer=Color(0xffe8f4ff),
+        surfaceContainerHigh=Color.White,surfaceContainer=Color(0xfff6f7f8),secondaryContainer=Color(0xffe8f4ff),surface=Color.White,background=Color.White,onBackground=Color(0xff101010),onSurface=Color(0xff101010),onSurfaceVariant=Color(0xff696969),
+        surfaceVariant=Color(0xfff6f7f8),outlineVariant=Color(0xffeeeeee),error=Color(0xffb3431a))
     val dark=darkColorScheme(primary=Color(0xff8dc4ff),onPrimary=Color(0xff072344),primaryContainer=Color(0xff153660),
         surfaceContainerHigh=Color(0xff192b41),surfaceContainer=Color(0xff192b41),secondaryContainer=Color(0xff153660),surface=Color(0xff101b29),background=Color(0xff101b29),onBackground=Color(0xffecf4ff),onSurface=Color(0xffecf4ff),onSurfaceVariant=Color(0xffa8bed6),
         surfaceVariant=Color(0xff1b2b40),outlineVariant=Color(0xff30445c),error=Color(0xffffae89))
@@ -60,8 +61,13 @@ val Curve=RoundedCornerShape(14.dp)
 @Composable fun Gap(h:Int=10)=Spacer(Modifier.height(h.dp))
 @Composable fun Line()=HorizontalDivider(color=C.outlineVariant)
 @Composable fun Action(title:String,icon:ImageVector?=null,filled:Boolean=false,enabled:Boolean=true,click:()->Unit) {
-    val color=if(!enabled) Sub else if(filled) C.onPrimary else Ink
-    Surface(onClick=click,enabled=enabled,color=if(filled && enabled) Blue else if(filled) Tint else Color.Transparent,shape=RoundedCornerShape(12.dp)) {
+    val choice=LocalChoiceButton.current
+    if(choice!=null){
+        ChoiceAction(title,icon,enabled,choice,click)
+        return
+    }
+    val color=if(!enabled) Sub else if(filled) paper else coal
+    Surface(onClick=click,enabled=enabled,color=if(filled && enabled) coal else if(filled) chalk else Color.Transparent,shape=CircleShape) {
         Row(Modifier.heightIn(min=48.dp).padding(horizontal=if(filled) 13.dp else 8.dp,vertical=7.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center) {
             if(icon!=null){ Icon(icon,null,Modifier.size(18.dp),tint=color); Spacer(Modifier.width(5.dp)) }
             Text(title,fontWeight=FontWeight.Medium,fontSize=14.sp,lineHeight=20.sp,color=color,
@@ -71,15 +77,31 @@ val Curve=RoundedCornerShape(14.dp)
 }
 @Composable fun Strip(content:@Composable RowScope.()->Unit)=Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp),verticalAlignment=Alignment.CenterVertically,content=content)
 @Composable fun Menu(title:String,detail:String="",icon:ImageVector?=null,click:()->Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick=click).padding(vertical=14.dp),verticalAlignment=Alignment.CenterVertically) {
-        icon?.let { Icon(it,null,Modifier.size(23.dp),tint=Sub); Spacer(Modifier.width(13.dp)) }
+    Row(Modifier.fillMaxWidth().heightIn(min=52.dp).clickable(onClick=click).padding(vertical=12.dp),verticalAlignment=Alignment.CenterVertically) {
+        icon?.let { Icon(it,null,Modifier.size(20.dp),tint=coal); Spacer(Modifier.width(12.dp)) }
         Column(Modifier.weight(1f)) { Head(title,16); if(detail.isNotBlank()) Caption(detail) }
-        Icon(Icons.Rounded.ChevronRight,null,tint=Sub)
+        Icon(Icons.Rounded.ChevronRight,null,Modifier.size(18.dp),tint=muted)
     }
 }
 @Composable fun Field(value:String,label:String,lines:Int=1,key:Boolean=false,numeric:Boolean=false,change:(String)->Unit) {
-    TextField(value,change,Modifier.fillMaxWidth(),singleLine=lines==1,minLines=lines,label={ Text(label,fontSize=14.sp) },shape=Curve,colors=TextFieldDefaults.colors(unfocusedContainerColor=Tint,focusedContainerColor=C.primaryContainer,unfocusedIndicatorColor=Color.Transparent,focusedIndicatorColor=Color.Transparent),
-        keyboardOptions=KeyboardOptions(keyboardType=if(key) KeyboardType.Password else if(numeric) KeyboardType.Decimal else KeyboardType.Text),
-        visualTransformation=if(key) PasswordVisualTransformation() else VisualTransformation.None)
+    val interaction=remember { MutableInteractionSource() }
+    val editing by interaction.collectIsFocusedAsState()
+    val radius=RoundedCornerShape(19.dp)
+    Column(Modifier.fillMaxWidth().padding(vertical=3.dp)){
+        Text(label,color=if(editing)Blue else muted,fontSize=14.sp,lineHeight=20.sp,
+            modifier=Modifier.clearAndSetSemantics{})
+        Gap(8)
+        BasicTextField(value,change,modifier=Modifier.fillMaxWidth()
+            .semantics{contentDescription=label}
+            .border(if(editing)1.2.dp else .85.dp,if(editing)cyanLine else if(paper==Color.White)Color(0xffe9e9e9) else hairline,radius)
+            .clip(radius).background(paper).heightIn(min=50.dp).padding(horizontal=16.dp,vertical=12.dp),
+            textStyle=LocalTextStyle.current.copy(fontSize=16.sp,lineHeight=23.sp,color=coal,fontWeight=FontWeight.Medium),
+            singleLine=lines==1,minLines=lines,
+            keyboardOptions=KeyboardOptions(keyboardType=if(key) KeyboardType.Password else if(numeric) KeyboardType.Decimal else KeyboardType.Text),
+            visualTransformation=if(key) PasswordVisualTransformation() else VisualTransformation.None,
+            interactionSource=interaction,cursorBrush=SolidColor(cyanLine),decorationBox={inner->
+                Box(contentAlignment=if(lines==1)Alignment.CenterStart else Alignment.TopStart){inner()}
+            })
+    }
 }
-@Composable fun Sheet(content:@Composable ColumnScope.()->Unit)=Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),verticalArrangement=Arrangement.spacedBy(10.dp),content=content)
+@Composable fun Sheet(content:@Composable ColumnScope.()->Unit)=Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),verticalArrangement=Arrangement.spacedBy(10.dp),content=content)

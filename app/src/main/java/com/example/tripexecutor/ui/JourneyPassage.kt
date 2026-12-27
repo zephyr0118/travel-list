@@ -57,7 +57,7 @@ internal fun ItemEntity.passageFrom(from: ItemEntity, day: DayEntity?): Passage?
 @Composable internal fun PassageNote(
     vm: MainViewModel, passage: Passage, findGate: ((String) -> Unit)? = null,
 ) {
-    Column(Modifier.fillMaxWidth().padding(top = 9.dp, bottom = 3.dp)) {
+    Column(Modifier.fillMaxWidth().testTag("leg-passage").padding(top = 9.dp, bottom = 3.dp)) {
         val compact = passage.detail == null
         if (compact) {
             Text("建议走法", fontSize = 13.sp, lineHeight = 19.sp, color = journeyBlue)

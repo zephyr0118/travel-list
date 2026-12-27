@@ -10,6 +10,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RegionalDraftTest {
+    @Test fun explicitMidnightTransferCanProveNextDayOnlyWithEnoughTime(){
+        val first=ParsedItem("出站",ItemType.BUFFER,"23:27",durationMinutes=13,timezoneId="Asia/Shanghai")
+        val change=ParsedItem("步行终点",ItemType.BUFFER,"00:10",durationMinutes=30,approach=30,dateShift=1)
+        val hotel=ParsedItem("酒店",ItemType.HOTEL,"00:40",durationMinutes=0,dateShift=1)
+        assertTrue(interval(first,change,hotel).shiftConflicts().isEmpty())
+        assertTrue(interval(first,change.copy(approach=null),hotel).shiftConflicts().isNotEmpty())
+        assertTrue(interval(first,change.copy(approach=31),hotel).shiftConflicts().isNotEmpty())
+        assertTrue(interval(first,change.copy(approach=3),hotel).shiftConflicts().isNotEmpty())
+        assertTrue(interval(first,change.copy(dateShift=2)).shiftConflicts().isNotEmpty())
+    }
+
     private fun interval(from:ParsedItem,vararg next:ParsedItem,date:String?="2028-04-08"):StructuredItinerary{
         val day=ParsedDay(1,date,items=listOf(from,*next))
         return StructuredItinerary(days=listOf(day),startDate=date,timezone=requireNotNull(from.timezoneId))

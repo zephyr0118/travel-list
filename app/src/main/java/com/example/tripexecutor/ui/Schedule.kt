@@ -489,7 +489,7 @@ private val LocalJourneyWidth = staticCompositionLocalOf { Dp.Unspecified }
         if(!detail)Row(Modifier.fillMaxWidth().then(sideClearance).padding(top=topInset,start=4.dp,end=8.dp)
             .height(if(landscape)42.dp else 64.dp),verticalAlignment=Alignment.CenterVertically){
             if(reorder){
-                Space(12);Head("调整顺序",20)
+                Space(12);Head("选择地点",20)
                 Spacer(Modifier.weight(1f))
                 TripCapsule("完成",icon=null,black=true,modifier=Modifier.widthIn(min=60.dp),height=36,perform=::finishEdit); Space(8)
             }else{
@@ -553,14 +553,14 @@ private val LocalJourneyWidth = staticCompositionLocalOf { Dp.Unspecified }
             if(detail && selected!=null) {
                 val inlineTools = sideTools && dock != 2
                 Row(Modifier.fillMaxWidth().draggable(remember(position,scale){ DraggableState { drag(it) } },
-                    Orientation.Vertical,onDragStopped={settleLatest(it)}).padding(start=20.dp,end=12.dp),
-                    verticalAlignment=Alignment.CenterVertically){
+                    Orientation.Vertical,onDragStopped={settleLatest(it)}).padding(start=24.dp,end=12.dp),
+                    verticalAlignment=Alignment.Top){
                     Text(selected.title,Modifier.weight(1f).padding(top=7.dp,bottom=7.dp),
-                        fontSize=if(h<=upper+3)22.sp else 24.sp,lineHeight=30.sp,
-                        color=coal,fontWeight=FontWeight.Bold,maxLines=if(landscape || dock==2)1 else 3,overflow=TextOverflow.Ellipsis)
+                        fontSize=if(h<=upper+3)20.sp else 24.sp,lineHeight=29.sp,
+                        color=Ink,fontWeight=FontWeight.Medium,maxLines=if(landscape || dock==2)1 else 3,overflow=TextOverflow.Ellipsis)
                     if (inlineTools) DetailActions(vm, b, selected, compact = true) { moreId = selected.id }
-                    Box(Modifier.size(48.dp).clickable{hide()},contentAlignment=Alignment.Center){
-                        Icon(Icons.Outlined.Close,"关闭详情",Modifier.size(20.dp),coal)
+                    Box(Modifier.size(48.dp).clickable{hide()},contentAlignment=Alignment.TopCenter){
+                        Icon(Icons.Outlined.Close,"关闭详情",Modifier.padding(top=3.dp).size(20.dp),coal)
                     }
                 }
                 Box(Modifier.weight(1f).then(if (inlineTools) Modifier.navigationBarsPadding() else Modifier)) {
@@ -640,7 +640,7 @@ private val LocalJourneyWidth = staticCompositionLocalOf { Dp.Unspecified }
                                         else -> s
                                     }
                                     if (next != null && d != null && from != null &&
-                                        from.face() != StopFace.NOTE && next.face() != StopFace.NOTE)
+                                        hasLegEntry(vm,b,from,next))
                                         LegRow(vm,b,d,from,next,reorder){legId=next.id}
                                     else Gap(if(reorder)10 else if(next!=null)12 else 8)
                                 }

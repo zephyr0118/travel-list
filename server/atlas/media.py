@@ -155,13 +155,15 @@ def detail_record(cache, item):
         return None
 
 
-def display(item, data, cache, base):
+def display(item, data, cache, base, *, local_only=False):
     finger = item["sha256"]
     if (blocked(cache, finger) or not data or len(data) > 3_000_000 or not data.startswith(b"\xff\xd8") or
             sha256(data).hexdigest() != finger):
         raise ValueError("Invalid local photograph")
-    url = item["remote"]
-    if (not (valid_thumbnail(url) or https(url, {"raw.githubusercontent.com"})) or
+    url = item.get("remote", "")
+    if local_only and (url or not cache or not valid_base(base)):
+        raise ValueError("Local pack requires a configured publication base")
+    if (not (local_only or valid_thumbnail(url) or https(url, {"raw.githubusercontent.com"})) or
             not https(item["sourceUrl"], {"commons.wikimedia.org"}) or
             not item["sourceUrl"].startswith("https://commons.wikimedia.org/wiki/File:")):
         raise ValueError("Unexpected public photo host")
@@ -198,9 +200,17 @@ def missing(reason="缺少可核实的同一地点实景，保留无图版式", 
 
 def photos(db, root, cache, base, online, supplied, limit):
     known = canonical(db, supplied)
-    if not known or type(limit) is not int or limit < 1:
+    if type(limit) is not int or limit < 1:
         return missing("需要已核对的公共地点和数量", "unverified")
     limit = min(5, limit)
+    if not known:
+        from .media_pack import gate_photos
+        images = gate_photos(db, root, cache, base, supplied, limit)
+        if images:
+            return dict(status="matched", photos=images, code="cached", source="Wikimedia Commons",
+                        reason="同城同区、名称及方向核实的城门实景，仅供识别，导航以原定位为准",
+                        checkedAt=int(time.time()))
+        return missing("需要已核对的公共地点和数量", "unverified")
     matched = []
     entity = known.get("entity") or ""
     rows = db.execute("select * from photo where place_id=? or (q=? and q!='') limit 12", (known["id"], entity))
@@ -221,6 +231,13 @@ def photos(db, root, cache, base, online, supplied, limit):
             break
     code = "commons"
     if not matched and cache and base:
+        # A release-local pack is optional. Never replace an already verified
+        # static catalogue hit or enable a remote request from a supplied label.
+        from .media_pack import supplement
+        matched = supplement(db, root, cache, base, known, limit)
+        if matched:
+            code = "cached"
+    if not matched and cache and base:
         from .commons import fetch
         matched, code = fetch(root, cache, base, known, online=online, limit=limit)
     if matched:
@@ -228,5 +245,7 @@ def photos(db, root, cache, base, online, supplied, limit):
                     reason="同一公共地点的署名实景，拍摄年份和当前情况可能不同", checkedAt=int(time.time()))
     if code in {"network", "unavailable", "timeout", "upstream", "api_error", "busy", "cooldown", "throttled"}:
         return missing("图片来源暂不可用，保留其他资料，稍后可单独重试实景", code)
+    if code in {"budget", "disabled", "circuit", "uncertain", "limited"}:
+        return missing("本次未能继续核实实景，保留已有资料", code)
     return missing()
 

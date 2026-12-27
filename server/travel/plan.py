@@ -19,7 +19,7 @@ KINDS = {"SIGHTSEEING", "FOOD", "HOTEL", "TRANSIT", "TRANSPORT", "SHOPPING", "AC
          "BUFFER", "NOTE"}
 TYPES = {"景点": "SIGHTSEEING", "RESTAURANT": "FOOD", "MEAL": "FOOD", "餐饮": "FOOD", "住宿": "HOTEL",
          "交通": "TRANSIT", "ATTRACTION": "SIGHTSEEING", "TRAIN": "TRANSPORT", "FLIGHT": "TRANSPORT"}
-SHORT = ("subtype", "address", "boarding", "dropoff", "arrivalCity", "service", "entranceNote", "priceNote",
+SHORT = ("subtype", "address", "entryName", "exitName", "boarding", "dropoff", "arrivalCity", "service", "entranceNote", "priceNote",
          "bookingNote", "openingHoursRaw")
 CLOCKS = ("startTime", "lastEntry", "closingTime")
 MINUTES = ("durationMinutes", "approach", "extraMinutes", "gate")
@@ -144,7 +144,7 @@ def item(raw, day, position):
             r[k] = raw[k]
     if currency(raw.get("currency")):
         r["currency"] = raw["currency"]
-    if raw.get("approachMode") in ("walk", "drive", "bike", "transit"):
+    if raw.get("approachMode") in ("walk", "drive", "bike", "transit", "taxi"):
         r["approachMode"] = raw["approachMode"]
     return r
 
@@ -166,7 +166,9 @@ def protect(plan, base, messages, changes, protect_hotels=True):
     incoming = day_map(plan)
     for idx, d in old.items():
         for pos, row in enumerate(d.get("items", [])):
-            if row.get("locked") or protect_hotels and row.get("type") == "HOTEL":
+            if (row.get("locked") or row.get("purchased") or row.get("fixedLevel") == "HARD"
+                    or row.get("status") in ("DONE", "COMPLETED", "CHECKED_IN")
+                    or row.get("actualCostMinor") is not None or protect_hotels and row.get("type") == "HOTEL"):
                 anchors[row["id"]] = (idx, pos, row)
     for idx, d in incoming.items():
         d["items"] = [r for r in d["items"] if r["id"] not in anchors or anchors[r["id"]][0] == idx]
@@ -184,6 +186,10 @@ def protect(plan, base, messages, changes, protect_hotels=True):
             messages.append(f"第{idx}天锁点需要确认")
             continue
         safe["locked"] = True
+        if row.get("purchased") is True:
+            safe.update(purchased=True, fixedLevel="HARD")
+        if row.get("fixedDeparture") is True:
+            safe["fixedDeparture"] = True
         if target is None:
             items.insert(min(pos, len(items)), safe)
             changes.append(f"第{idx}天保留锁定的{row['title']}")
@@ -225,7 +231,7 @@ def pool_moves(base, schedule, requested):
                      or row.get("fixedLevel") == "HARD" or row.get("status") not in (None, "PLANNED"))]
 
 
-def project(raw, base=None, *, protect_hotels=True):
+def project(raw, base=None, *, protect_hotels=True, check_times=True):
     """Normalize the allow-list, preserving stable ids for ordinary revisions."""
     raw = raw if isinstance(raw, dict) else {}
     base = base or {}
@@ -297,7 +303,8 @@ def project(raw, base=None, *, protect_hotels=True):
             day["items"].append(r)
         plan["days"].append(day)
     protect(plan, base, issues, changes, protect_hotels)
-    issues.extend(inspect(plan))
+    if check_times:
+        issues.extend(inspect(plan))
     return plan, list(dict.fromkeys(issues)), list(dict.fromkeys(changes))
 
 
@@ -311,7 +318,7 @@ def local_start(day, row, fallback):
 
 def connection(plan, day, previous, current, route):
     """A road ETA is not a reservation. Annotate tight changes without moving booked times."""
-    label = {"walk": "步行", "bike": "骑行", "drive": "驾车"}.get(route.get("mode"))
+    label = {"walk": "步行", "bike": "骑行", "drive": "驾车", "transit": "公交地铁", "taxi": "打车"}.get(route.get("mode"))
     duration = route.get("durationMinutes")
     if route.get("status") != "routed" or not label or type(duration) is not int or duration < 1:
         return {}
@@ -319,7 +326,7 @@ def connection(plan, day, previous, current, route):
                  for k in ("fromPoint", "toPoint"))
     note = "仅算到临街侧，进出景点另留时间" if street else ""
     extra = {"advice": note} if note else {}
-    if not (previous.get("startTime") and previous.get("durationMinutes") and current.get("startTime")):
+    if not (previous.get("startTime") and previous.get("durationMinutes") is not None and current.get("startTime")):
         return extra
     a = local_start(day, previous, plan["timezone"])
     b = local_start(day, current, plan["timezone"])
@@ -404,7 +411,11 @@ def source_list(citations, notes):
         url = c["url"]
         if public_link(url) and url not in seen:
             seen.add(url)
-            yield {"title": clean(c.get("title"), 180) or urlsplit(url).hostname, "url": url, "type": "web"}
+            source = {"title": clean(c.get("title"), 180) or urlsplit(url).hostname, "url": url, "type": "web"}
+            if type(c.get("checkedAt")) is int and c["checkedAt"] > 0:
+                source["checkedAt"] = c["checkedAt"]
+                source["topic"] = clean(c.get("topic"), 100) or "行程参考"
+            yield source
     for n, note in enumerate(notes, 1):
         if note["url"] and note["url"] not in seen:
             seen.add(note["url"])
@@ -432,7 +443,7 @@ def bind_sources(plan, citations, prose, checked):
         for url in refs:
             dest = row.setdefault("sources", [])
             if url not in (c["url"] for c in dest) and len(dest) < 8:
-                dest.append(dict(observed[url], fact=fact, checked=checked, topic="行程参考", tentative=True))
+                dest.append(dict(observed[url], fact=fact, checked=checked, topic=observed[url].get("topic", "行程参考"), tentative=True))
 
 
 def readings(plan):

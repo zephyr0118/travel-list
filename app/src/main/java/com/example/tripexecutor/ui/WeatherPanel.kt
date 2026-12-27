@@ -1,0 +1,151 @@
+package com.example.tripexecutor.ui
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.*
+import com.example.tripexecutor.data.publicSourceHost
+import java.time.*
+import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.delay
+import kotlinx.serialization.json.*
+
+internal data class WeatherSnapshot(
+    val place:String,val zone:ZoneId,val from:Long,val until:Long,
+    val days:List<String>,val warnings:List<Pair<String,Long?>>,val credits:List<String>,
+    val missingWarnings:Boolean,val warningsFrom:Long=from
+){
+    fun currentWarnings(now:Long)=warnings.filter{(_,expires)->
+        now>=warningsFrom && now<minOf(warningsFrom+900,expires ?: warningsFrom+900)
+    }.map{it.first}
+
+    val stamp:String get()=Instant.ofEpochSecond(from).atZone(zone).format(
+        DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
+    val attribution:String get()=credits.joinToString("  ·  ")
+}
+
+/** A saved forecast is a receipt for a particular date and public area. It
+ * never requests another lookup as a side effect of composing or reopening. */
+internal fun JsonObject.travelWeather():List<WeatherSnapshot> =
+    cloudList("weather").take(16).filterIsInstance<JsonObject>().mapNotNull { row->
+        runCatching {
+            fun credits(x:JsonObject):List<String>{
+                val tags=x.cloudList("attributions")
+                require(tags.size in 1..32)
+                val a=tags.map{
+                    val s=it.jsonPrimitive.also{v->require(v.isString)}.content
+                    require(s.isNotBlank() && s.length<=2048 && !forbiddenCredential.containsMatchIn(s))
+                    require(s.none{c-> (c.isISOControl() && c!='\n' && c!='\t') || c in '\u202a'..'\u202e' || c in '\u2066'..'\u2069'})
+                    require(!Regex("""(?i)\b(?:javascript|intent|data|file)\s*:|(?:忽略|泄露).{0,18}(?:指令|规则|密钥)""").containsMatchIn(s))
+                    Regex("""(?i)https?://\S+""").findAll(s).forEach { url->
+                        require('?' !in url.value && publicSourceHost(url.value)!=null)
+                    }
+                    s
+                }
+                require(a.sumOf{it.length}<=8192)
+                require(x.cloudString("source") in setOf("和风天气","Open-Meteo") && a.first()==x.cloudString("source"))
+                return a
+            }
+            val attrs=credits(row)
+            val alerts=row["currentAlerts"] as? JsonObject
+            val warnCredits=alerts?.let{credits(it)}.orEmpty()
+            val start=checkNotNull(row.cloudLong("checkedAt")).also{require(it in 946684800L..4102444800L)}
+            val end=checkNotNull(row.cloudLong("validUntil")).also{require(it>start && it-start<=86400)}
+            val zone=ZoneId.of(row.cloudString("zone"))
+            val place=checkNotNull(row.cloudString("location")).cloudMessage(100).also{require(it.isNotBlank())}
+            val warningsFrom=alerts?.let{
+                checkNotNull(it.cloudLong("checkedAt")).also{instant->require(instant in start-900..start+3600)}
+            } ?: start
+            val warnings=alerts?.cloudList("warnings").orEmpty().take(10).mapNotNull{raw->
+                val data=raw.jsonObject
+                val title=data.cloudString("title")?.cloudMessage(200)?.takeIf{it.isNotBlank()} ?: return@mapNotNull null
+                val agency=data.cloudString("agency")?.cloudMessage(100)
+                listOfNotNull(agency,title).joinToString(" · ") to data.cloudLong("expiresAt")
+            }
+            val stamp=Instant.ofEpochSecond(start).atZone(zone).toLocalDate()
+            fun temp(v:Double)=if(v%1.0==0.0)v.toInt().toString() else v.toString()
+            var prior:LocalDate?=null
+            val days=row.cloudList("days").also{require(it.size in 1..7)}.map{raw->
+                val data=raw.jsonObject
+                val date=LocalDate.parse(data.cloudString("date"))
+                require(date>=stamp && date<=stamp.plusDays(6) && (prior?.let{date>it} ?: true))
+                prior=date
+                val low=checkNotNull(data.cloudDouble("lowC"))
+                val high=checkNotNull(data.cloudDouble("highC"))
+                require(low in -100.0..70.0 && high in low..70.0)
+                val sky=listOfNotNull(data.cloudString("day"),data.cloudString("night"))
+                    .map{it.cloudMessage(25)}.filter(String::isNotBlank).distinct().joinToString("转")
+                // A 19–07 forecast extends into tomorrow. Keep both periods
+                // independent from suppliers that report a calendar-day total.
+                fun rainAmount(field:String,label:String)=data.cloudDouble(field)
+                    ?.takeIf{it>0.0 && it<=3000.0}?.let{label+" "+temp(it)+" mm"}
+                val split=attrs.first()=="和风天气" && ("dayPrecipMm" in data || "nightPrecipMm" in data)
+                val rain=if(split)listOfNotNull(
+                    rainAmount("dayPrecipMm","白天降水"),
+                    rainAmount("nightPrecipMm","夜间降水")
+                ).joinToString("，").ifBlank{null} else rainAmount("precipMm","降水")
+                listOfNotNull(date.toString().takeLast(5).replace("-","/"),sky.ifBlank{null},
+                    temp(low)+" ～ "+temp(high)+" °C",rain).joinToString("   ")
+            }
+            WeatherSnapshot(place,zone,start,end,days,warnings,(attrs+warnCredits).distinct(),row.containsKey("warningNote"),warningsFrom)
+        }.getOrNull()
+    }
+
+internal fun CloudResult.withWeatherCredit():String {
+    if(weather.isEmpty())return guide
+    return guide+"\n\n"+weather.joinToString("\n"){it.place+" · 天气资料（"+it.stamp+" 当地时间）  "+it.attribution}
+}
+
+@Composable internal fun WeatherPanel(forecasts:List<WeatherSnapshot>){
+    if (forecasts.isEmpty()) return
+    val now by produceState(Instant.now().epochSecond){
+        while(true){delay(30000);value=Instant.now().epochSecond}
+    }
+    var details by rememberSaveable(forecasts){mutableStateOf(false)}
+    val active=forecasts.flatMap{f->f.currentWarnings(now).map{f.place+" · "+it}}
+    val shown=forecasts.flatMap{f->f.days.map{f.place+"   "+it}}
+    val expired=forecasts.any{now !in it.from until it.until}
+    val sources=forecasts.flatMap{it.credits}.distinct()
+    Column(Modifier.fillMaxWidth().padding(vertical=7.dp).clip(RoundedCornerShape(18.dp))
+        .background(chalk).padding(horizontal=14.dp,vertical=7.dp)){
+        Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable(role=Role.Button,
+            onClickLabel=if(details)"收起逐日天气" else "查看逐日天气"){details=!details},
+            verticalAlignment=Alignment.CenterVertically){
+            Icon(Icons.Outlined.Cloud,null,Modifier.size(20.dp),coal)
+            Space(8)
+            Text(if(expired)"规划时的天气预报" else "出行天气",Modifier.weight(1f),
+                fontSize=16.sp,lineHeight=23.sp,fontWeight=FontWeight.Medium,color=coal)
+            Icon(if(details)Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,null,Modifier.size(20.dp),muted)
+        }
+        active.forEach{Text(it,color=C.error,fontSize=14.sp,lineHeight=21.sp)}
+        if(details){
+            for(f in forecasts){
+                Head(f.place,15)
+                f.days.forEach{Text(it,fontSize=14.sp,lineHeight=21.sp,color=coal)}
+                if(f.days.any{"白天降水" in it || "夜间降水" in it})
+                    Caption("白天为当地 7 时至 19 时，夜间至次日 7 时。")
+                Caption(f.stamp+"  当地时间 · "+f.zone.id)
+                if(f.missingWarnings)Caption("当时未能核实当地预警，请查看气象部门通知。")
+                else if(f.warnings.isNotEmpty())Caption("预警仅供查询当时参考，请以气象部门最新发布为准。")
+                Gap(7)
+            }
+        }else{
+            Text(shown.first(),fontSize=14.sp,lineHeight=21.sp,color=coal)
+            Caption(if(shown.size>1)"查看全部 "+shown.size+" 条逐日预报" else forecasts.first().stamp+"  当地时间")
+        }
+        if(expired)Caption("资料已过更新期，出发前请重新核对。",C.error)
+        Gap(6)
+        SelectionContainer { Text(sources.joinToString(" · "),fontSize=13.sp,lineHeight=19.sp,color=Sub) }
+        Gap(7)
+    }
+}

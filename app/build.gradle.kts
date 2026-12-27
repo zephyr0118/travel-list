@@ -18,8 +18,8 @@ android {
         applicationId = "com.example.tripexecutor"
         minSdk = 26
         targetSdk = 35
-        versionCode = 16
-        versionName = "7.0.0"
+        versionCode = 18
+        versionName = "8.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
     }
@@ -50,7 +50,7 @@ android {
 // Isolated upgrade rehearsal only. Release numbering never follows a test flag.
 androidComponents.onVariants(androidComponents.selector().withBuildType("debug")) { variant ->
     if (providers.gradleProperty("upgradeFixture").orNull == "true") {
-        variant.outputs.forEach { it.versionCode.set(17); it.versionName.set("7.0.1") }
+        variant.outputs.forEach { it.versionCode.set(19); it.versionName.set("8.0.1") }
     }
 }
 

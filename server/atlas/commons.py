@@ -7,7 +7,8 @@ Serialised requests, short negative caching and Retry-After apply across workers
 """
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from hashlib import sha256
@@ -30,7 +31,7 @@ from .curated import binding, matches
 from .kansai import KNOWN_IDS
 from .media import blocked, display, rejected, valid_thumbnail
 
-USER_AGENT = "AlongTravelServer/7.0 (https://github.com/zephyr0118/travel-list/issues; licensed public thumbnails)"
+USER_AGENT = "AlongTravelServer/8.0 (https://github.com/zephyr0118/travel-list/issues; licensed public thumbnails)"
 _QID = re.compile(r"Q[1-9][0-9]{1,11}")
 _IMAGE = re.compile(r"[^#<>|\x00-\x1f\x7f/\\:{}\[\]]{1,205}\.jpe?g", re.I)
 _NONPHOTO = re.compile(
@@ -45,6 +46,19 @@ _STATION_DETAIL = re.compile(
     r"express|departing|arriving|track|line|locomotive|airbus|boeing)\b|車両|車輛|電車|列車|列车|列車|"
     r"折返|站台|月台|巴士|地铁|地鐵|电车|出口|番線|バス|ホーム|機体|飛機|飞机|航班", re.I)
 _COOLDOWN = 1.15
+_DISPATCH = ContextVar("atlas_public_media_dispatch", default=None)
+# A denial local to a plan must never enter another plan's public cache.
+DEFERRED = frozenset({"budget", "disabled", "circuit", "uncertain", "limited"})
+
+
+@contextmanager
+def dispatched_by(dispatch):
+    """Bind the current caller's authorization without mutating a shared Atlas."""
+    token = _DISPATCH.set(dispatch)
+    try:
+        yield
+    finally:
+        _DISPATCH.reset(token)
 
 
 class Unavailable(Exception):
@@ -129,7 +143,7 @@ def _reserve(db, owner, deadline):
     raise Unavailable("timeout", 0)
 
 
-def _read(url, image, deadline):
+def validate(url, image):
     if image:
         if not valid_thumbnail(url):
             raise Unavailable("image_host", 0)
@@ -138,6 +152,10 @@ def _read(url, image, deadline):
         if (parts.scheme != "https" or parts.netloc not in ("www.wikidata.org", "commons.wikimedia.org")
                 or parts.path != "/w/api.php"):
             raise Unavailable("source_host", 0)
+
+
+def _read(url, image, deadline):
+    validate(url, image)
     expected = "image/jpeg" if image else "application/json"
     request = Request(url, headers={"User-Agent": USER_AGENT, "Accept": expected,
                                    "Accept-Encoding": "identity" if image else "gzip"})
@@ -179,22 +197,29 @@ def _read(url, image, deadline):
         raise Unavailable("network", 60) from None
 
 
+def decode(payload, image):
+    if image:
+        return payload
+    obj = json.loads(payload)
+    if isinstance(obj, dict) and isinstance(obj.get("error"), dict):
+        if obj["error"].get("code") in ("maxlag", "ratelimited", "readonly"):
+            raise Unavailable("throttled", 300)
+    if not isinstance(obj, dict) or "error" in obj or "errors" in obj:
+        raise Unavailable("api_error", 180)
+    return obj
+
+
 def get(db, url, deadline, image=False):
+    validate(url, image)
     owner = uuid4().hex
     _reserve(db, owner, deadline)
     pause = 0
     started = time.monotonic()
     try:
-        payload = _read(url, image, deadline)
-        if image:
-            return payload
-        obj = json.loads(payload)
-        if isinstance(obj, dict) and isinstance(obj.get("error"), dict):
-            if obj["error"].get("code") in ("maxlag", "ratelimited", "readonly"):
-                raise Unavailable("throttled", 300)
-        if not isinstance(obj, dict) or "error" in obj or "errors" in obj:
-            raise Unavailable("api_error", 180)
-        return obj
+        dispatch = _DISPATCH.get()
+        if dispatch is not None:
+            return dispatch(url, image, deadline)
+        return decode(_read(url, image, deadline), image)
     except Unavailable as e:
         pause = e.retry
         raise
@@ -472,7 +497,7 @@ def fetch(root, cache, base, known, *, online, limit=1, timeout=6.4):
                 with db:
                     db.execute("delete from pending where q=? or expires<?", (public_key, time.time()))
             except Unavailable as e:
-                if old or e.code in {"cooldown", "busy"}:
+                if old or e.code in {"cooldown", "busy"} or e.code in DEFERRED:
                     return old[:limit], "cached" if old else e.code
                 records, visible = [], []
                 code, ttl = e.code, max(90, e.retry)

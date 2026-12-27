@@ -31,15 +31,15 @@ import com.example.tripexecutor.provider.*
     val new="调整稿 ${change.after} 天"
     var open by remember(at){mutableStateOf(false)}
     Row(Modifier.fillMaxWidth().clickable(enabled=enabled){open=true}.heightIn(min=46.dp)
-        .padding(horizontal=18.dp,vertical=5.dp),verticalAlignment=Alignment.CenterVertically){
-        Icon(Icons.Rounded.CompareArrows,null,Modifier.size(19.dp),tint=Blue)
+        .padding(horizontal=20.dp,vertical=5.dp),verticalAlignment=Alignment.CenterVertically){
+        Icon(Icons.Rounded.CompareArrows,null,Modifier.size(19.dp),tint=muted)
         Space()
         Text(if(showingNew)"$old → ${change.after} 天" else "正在查看$old",
-            Modifier.weight(1f),fontSize=14.sp,color=Blue,maxLines=2,overflow=TextOverflow.Ellipsis)
-        Caption("对照草案",Blue)
-        Icon(Icons.Rounded.ChevronRight,null,Modifier.size(18.dp),tint=Blue)
+            Modifier.weight(1f),fontSize=14.sp,color=coal,maxLines=2,overflow=TextOverflow.Ellipsis)
+        Caption("对照草案",muted)
+        Icon(Icons.Rounded.ChevronRight,null,Modifier.size(18.dp),tint=muted)
     }
-    if(open)AlertDialog(onDismissRequest={open=false},title={Head(if(showingNew)new else old)},
+    if(open)AiSheet(onDismissRequest={open=false},title={Head(if(showingNew)new else old)},
         text={Column(Modifier.verticalScroll(rememberScrollState())){
             Caption("来自本次要求",Blue)
             Text(change.request,lineHeight=23.sp)

@@ -42,9 +42,9 @@ internal fun MutableMap<String,String>.forgetPickedPoint(field: String): Boolean
 internal fun EditorMapLookup(
     title: String, city: String, address: String, datum: String,
     search: suspend (MapSearchSource, String, String) -> List<PlaceResult>,
-    choose: (PlaceResult) -> Unit, clear: () -> Unit,
+    choose: (PlaceResult) -> Unit, clear: () -> Unit, cloud: Boolean = false,
 ) {
-    key(title, city, address) {
+    key(title, city, address, cloud) {
         val scope = rememberCoroutineScope()
         var active by remember { mutableStateOf<MapSearchSource?>(null) }
         var results by remember { mutableStateOf(emptyList<PlaceResult>()) }
@@ -65,8 +65,11 @@ internal fun EditorMapLookup(
                     throw e
                 } catch (_: Exception) {
                     ensureActive()
-                    message = if (source == MapSearchSource.AMAP) "高德检索不可用，请检查网络和地图密钥。"
-                        else "OpenStreetMap 检索暂不可用，请稍后重试。"
+                    message = when (source) {
+                        MapSearchSource.AMAP -> "高德检索不可用，请检查网络和地图密钥。"
+                        MapSearchSource.OSM -> "OpenStreetMap 检索暂不可用，请稍后重试。"
+                        MapSearchSource.ALONG -> "沿途地点暂时查不到结果，可稍后重试或手动填写。"
+                    }
                 } finally {
                     active = null
                 }
@@ -74,6 +77,13 @@ internal fun EditorMapLookup(
         }
         val location = if (city.isBlank()) "地点名" else "地点名和城市（$city）"
         Caption("点击查询会将${location}发送给所选地图服务。请核对城市和分店。")
+        if (cloud) {
+            val allowed = publicEditorInput(title, city)
+            Action(if (active == MapSearchSource.ALONG) "查找中…" else "用沿途查找地点",
+                Icons.Rounded.Search, enabled = enabled && allowed) { query(MapSearchSource.ALONG) }
+            Caption(if (allowed) "只向沿途发送公开地点名、城市和类别。沿途会按需查地图服务，不发送备注与门牌。"
+                else "请先填写城市和公开地点名，去掉门牌、住址或联系方式。")
+        }
         Action(if (active == MapSearchSource.OSM) "查找中…" else "用 OpenStreetMap 搜索",
             Icons.Rounded.Search, enabled = enabled) { query(MapSearchSource.OSM) }
         Caption("© OpenStreetMap contributors · Nominatim")
@@ -81,7 +91,7 @@ internal fun EditorMapLookup(
             Icons.Rounded.Search, enabled = enabled) { query(MapSearchSource.AMAP) }
         if (message.isNotEmpty()) Caption(message)
         for (candidate in results) {
-            val detail = listOfNotNull(candidate.source.label, candidate.address).joinToString(" · ")
+            val detail = listOfNotNull(candidate.attribution ?: candidate.source.label, candidate.address).joinToString(" · ")
             Menu(candidate.name, detail) {
                 if (active == null && candidate in results) {
                     results = emptyList()

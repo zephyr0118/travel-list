@@ -1,15 +1,19 @@
 package com.example.tripexecutor.ui
 
 import android.content.Context
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.ui.*
+import androidx.compose.ui.draw.*
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.*
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
 import com.example.tripexecutor.data.*
 import com.example.tripexecutor.provider.*
 import kotlinx.coroutines.*
@@ -39,7 +43,7 @@ internal fun PublicCover.creditedPhoto()=Photo("asset://$path",
     "$title · © $author · $license · Wikimedia Commons · 原样缩略图，显示时缩放或裁切，沿用原许可",
     true,source,terms)
 
-@Composable internal fun ShelfPicture(vm:MainViewModel,trip:TripEntity) {
+@Composable internal fun ShelfPicture(vm:MainViewModel,trip:TripEntity,postcard:Boolean=false) {
     val ctx=LocalContext.current.applicationContext
     val custom=trip.cover()
     val photo by key(trip.id,custom){
@@ -59,12 +63,16 @@ internal fun PublicCover.creditedPhoto()=Photo("asset://$path",
         }
     }
     var viewer by remember(trip.id){mutableStateOf<Photo?>(null)}
-    Box(Modifier.size(80.dp,72.dp).clip(Curve).background(C.primaryContainer),contentAlignment=Alignment.Center) {
-        if(photo==null)TravelRibbon(Modifier.size(63.dp,57.dp))
-        else photo?.let{p->
-            // Keep the parent row's open action. The source is also available
-            // on the matching station and via this independent image target.
-            RealImage(p.uri,p.label,Modifier.matchParentSize().clickable(onClickLabel="查看封面与来源"){viewer=p})
+    val cover=photo
+    if(!postcard)ShelfFrame(cover,"查看封面与来源，"+trip.name){viewer=it}
+    else {
+        val shape=RoundedCornerShape(6.dp)
+        Box(Modifier.size(68.dp,62.dp).shadow(3.dp,shape,spotColor=Color.Black.copy(.15f))
+            .background(paper,shape).padding(3.dp).clip(RoundedCornerShape(4.dp))
+            .background(chalk),contentAlignment=Alignment.Center){
+            if(cover!=null)RealImage(cover.uri,"查看封面与来源，"+trip.name,
+                Modifier.matchParentSize().clickable(role=Role.Button){viewer=cover})
+            else Icon(Icons.Outlined.Map,null,Modifier.size(26.dp),Sub)
         }
     }
     viewer?.let{p->PhotoViewer(listOf(p),0){viewer=null}}

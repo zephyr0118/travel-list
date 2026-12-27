@@ -82,6 +82,14 @@ class TripSurface61Test {
         rule.runOnIdle{rule.activity.onBackPressedDispatcher.onBackPressed()}
         rule.waitForIdle()
     }
+    private fun openMuseumTime(){
+        val edit=rule.onNodeWithText("09:00 - 11:00")
+        rule.waitUntil(8000){edit.isDisplayed()}
+        edit.assertHasClickAction().performClick()
+        val time=rule.onNodeWithTag("note-time")
+        rule.waitUntil(8000){time.isDisplayed()}
+        time.assertTextContains("09:00-11:00").performClick()
+    }
     private fun click(label:String)=rule.onNodeWithText(label).performClick()
     private fun tab(number:Int)=rule.onNode(hasAnyAncestor(hasTestTag("trip-tabs")) and hasText("DAY $number")).performClick()
 
@@ -137,7 +145,7 @@ class TripSurface61Test {
         val second=book.on(book.days.first().id)[1]
         rule.onNodeWithTag("leg:${second.id}").performClick()
         rule.waitUntil(20000){rule.onAllNodesWithText("选出入口").fetchSemanticsNodes().isNotEmpty()}
-        rule.onNodeWithText("选出入口").performScrollTo().performClick()
+        rule.onNodeWithText("选出入口").assertIsDisplayed().assertHasClickAction().performClick()
         rule.onNodeWithText("选择附近起点").assertIsDisplayed()
         rule.onNode(hasSetTextAction()).performTextReplacement("玄武门")
         val gate=hasText("城门 · 距原地点",substring=true)
@@ -206,15 +214,20 @@ class TripSurface61Test {
         val (vm,b)=setup(directions=true)
         val second=b.on(b.days.first().id)[1]
         val hint=requireNotNull(second.arrivalHint)
-        rule.onNodeWithText("建议 · $hint").assertIsDisplayed()
+        val row=hasTestTag("leg:${second.id}")
+        val direction=hasText(hint) and hasAnyAncestor(row)
+        rule.onNode(direction,useUnmergedTree=true).assertIsDisplayed()
         rule.onNodeWithTag("leg:${second.id}").performClick()
         rule.onNodeWithText("交通信息").assertIsDisplayed()
-        // The recommendation belongs above the fold. It must be visible
-        // even when this dialog fits completely without a scroll action.
-        rule.onNodeWithText(hint,useUnmergedTree=true).assertIsDisplayed()
+        // The compact mode chooser opens first. Detail starts with the bound
+        // recommendation, without requiring a scroll or a route request.
+        rule.onNode((hasText("看明细") or hasText("看路线")) and hasAnyAncestor(isDialog()))
+            .assertIsDisplayed().assertHasClickAction().performClick()
+        rule.onNode(hasText(hint) and hasAnyAncestor(hasTestTag("leg-passage")),useUnmergedTree=true)
+            .assertIsDisplayed()
         captureDetail("suggestion")
         rule.onNodeWithContentDescription("关闭交通信息").performClick()
-        rule.onNodeWithText("建议 · $hint").assertIsDisplayed()
+        rule.onNode(direction,useUnmergedTree=true).assertIsDisplayed()
         check(runBlocking{vm.store.read(b.trip.id)}==b)
     }
 
@@ -269,8 +282,7 @@ class TripSurface61Test {
             rule.onNodeWithTag("leg:${next.id}").assertIsDisplayed()
         }
         tab(2)
-        rule.onNodeWithText("09:00 - 11:00").performClick()
-        rule.onNodeWithText("09:00-11:00").performClick()
+        openMuseumTime()
         rule.onNodeWithText("设置时间").assertIsDisplayed()
         // Dispatch to the focused dialog, not to the activity behind it.
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
@@ -312,8 +324,8 @@ class TripSurface61Test {
         rule.onNode(hasText("返回") and hasAnyAncestor(isDialog())).assertIsDisplayed()
         pop()
         rule.onNodeWithText("偏好").assertIsDisplayed()
-        rule.onNode((hasText("看明细") or hasText("看路线")) and hasAnyAncestor(isDialog())).performScrollTo().performClick()
-        rule.onNode(hasText("收起") and hasAnyAncestor(isDialog())).performScrollTo().assertIsDisplayed()
+        rule.onNode((hasText("看明细") or hasText("看路线")) and hasAnyAncestor(isDialog())).assertIsDisplayed().assertHasClickAction().performClick()
+        rule.onNode(hasText("收起") and hasAnyAncestor(isDialog())).assertIsDisplayed().assertHasClickAction()
         pop()
         rule.onNodeWithText("交通信息").assertIsDisplayed()
         pop()
@@ -396,7 +408,9 @@ class TripSurface61Test {
             rule.onNodeWithContentDescription("关闭详情").assertDoesNotExist()
         }
         val before=station.fetchSemanticsNode().boundsInRoot.height
+        captureDetail("note-collapsed")
         hitLastGlyph("…展开")
+        captureDetail("note-expanded")
         check(station.fetchSemanticsNode().boundsInRoot.height>before)
         hitLastGlyph("收起")
         check(station.fetchSemanticsNode().boundsInRoot.height==before)
@@ -441,9 +455,12 @@ class TripSurface61Test {
         rule.waitUntil(8000){rule.onNodeWithText("打开地图").isDisplayed()}
         rule.onNodeWithText("打开地图").assertIsDisplayed()
         check(vm.routeChoice?.end?.id==second.id)
+        captureDetail("detail-map-chooser")
         click("取消")
         rule.onNodeWithTag("station-more").performClick()
+        captureDetail("station-more")
         click("打车")
+        captureDetail("station-taxi")
         rule.onNodeWithText("打车去这里").assertIsDisplayed()
         click("从上一站出发")
         rule.onNodeWithText("交通信息").assertIsDisplayed()
@@ -453,16 +470,19 @@ class TripSurface61Test {
         rule.onNodeWithTag("station-more").performClick()
         val already=book.places.count{it.name==second.title && it.city=="南京"}
         if(already==0) {
-            rule.onNodeWithTag("place-bookmark").performClick()
+            rule.onNodeWithTag("place-bookmark-tools").assertIsDisplayed().performClick()
+            captureDetail("station-saved")
             rule.waitUntil(12_000){vm.book.value?.places?.count{it.name==second.title && it.city=="南京"}==1}
         }
-        rule.onNodeWithTag("place-bookmark").assertTextContains("已收藏")
-        click("打卡")
+        rule.onNodeWithTag("place-bookmark-tools").assertIsDisplayed().assertTextContains("已收藏")
+        rule.onNodeWithTag("station-progress-tools").assertTextContains("打卡").performClick()
         rule.waitUntil(12_000){vm.book.value?.stop(second.id)?.status==ItemStatus.COMPLETED}
         back()
         station.assertIsDisplayed()
         rule.onNodeWithContentDescription("行程工具").performClick()
-        rule.onNodeWithText("撤销上次修改").performScrollTo().performClick()
+        rule.onNodeWithText("撤销上次修改").performScrollTo()
+        captureDetail("trip-tools")
+        rule.onNodeWithText("撤销上次修改").performClick()
         rule.waitUntil(12_000){vm.book.value?.stop(second.id)?.status==second.status}
         val current=runBlocking{vm.store.read(book.trip.id)}
         check(current.on(book.days.first().id).map{it.id}==stops.map{it.id})
@@ -509,11 +529,13 @@ class TripSurface61Test {
             button.performScrollTo().assertIsDisplayed().performTouchInput{click(center)}
             rule.onNodeWithText("记一笔").assertIsDisplayed()
             rule.onNodeWithContentDescription("关闭详情").assertDoesNotExist()
+            captureDetail(if(clock=="12:30")"ticket-departs" else "ticket-arrives")
             systemBack()
         }
         rule.onNode(hasText("南京站") and root).performClick()
         rule.onNodeWithContentDescription("关闭详情").assertIsDisplayed()
         check(vm.focus==ticket.id)
+        captureDetail("ticket-detail")
         back()
         check(runBlocking{vm.store.read(book.trip.id)}==book)
     }
@@ -521,16 +543,17 @@ class TripSurface61Test {
     @Test fun timeDraftBackAndDismissDoNotCommit() {
         val (vm,book)=setup()
         tab(2)
-        click("09:00 - 11:00")
-        click("09:00-11:00")
+        openMuseumTime()
         val column=rule.onNodeWithContentDescription("开始小时")
         column.performTouchInput{swipeUp()}
+        captureDetail("time-wheel")
         rule.waitForIdle()
         systemBack()
         rule.onNodeWithText("09:00-11:00").assertIsDisplayed()
         click("09:00-11:00")
         click("清除时间")
         rule.onNodeWithText("设置时间").assertIsDisplayed()
+        captureDetail("time-unset")
         systemBack()
         check(runBlocking{vm.store.read(book.trip.id)}==book)
         rule.onNodeWithText("09:00 - 11:00").assertIsDisplayed()

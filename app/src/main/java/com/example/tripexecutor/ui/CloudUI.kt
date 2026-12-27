@@ -5,9 +5,15 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Article
+import androidx.compose.material.icons.automirrored.rounded.List
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.*
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -16,6 +22,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -35,7 +42,9 @@ import java.time.format.DateTimeFormatter
             if(subtitle.isNotBlank())Caption(subtitle)
         }
         Space()
-        Switch(checked=checked,onCheckedChange=null)
+        Switch(checked=checked,onCheckedChange=null,
+            colors=SwitchDefaults.colors(checkedThumbColor=paper,checkedTrackColor=coal,
+                uncheckedThumbColor=paper,uncheckedTrackColor=quiet,uncheckedBorderColor=Color.Transparent))
     }
 }
 
@@ -47,17 +56,22 @@ import java.time.format.DateTimeFormatter
     CloudToggle("仅在本机处理","使用离线草案和本机调整，停止云端同步。已接收的规划仍会在服务器继续。",cloud.privateMode,cloud::privateMode)
     if(cloud.privateMode)return
     if(!vm.studio.configured)return
-    Menu("规划模型",cloudModels[mode.model] ?: "自动选择",Icons.Rounded.AutoAwesome){models=!models}
-    if(models){
-        cloudModels.forEach{(id,label)->
-            Row(Modifier.fillMaxWidth().clip(Curve).clickable{cloud.chooseModel(id);models=false}
-                .heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
-                RadioButton(mode.model==id,null);Space()
-                Text(label,fontSize=15.sp)
+    Menu("规划模型",cloudModels[mode.model] ?: "自动选择",JourneyIcons.assistant){models=true}
+    if(models)AiSheet(onDismissRequest={models=false},title={Head("规划模型")},scrollBody=true,text={
+        Column(Modifier.fillMaxWidth().selectableGroup(),verticalArrangement=Arrangement.spacedBy(9.dp)){
+            cloudModels.forEach{(id,label)->
+                val on=mode.model==id
+                Row(Modifier.fillMaxWidth().clip(Curve)
+                    .border(if(on)2.dp else 1.dp,if(on)coal else C.outlineVariant,Curve)
+                    .selectable(on,role=Role.RadioButton){cloud.chooseModel(id);models=false}
+                    .heightIn(min=58.dp).padding(horizontal=16.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically){
+                    Text(label,Modifier.weight(1f),fontSize=16.sp,color=coal,fontWeight=FontWeight.Medium)
+                    if(on)Icon(Icons.Outlined.Check,"已选",Modifier.size(20.dp),tint=coal)
+                }
             }
+            Caption("自动选择会根据任务难度、工具能力和可用性分配模型。问答与绘图沿用个人 AI 服务。")
         }
-        Caption("自动选择会根据任务难度、工具能力和可用性分配模型。问答与绘图沿用个人 AI 服务。")
-    }
+    })
     Menu("规划记录","云端保留 7 天。已取回的成稿加密保留在本机。",Icons.Rounded.History){vm.go("规划记录")}
     if(cloud.canSync && cloud.ready){
         CloudMemory(vm)
@@ -73,9 +87,9 @@ import java.time.format.DateTimeFormatter
         cloud.authorized->Action("撤销云端授权",Icons.Rounded.Lock){confirm=true}
     }
     if(cloud.warning.isNotBlank())Caption(cloud.warning,C.error)
-    if(confirm)AlertDialog(onDismissRequest={confirm=false},title={Head("撤销这台设备的授权？")},
+    if(confirm)AiSheet(scrollBody=true,onDismissRequest={confirm=false},title={Head("撤销这台设备的授权？")},
         text={Text("会停止同步、撤销服务端访问权限，清除这份授权下本机缓存的规划与资料。已保存到旅行的日程和原网关密钥不受影响。")},
-        confirmButton={Action("确认撤销"){confirm=false;cloud.revoke()}},
+        confirmButton={Action("确认撤销",filled=true){confirm=false;cloud.revoke()}},
         dismissButton={Action("保留授权"){confirm=false}})
 }
 
@@ -88,11 +102,11 @@ import java.time.format.DateTimeFormatter
     if(!editing)return
     var value by remember(memory){mutableStateOf(memory)}
     val valid=value.trim().validCloudMemory()
-    AlertDialog(onDismissRequest={editing=false},title={Head("常用旅行偏好")},
+    AiSheet(onDismissRequest={editing=false},title={Head("常用旅行偏好")},
         text={Column(Modifier.verticalScroll(rememberScrollState())){
             Caption("只有你在这里保存的内容才会跨会话使用。仅在本机加密保存，发送前可以取消勾选。本次要求优先。")
             Gap()
-            Field(value,"例如，爱拍日落，尽量少换酒店",3){value=it}
+            AiField(value,"常用旅行偏好",lines=3,hint="例如，爱拍日落，尽量少换酒店"){value=it}
             Caption(value.length.toString()+" / 800 字")
             if(!valid)Caption("请精简文字并移除链接、证件号码、联系方式或密钥。",C.error)
             if(memory.isNotBlank()){
@@ -114,10 +128,18 @@ internal fun String.notePages():List<String>{
     return buildList{
         var from=0
         while(from<text.length){
-            var end=(from+1200).coerceAtMost(text.length)
-            if(end<text.length){
-                val newline=text.lastIndexOf('\n',end-1)
-                if(newline>=from+600)end=newline+1
+            // One logical line per reader item. A whole note in a
+            // single text node makes the last paragraph unreachable by
+            // accessibility navigation even when it matches a search.
+            val limit=(from+160).coerceAtMost(text.length)
+            var end=limit
+            var sentence=-1
+            for(i in from until limit){
+                if(text[i]=='\n'){end=i+1;break}
+                if(text[i] in "。！？!?；")sentence=i+1
+            }
+            if(end==limit && end<text.length && text[end-1]!='\n'){
+                if(sentence>=from+80)end=sentence
                 if(text[end-1].isHighSurrogate() && text[end].isLowSurrogate())end--
             }
             add(text.substring(from,end))
@@ -150,7 +172,8 @@ internal fun String.notePages():List<String>{
     var selected by rememberSaveable(studio.thread.id,photos){mutableStateOf<Int?>(null)}
     selected?.takeIf{it in photos.indices}?.let{PhotoViewer(photos,it){selected=null}}
     if(compact){
-        Action(photos.size.toString()+" 张图片",Icons.Rounded.PhotoLibrary){selected=0}
+        val focus=LocalFocusManager.current
+        Action(photos.size.toString()+" 张图片",Icons.Rounded.PhotoLibrary){focus.clearFocus();selected=0}
         return
     }
     LazyRow(Modifier.fillMaxWidth(),contentPadding=PaddingValues(start=14.dp,end=10.dp),
@@ -183,21 +206,24 @@ internal fun String.notePages():List<String>{
         val full=reading?.let{studio.notes.getOrNull(it)}
         if(full!=null){
             val sections=remember(full){full.text.notePages()}
-            AlertDialog(onDismissRequest={reading=null},
+            AiSheet(onDismissRequest={reading=null},
                 title={Text(full.title ?: "资料全文",fontSize=18.sp,fontWeight=FontWeight.Bold,
                     maxLines=2,overflow=TextOverflow.Ellipsis)},
                 text={
                     LazyColumn(Modifier.fillMaxWidth().heightIn(max=440.dp).testTag("cloud:full-note")){
                         full.url?.let{url->item{Caption(url,Blue);Gap()}}
-                        items(sections){part->Text(part,color=Ink,fontSize=15.sp,lineHeight=23.sp)}
+                        items(sections){part->
+                            Text(part.removeSuffix("\n").removeSuffix("\r"),color=Ink,
+                                fontSize=15.sp,lineHeight=23.sp)
+                        }
                     }
                 },
-                confirmButton={Action("返回资料"){reading=null}},
+                confirmButton={Action("返回资料",filled=true){reading=null}},
                 dismissButton={Action("移除这条",Icons.Rounded.DeleteOutline){
                     studio.notes=studio.notes-full
                     reading=null
                 }})
-        }else AlertDialog(onDismissRequest={viewing=false},title={Head("核对 "+studio.notes.size+" 条资料")},
+        }else AiSheet(onDismissRequest={viewing=false},title={Head("核对 "+studio.notes.size+" 条资料")},
             text={
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max=440.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
                     itemsIndexed(studio.notes){i,note->
@@ -209,7 +235,7 @@ internal fun String.notePages():List<String>{
                                 Text(note.text.take(240),color=Ink,fontSize=14.sp,lineHeight=21.sp,
                                     maxLines=if(note.text.length>100)7 else Int.MAX_VALUE,overflow=TextOverflow.Ellipsis)
                                 if(note.text.length>100 || note.text.count{it=='\n'}>3)
-                                    Action("查看全文 · "+note.text.length+" 字",Icons.Rounded.Article){reading=i}
+                                    Action("查看全文 · "+note.text.length+" 字",Icons.AutoMirrored.Rounded.Article){reading=i}
                             }
                             Action("移除第"+(i+1)+"条",Icons.Rounded.DeleteOutline){
                                 studio.notes=studio.notes.filterIndexed{index,_->index!=i}
@@ -221,12 +247,13 @@ internal fun String.notePages():List<String>{
             },confirmButton={Action("完成",filled=true){viewing=false}})
     }
     if(compact){
-        Action("核对 "+studio.notes.size+" 条资料",Icons.Rounded.List){viewing=true}
+        val focus=LocalFocusManager.current
+        Action("核对 "+studio.notes.size+" 条资料",Icons.AutoMirrored.Rounded.List){focus.clearFocus();viewing=true}
         return
     }
     LazyRow(Modifier.fillMaxWidth(),contentPadding=PaddingValues(horizontal=14.dp),
         horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically){
-        item{Action("核对 "+studio.notes.size+" 条资料",Icons.Rounded.List){viewing=true}}
+        item{Action("核对 "+studio.notes.size+" 条资料",Icons.AutoMirrored.Rounded.List){viewing=true}}
         itemsIndexed(studio.notes){index,note->
             Row(Modifier.widthIn(max=260.dp).clip(Curve).background(Tint).clickable{viewing=true}.padding(start=10.dp),
                 verticalAlignment=Alignment.CenterVertically){
@@ -255,8 +282,8 @@ internal fun String.notePages():List<String>{
         if(!configured){studio.cloudConsent=null;vm.go("设置");return}
         cloud.send(if(includePreferences)request else request.copy(preferences=""),always,studio.mask,studio.localOcr,selected)
     }
-    AlertDialog(
-        modifier=Modifier.testTag("cloud:permission"),
+    AiSheet(
+        modifier=Modifier.testTag("cloud:permission"),busy=sending,
         onDismissRequest={if(!sending)studio.cloudConsent=null},
         title={Head(when{
             !studio.configured->"连接个人 AI 服务"
@@ -267,7 +294,7 @@ internal fun String.notePages():List<String>{
         })},
         text={
             Column(Modifier.verticalScroll(rememberScrollState())){
-                Text("收到云端回执后就可以关机。云端会继续规划、检查行程，结果保留 7 天。回到沿途即可取回。",color=Ink)
+                Text("收到云端回执后就可以关机。规划会在云端继续，成稿保留 7 天。",color=Ink)
                 if(request.additional){
                     Gap(6)
                     Caption("上一份规划仍在继续。确认后会开始一份新规划，另计本次用量。",C.error)
@@ -276,8 +303,9 @@ internal fun String.notePages():List<String>{
                     Gap(6)
                     Caption("上次规划的计费结果未知，未自动重试。确认后会新建任务，可能重复产生费用。",C.error)
                 }
-                Gap()
-                Head("这次会发送",15)
+                Gap(16)
+                AiSection("这次会发送")
+                Gap(5)
                 Caption(listOfNotNull("本次要求",if(includePreferences)"已选偏好" else null,
                     if(request.trip!=null)"当前行程的站名、日期、时间、锁定范围和接驳余量，以及已核对的公共上下车站名和所在城市" else null,
                     if(request.previous!=null || request.prior!=null)"上个草案的时间、公开站名及已核对的上下车站和城市" else null,
@@ -305,7 +333,7 @@ internal fun String.notePages():List<String>{
                         Text((i+1).toString()+" · "+summary,color=Sub,fontSize=14.sp,lineHeight=20.sp,
                             maxLines=2,overflow=TextOverflow.Ellipsis)
                     }
-                    Caption("分享链接只作资料。无法读取时使用已选正文和截图，不会在后台代你发帖。")
+                    Caption("分享链接只作资料。授权后可由云端只读查询笔记。无法读取时使用已选正文和截图，不会代你发帖。")
                 }
                 if(request.images.isNotEmpty()){
                     Gap(6)
@@ -314,11 +342,14 @@ internal fun String.notePages():List<String>{
                     if(studio.mask)MaskSelection(request.images)
                     CloudToggle("优先本机识别长截图","ML Kit 可能上报使用与性能信息。",studio.localOcr){studio.localOcr=it}
                 }
-                Gap(8)
+                Gap(14)
                 Line()
-                CloudToggle("查公开资料与配图","允许按公开地名核对开放时间、票务与资料来源。关闭后仅用已有资料和公共离线索引。",selected.online,selected::research)
-                if(selected.online)CloudToggle("查实际道路","向公开路网服务发送公开地点坐标和出行方式。",selected.routes,selected::routing)
+                Gap(4)
+                CloudToggle("查公开资料与配图","按需向地图、天气、铁路、航班或搜索服务提交必要的公开地名、日期和查询词。关闭后仅用已有资料和公共离线索引。",selected.online,selected::research)
+                if(selected.online)CloudToggle("查实际道路","按需向路线服务发送两端公共地点坐标、出行方式和计划出发时间。",selected.routes,selected::routing)
+                Gap(7)
                 Caption("沿途云端 · "+(cloudModels[cloud.options.model] ?: "自动选择")+"。模型和搜索按服务商规则计费。")
+                Gap(6)
                 if(!studio.configured)Caption("先在设置中填写个人服务密钥。离线草案无需密钥。",C.error)
                 if(!cloud.canSync)Caption("请前往设置检查本机模式及云端授权。",C.error)
                 if(!request.sensitive && configured && (request.preferences.isBlank() || includePreferences)){
@@ -361,8 +392,32 @@ internal fun CloudJob.elapsedLabel(now:Long):String{
     return "提交至今 "+text+if(last>0)"  ·  最近进展 "+cloudTime(last).takeLast(5) else ""
 }
 
+/** Use server events from the same clock. Retrieval on a later day must
+ * never lengthen the displayed planning interval. Some old plans have no
+ * retained acceptance event, in which case there is no reliable interval. */
+internal fun CloudJob.completedInterval():String?{
+    if(!accepted || status!="completed" || legacy || userCopy)return null
+    val start=events.firstOrNull{it.type=="accepted"} ?: return null
+    val end=events.lastOrNull{it.type=="completed" && it.version==version} ?: return null
+    if(start.ts<=0 || end.ts<start.ts || end.seq<=start.seq)return null
+    fun seconds(stamp:Long)=if(stamp>9_999_999_999L)stamp/1000L else stamp
+    val elapsed=seconds(end.ts)-seconds(start.ts)
+    if(elapsed<0)return null
+    val time=when{
+        elapsed==0L->"不足 1 秒"
+        elapsed<60->elapsed.toString()+" 秒"
+        elapsed<3600->(elapsed/60).toString()+" 分 "+(elapsed%60)+" 秒"
+        elapsed<86400->(elapsed/3600).toString()+" 小时 "+(elapsed%3600/60)+" 分钟"
+        else->(elapsed/86400).toString()+" 天 "+(elapsed%86400/3600)+" 小时"
+    }
+    return "云端接收到成稿共 "+time+if(version>1 || events.any{it.type=="paused"})"（含等待）" else ""
+}
+
 @Composable private fun CloudElapsed(job:CloudJob){
-    if(!job.active || !job.accepted)return
+    if(!job.active || !job.accepted){
+        job.completedInterval()?.let{Caption(it)}
+        return
+    }
     val now by produceState(System.currentTimeMillis(),job.key,job.status){
         while(true){delay(30_000);value=System.currentTimeMillis()}
     }
@@ -371,8 +426,8 @@ internal fun CloudJob.elapsedLabel(now:Long):String{
 }
 
 @Composable private fun CloudMark(icon:ImageVector){
-    Box(Modifier.size(38.dp).clip(CircleShape).background(C.primaryContainer),contentAlignment=Alignment.Center){
-        Icon(icon,null,Modifier.size(21.dp),Blue)
+    Box(Modifier.size(43.dp).clip(RoundedCornerShape(14.dp)).background(chalk),contentAlignment=Alignment.Center){
+        Icon(icon,null,Modifier.size(21.dp),coal)
     }
 }
 
@@ -389,8 +444,8 @@ internal fun CloudJob.elapsedLabel(now:Long):String{
     val cloud=vm.cloud
     val job=cloud.foreground ?: return
     Row(Modifier.fillMaxWidth().testTag("cloud:home").clickable{cloud.open(job)}
-        .padding(horizontal=16.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
-        CloudMark(if(job.brief!=null)Icons.Rounded.Map else Icons.Rounded.AutoAwesome)
+        .padding(horizontal=20.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
+        CloudMark(if(job.brief!=null)JourneyIcons.route else JourneyIcons.assistant)
         Space(12)
         Column(Modifier.weight(1f)){
             Text(job.displayTitle(vm,job.label),fontSize=15.sp,fontWeight=FontWeight.SemiBold,
@@ -406,7 +461,7 @@ internal fun CloudJob.elapsedLabel(now:Long):String{
         if(job.brief!=null && !job.brief.guideOnly){
             if(job.replacingDraft)Action("看进度",filled=true){cloud.open(job)}
             else Action(job.primaryAction(),filled=true){cloud.preview(job)}
-        }else Icon(Icons.Rounded.ChevronRight,"查看规划进度",tint=Blue)
+        }else Icon(Icons.Outlined.ChevronRight,"查看规划进度",Modifier.size(19.dp),tint=muted)
     }
 }
 
@@ -422,16 +477,13 @@ internal fun CloudJob.primaryAction()=when{
 @Composable internal fun CloudEntry(vm:MainViewModel,job:CloudJob){
     val cloud=vm.cloud
     Column(Modifier.fillMaxWidth().testTag("cloud:job")){
-        Text(job.question,Modifier.align(Alignment.End).widthIn(max=302.dp)
-            .clip(RoundedCornerShape(18.dp,18.dp,5.dp,18.dp)).background(C.primaryContainer)
-            .padding(horizontal=15.dp,vertical=11.dp),fontSize=15.sp,lineHeight=23.sp,color=Ink,
-            maxLines=5,overflow=TextOverflow.Ellipsis)
+        AiQuestion(job.question)
         Gap(15)
         Row(verticalAlignment=Alignment.CenterVertically){
-            CloudMark(if(job.status=="completed")Icons.Rounded.Check else Icons.Rounded.AutoAwesome)
+            CloudMark(if(job.status=="completed")Icons.Outlined.Check else JourneyIcons.assistant)
             Space(10)
             Column(Modifier.weight(1f)){
-                Text(job.label,fontWeight=FontWeight.Bold,fontSize=17.sp,color=Ink)
+                Text(job.label,fontWeight=FontWeight.Medium,fontSize=17.sp,color=coal)
                 if(job.acceptedLabel!=null && job.failure.isEmpty())
                     Text(requireNotNull(job.acceptedLabel),Modifier.testTag("cloud:accepted"),color=Blue,
                         fontSize=14.sp,fontWeight=FontWeight.Medium)
@@ -442,9 +494,13 @@ internal fun CloudJob.primaryAction()=when{
         CloudStatus(vm,job)
         val info=job.brief
         if(info!=null){
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Tint)
-                .clickable{cloud.open(job)}.padding(15.dp)){
-                Head(job.displayTitle(vm,job.label),19)
+            Gap(12)
+            AiFrame(open={cloud.open(job)}){
+                Row(verticalAlignment=Alignment.CenterVertically){
+                    AiSection(job.displayTitle(vm,job.label),Modifier.weight(1f))
+                    Icon(Icons.Outlined.ChevronRight,null,tint=muted)
+                }
+                Gap(5)
                 Caption(info.overview())
                 if(info.heading.isNotBlank()){
                     Gap()
@@ -452,6 +508,7 @@ internal fun CloudJob.primaryAction()=when{
                 }
             }
         }
+        Gap(7)
         CloudControls(vm,job,compact=true)
     }
 }
@@ -462,7 +519,7 @@ internal fun CloudBrief.overview()=listOfNotNull(
     if(pictures>0)"$pictures 张配图" else null
 ).joinToString("  ·  ")
 
-@Composable internal fun CloudStatus(vm:MainViewModel,job:CloudJob){
+@Composable internal fun CloudStatus(vm:MainViewModel,job:CloudJob,heldInEditor:Boolean=false){
     if(vm.cloud.working(job.key) && job.command==null)
         Caption("正在核对最新状态，请等候操作回执。",Blue)
     val latest=job.progress.ifBlank{job.events.lastOrNull{it.version==0 || it.version==job.version}?.message.orEmpty()}
@@ -474,12 +531,16 @@ internal fun CloudBrief.overview()=listOfNotNull(
     CloudElapsed(job)
     if(job.status=="pause_requested" && job.inFlight)Caption("已阻止后续步骤，仍有 1 个请求在收尾。")
     if(job.status=="stopping" && job.inFlight)Caption("正在等服务端确认。已发出的上游请求可能产生费用。")
-    if(job.status=="sending")Caption("只有收到回执后，服务器才能独立继续。")
     val offline=if(!vm.cloud.privateMode && !vm.cloud.connected)job.offlineMessage() else null
-    if(offline!=null)Caption(offline,Blue)
+    when{
+        job.status=="sending" && offline!=null && !job.accepted->
+            Caption("手机未联网，要求已保存在本机。只有收到回执后，服务器才能独立继续，请勿关机。",Blue)
+        offline!=null->Caption(offline,Blue)
+        job.status=="sending"->Caption("只有收到回执后，服务器才能独立继续。")
+    }
     if(job.heldSupplement.isNotBlank()){
         Caption("补充未确认，已在本机保留原文。",C.error)
-        androidx.compose.foundation.text.selection.SelectionContainer{
+        if(!heldInEditor)androidx.compose.foundation.text.selection.SelectionContainer{
             Text(job.heldSupplement,fontSize=14.sp,lineHeight=22.sp,color=Ink)
         }
     }
@@ -494,36 +555,67 @@ internal fun CloudBrief.overview()=listOfNotNull(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun CloudControls(vm:MainViewModel,job:CloudJob,compact:Boolean=false,showPrimary:Boolean=true){
     val cloud=vm.cloud
     var confirm by remember(job.key){mutableStateOf("")}
     val enabled=cloud.canSync && !cloud.working(job.key)
     val act=job.command==null && enabled
-    Strip{
-        if(showPrimary && job.brief?.guideOnly==false)
-            Action(job.primaryAction(),filled=true,enabled=!job.replacingDraft){cloud.preview(job)}
-        if(job.accepted && !job.localOnly){
-            if(job.status=="queued" || job.status=="running" && !job.legacy)
-                Action("暂停",Icons.Rounded.Pause,enabled=act){cloud.command(job.key,"pause")}
-            if(job.status=="pause_requested" && job.inFlight && !job.legacy)
-                Action("立即中断",enabled=act){confirm="interrupt"}
-            if(job.status=="paused" || !job.legacy && job.status in setOf("waiting","partial"))
-                Action("继续",Icons.Rounded.PlayArrow,filled=true,enabled=act){cloud.command(job.key,"resume")}
-            if((job.active || job.status=="partial") && job.status!="stopping")
-                Action("停止",Icons.Rounded.Stop,enabled=act){confirm="cancel"}
+    val refresh=!job.localOnly && (job.active || job.needsResult || job.failure.isNotBlank() || !compact)
+    val retry=refresh && (job.failure.isNotBlank() || job.needsResult)
+    val extra=(refresh && !retry) || job.canUndo || job.revisionId!=null || !compact
+    var menu by remember(job.key){mutableStateOf(false)}
+    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+        FlowRow(Modifier.weight(1f),horizontalArrangement=Arrangement.spacedBy(4.dp),
+            verticalArrangement=Arrangement.spacedBy(6.dp)){
+            if(showPrimary && job.brief?.guideOnly==false)
+                Action(job.primaryAction(),filled=true,enabled=!job.replacingDraft){cloud.preview(job)}
+            if(job.accepted && !job.localOnly){
+                if(job.status=="queued" || job.status=="running" && !job.legacy)
+                    Action("暂停",Icons.Rounded.Pause,enabled=act){cloud.command(job.key,"pause")}
+                if(job.status=="pause_requested" && job.inFlight && !job.legacy)
+                    Action("立即中断",enabled=act){confirm="interrupt"}
+                if(job.status=="paused" || !job.legacy && job.status in setOf("waiting","partial"))
+                    Action("继续",Icons.Rounded.PlayArrow,filled=true,enabled=act){cloud.command(job.key,"resume")}
+                if((job.active || job.status=="partial") && job.status!="stopping")
+                    Action("停止",Icons.Rounded.Stop,enabled=act){confirm="cancel"}
+            }
+            if(compact)Action(if(job.brief==null)"进度明细" else "攻略与来源"){cloud.open(job)}
+            else if(!job.active)Action("回到会话",Icons.Outlined.ChatBubbleOutline){cloud.openConversation(job)}
+            if(retry)Action("刷新",Icons.Outlined.Refresh,enabled=enabled){cloud.refresh(job.key)}
         }
-        if(compact)Action(if(job.brief==null)"进度明细" else "攻略与来源"){cloud.open(job)}
-        if(!job.localOnly && (job.active || job.needsResult || job.failure.isNotBlank() || !compact))
-            Action("刷新",Icons.Rounded.Refresh,enabled=enabled){cloud.refresh(job.key)}
-        if(job.canUndo)
-            Action("撤回补充",Icons.Rounded.Undo,enabled=act){cloud.command(job.key,"undo")}
-        if(job.revisionId!=null)Action("撤销调整",Icons.Rounded.Undo){cloud.undoChange(job)}
-        if(!compact)Action("回到会话",Icons.Rounded.ChatBubbleOutline){cloud.openConversation(job)}
-        if(!compact && (!job.active || !job.accepted)){
-            Action(if(job.accepted && !job.legacy && !job.localOnly)"删除规划" else "移除记录",
-                enabled=job.command==null && (!job.accepted || job.localOnly || job.legacy || enabled)){confirm="delete"}
+        if(extra)IconButton(onClick={menu=true}){
+            Icon(Icons.Outlined.MoreHoriz,"更多规划操作",Modifier.size(23.dp),tint=coal)
         }
     }
+    if(menu && extra)AiSheet(onDismissRequest={menu=false},title={Head("规划操作")},scrollBody=true,text={
+        Column(Modifier.fillMaxWidth().testTag("cloud:job-tools")){
+            if(refresh && !retry)Action("刷新",Icons.Outlined.Refresh,enabled=enabled){
+                menu=false
+                cloud.refresh(job.key)
+            }
+            if(job.canUndo)Action("撤回补充",Icons.AutoMirrored.Rounded.Undo,enabled=act){
+                menu=false
+                cloud.command(job.key,"undo")
+            }
+            if(job.revisionId!=null)Action("撤销调整",Icons.AutoMirrored.Rounded.Undo){
+                menu=false
+                cloud.undoChange(job)
+            }
+            if(!compact && job.active)Action("回到会话",Icons.Outlined.ChatBubbleOutline){
+                menu=false
+                cloud.openConversation(job)
+            }
+            if(!compact && (!job.active || !job.accepted)){
+                Action(if(job.accepted && !job.legacy && !job.localOnly)"删除规划" else "移除记录",
+                    Icons.Outlined.DeleteOutline,enabled=job.command==null &&
+                        (!job.accepted || job.localOnly || job.legacy || enabled)){
+                    menu=false
+                    confirm="delete"
+                }
+            }
+        }
+    })
     if(confirm.isNotEmpty()){
         val title=when(confirm){"interrupt"->"立即中断本次请求？";"cancel"->"停止这次规划？";else->"删除这份规划记录？"}
         val message=when(confirm){
@@ -535,9 +627,9 @@ internal fun CloudBrief.overview()=listOfNotNull(
                 "仅从本机移除已有记录，不更改已保存的旅行。"
                 else "尚未收到回执。移除后将无法使用原提交编号重试，服务端可能已接收，请先检查规划记录。"
         }
-        AlertDialog(onDismissRequest={confirm=""},title={Head(title)},text={Text(message)},
+        AiSheet(scrollBody=true,onDismissRequest={confirm=""},title={Head(title)},text={Text(message)},
             dismissButton={Action("返回"){confirm=""}},
-            confirmButton={Action(when(confirm){"cancel"->"确认停止";"interrupt"->"确认中断";else->"确认删除"}){
+            confirmButton={Action(when(confirm){"cancel"->"确认停止";"interrupt"->"确认中断";else->"确认删除"},filled=true){
                 when(confirm){
                     "interrupt"->cloud.command(job.key,"pause",interrupt=true)
                     "cancel"->cloud.command(job.key,"cancel")

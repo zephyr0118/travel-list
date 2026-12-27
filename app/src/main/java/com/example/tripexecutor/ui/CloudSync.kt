@@ -65,6 +65,15 @@ internal class CloudSync(
         }
     }
 
+    suspend fun searchPublicPlace(request:CloudRequest):JsonObject {
+        require(request.path=="/places")
+        val identity=access()
+        val reply=transport.request(request,identity)
+        currentCoroutineContext().ensureActive()
+        check(vault.identity===identity)
+        return reply
+    }
+
     suspend fun discover(receive:suspend (JsonObject)->Unit) {
         if(vault.identity==null)return
         // Registration can itself have been interrupted after the server
@@ -91,6 +100,39 @@ internal class CloudSync(
         val packet=transport.request(CloudRequest("POST","/revoke","{}".encodeToByteArray(),
             UUID.randomUUID().toString()),identity)
         if(packet.cloudBool("revoked")!=true)throw CloudFailure("撤销尚未确认，请稍后重试",true)
+    }
+
+    /** An explicit mode tap is one read. Do not enrol, repair, queue or
+     * retry; those operations belong to the separate planning workflow. */
+    suspend fun compareSegment(job:CloudJob,view:SegmentView,mode:String,refresh:Boolean):JsonObject {
+        if(!job.permitsSegment())throw CloudFailure("原稿未授权查询交通，仍可查看已保存的行程。",true)
+        val request=job.segmentRequest(view,mode,refresh)
+        val identity=access()
+        withContext(Dispatchers.IO){vault.requireSegment(job)}
+        val reply=try{
+            transport.request(request,identity)
+        }catch(error:CloudFailure){
+            val reason=when(error.code){
+                404 -> "此稿已过期或当前服务不支持查询，请使用地图核对。"
+                409 -> "原稿或授权已变化，请先核对当前行程。"
+                422 -> "出入口或出发时区需要核对，请使用地图确认。"
+                429 -> "本次查询繁忙或已到限额，请稍后再查。"
+                else -> throw error
+            }
+            throw CloudFailure(reason,true)
+        }catch(_:java.io.IOException){
+            throw CloudFailure("暂未连上行程服务，已保留原路线。")
+        }
+        val route=reply["route"] as? JsonObject ?: throw CloudFailure("未收到可核对的路线。")
+        if(route.cloudString("status")!="routed"){
+            val note=when(route.cloudString("code")){
+                "need_entry","unresolved" -> "请先核对双方出入口。"
+                "budget","limited","exhausted","busy","circuit" -> "暂时无法补查这段交通，请稍后再试。"
+                else -> if(mode=="公交")"未取得可核实的换乘方案，请向运营方核对班次。" else "暂未查到这段路线，请在地图中确认。"
+            }
+            throw CloudFailure(note)
+        }
+        return reply
     }
 
     suspend fun read(job:CloudJob,edits:Boolean=true,repair:Boolean=false):CloudResult=withContext(Dispatchers.IO){

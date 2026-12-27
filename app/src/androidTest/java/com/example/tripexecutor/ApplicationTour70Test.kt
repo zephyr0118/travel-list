@@ -17,30 +17,36 @@ import kotlinx.coroutines.runBlocking
 import org.junit.*
 
 /** Local, synthetic data only. Opt in on a disposable debug emulator without an account. */
-class ApplicationTour70Test {
+abstract class TripScreenFixture(private val option:String) {
     @get:Rule val rule=createAndroidComposeRule<MainActivity>()
-    private val instrumentation get()=InstrumentationRegistry.getInstrumentation()
-    private val ctx get()=instrumentation.targetContext
-    private lateinit var vm:MainViewModel
-    private lateinit var book:Book
+    protected val instrumentation get()=InstrumentationRegistry.getInstrumentation()
+    protected val ctx get()=instrumentation.targetContext
+    protected lateinit var vm:MainViewModel
+    protected lateinit var book:Book
     private var pin:String?=null
     private var selected:String?=null
-    private val fixture="京津漫游 · "+java.util.UUID.randomUUID().toString().take(6)
+    protected val fixture="京津漫游 · "+java.util.UUID.randomUUID().toString().take(6)
+
+    protected open val useBook=true
+    protected open val transfer=false
 
     @Before fun start(){
-        Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("tour70")=="yes")
+        Assume.assumeTrue(InstrumentationRegistry.getArguments().getString(option)=="yes")
         check(ctx.packageName.endsWith(".debug") && Build.MODEL.contains("sdk",true))
         vm=rule.runOnIdle { ViewModelProvider(rule.activity)[MainViewModel::class.java] }
         rule.waitUntil(20000){vm.libraryReady}
         rule.runOnIdle { pin=vm.pinnedTrip;selected=vm.chosen.value }
+        if(!useBook)return
         book=runBlocking {
             val id=vm.repo.importItinerary(StructuredItinerary(tripName=fixture,startDate="2027-10-12",days=listOf(
                 ParsedDay(1,date="2027-10-12",city="北京",items=listOf(
-                    ParsedItem("故宫博物院",startTime="09:00",durationMinutes=120,subtype="museum",notes="先确认预约，沿中轴线向北走。"),
+                    ParsedItem("故宫博物院",startTime="09:00",lastEntry=if(transfer)"15:30" else null,durationMinutes=120,subtype="museum",notes="先确认预约，沿中轴线向北走。"),
                     ParsedItem("景山公园",startTime="14:00",durationMinutes=60,subtype="stroll",notes="从南门入园，留出返程时间。"))),
-                ParsedDay(2,date="2027-10-13",city="天津",items=listOf(
+                ParsedDay(2,date="2027-10-13",city="天津",items=listOfNotNull(
                     ParsedItem("北京南站 → 天津站",ItemType.TRANSIT,"10:35",durationMinutes=36,subtype="rail",
                         service="演练车次",boarding="北京南站",dropoff="天津站",notes="仅作演练，未购票"),
+                    if(transfer) ParsedItem("天津站 → 天津西站",ItemType.TRANSIT,"11:18",durationMinutes=12,subtype="rail",
+                        service="换乘演练",boarding="天津站",dropoff="天津西站",locked=true,gate=15) else null,
                     ParsedItem("海河",startTime="13:00",durationMinutes=65),
                     ParsedItem("入住演练酒店",ItemType.HOTEL,"18:15",durationMinutes=20,subtype="check_in",notes="尚未预订")))
             )))
@@ -64,36 +70,42 @@ class ApplicationTour70Test {
         }
     }
 
-    private fun visible(label:String):SemanticsNodeInteraction{
+    protected fun visible(label:String):SemanticsNodeInteraction{
         val nodes=rule.onAllNodesWithText(label)
         rule.waitUntil(12000){nodes.fetchSemanticsNodes().isNotEmpty()}
         return nodes.onFirst()
     }
-    private fun tap(label:String){
+    protected fun tap(label:String){
         val node=visible(label)
         if(!node.isDisplayed())node.performScrollTo()
         node.assertIsDisplayed().performClick()
         rule.waitForIdle()
     }
-    private fun icon(label:String){
+    protected fun icon(label:String){
         rule.onNodeWithContentDescription(label).performClick()
         rule.waitForIdle()
     }
-    private fun verify(page:String){rule.waitUntil(8000){vm.screen==page}}
-    private fun show(page:String){rule.runOnIdle {vm.go(page)};verify(page)}
-    private fun back(page:String){
+    protected fun verify(page:String){rule.waitUntil(8000){vm.screen==page}}
+    protected fun show(page:String){rule.runOnIdle {vm.go(page)};verify(page)}
+    protected fun back(page:String){
         rule.runOnIdle{rule.activity.onBackPressedDispatcher.onBackPressed()}
         verify(page)
     }
-    private fun snap(name:String){
+    protected fun snap(name:String){
+        rule.runOnIdle {
+            check(rule.activity.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE==0)
+        }
         rule.waitForIdle()
         Thread.sleep(360)
-        val dir=File(ctx.cacheDir,"tour70").apply{mkdirs()}
+        val dir=File(ctx.cacheDir,option).apply{mkdirs()}
         val bitmap=checkNotNull(instrumentation.uiAutomation.takeScreenshot())
         try{File(dir,"$name.png").outputStream().use{check(bitmap.compress(Bitmap.CompressFormat.PNG,100,it))}}
         finally{bitmap.recycle()}
     }
 
+}
+
+class ApplicationTour70Test:TripScreenFixture("tour70") {
     @Test fun shelfAndCreation(){
         snap("01-home")
         tap("全部")
@@ -101,6 +113,9 @@ class ApplicationTour70Test {
         rule.runOnIdle { rule.activity.currentFocus?.clearFocus() }
         visible(fixture)
         snap("02-search")
+        rule.onAllNodes(hasSetTextAction()).onFirst().performTextReplacement("本次搜不到的目的地")
+        rule.waitUntil(6000){rule.onAllNodesWithText(fixture).fetchSemanticsNodes().isEmpty()}
+        snap("02-empty")
         icon("结束搜索")
         snap("02-return")
         visible("全部")
@@ -153,6 +168,7 @@ class ApplicationTour70Test {
         val stop=book.on(book.days.first().id).first()
         show("花费")
         tap("设预算")
+        snap("50-budget")
         rule.onAllNodes(hasSetTextAction()).onLast().performTextReplacement("1600")
         tap("保存金额")
         rule.waitUntil(12000){vm.book.value?.trip?.budgetMinor==160000L}
@@ -162,6 +178,7 @@ class ApplicationTour70Test {
         val amount=rule.onAllNodes(hasSetTextAction()).onLast()
         amount.performTextReplacement("-20.5")
         visible("保存金额").assertIsNotEnabled()
+        snap("51-invalid")
         amount.performTextReplacement("38.50")
         snap("51-cost-input")
         tap("保存金额")

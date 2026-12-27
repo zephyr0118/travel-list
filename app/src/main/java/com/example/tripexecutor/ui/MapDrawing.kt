@@ -6,7 +6,6 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AlertDialog
 import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.shape.*
 import androidx.compose.material3.Icon
@@ -49,6 +48,7 @@ internal data class MapLine(
     val origin: GeoPoint,
     val end: GeoPoint,
     val road: RoadKey? = null,
+    val receipt: CloudApproach? = null,
 )
 
 /** An unresolved place never joins the route through a fictitious shortcut.
@@ -58,6 +58,7 @@ internal fun itineraryLines(
     places: List<GeoPoint?>,
     departures: List<GeoPoint?>,
     areas: Set<Int> = emptySet(),
+    measured: Map<String,CloudApproach> = emptyMap(),
 ): List<MapLine> = buildList {
     var prior = -1
     for ((i, item) in items.withIndex()) {
@@ -71,7 +72,10 @@ internal fun itineraryLines(
         if (arrivalPoint != null && prior >= 0 && item.dayId != null) {
             val a = places[prior]!!
             val estimated = prior in areas || (depart == null && i in areas)
-            if (a != arrivalPoint) add(MapLine(item.dayId, a, arrivalPoint,
+            val approach = measured[item.id]?.takeIf { i == prior + 1 && it.prior.point == a &&
+                it.next.point == arrivalPoint && it.proof!=null }
+            if (approach!=null) add(MapLine(item.dayId,approach.key.from,approach.key.to,approach.key,approach))
+            else if (a != arrivalPoint) add(MapLine(item.dayId, a, arrivalPoint,
                 if (i == prior + 1 && !estimated)
                     roadKey(items[prior], item, a, arrivalPoint) else null))
         }
@@ -647,7 +651,7 @@ internal fun OverviewPins(
             val row = rowsById[target.itemId]?.takeIf { it.dayId == day.id } ?: return@mapNotNull null
             day to row
         }
-        if (current.isNotEmpty()) AlertDialog(
+        if (current.isNotEmpty()) TravelChoice(
             onDismissRequest = { choosing = emptyList() },
             title = { Head("选择日期") },
             text = {

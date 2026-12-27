@@ -1,0 +1,32 @@
+[Unit]
+Description=Along Travel · Xiaohongshu read-only MCP
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/docker run --pull=never --rm --init -i --log-driver=none --ulimit core=0:0 --hostname=along-note --cap-drop=ALL --cap-add=SYS_CHROOT --read-only --security-opt=no-new-privileges --security-opt=seccomp=/opt/along-travel-tools/notes/seccomp.json --memory=1100m --pids-limit=240 --cpus=1.5 --tmpfs=/tmp:rw,size=220m --mount=type=bind,source=/var/lib/along-travel-notes,target=/profile --shm-size=180m along-note:read-8.0
+LimitCORE=0
+StandardInput=socket
+StandardOutput=socket
+StandardError=null
+RuntimeMaxSec=55
+TimeoutStopSec=6
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX
+InaccessiblePaths=-/etc/along-travel -/var/lib/along-travel
+CapabilityBoundingSet=
+UMask=0077

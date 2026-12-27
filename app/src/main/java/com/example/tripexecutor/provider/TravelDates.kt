@@ -19,6 +19,7 @@ internal fun StructuredItinerary.shiftConflicts():List<String> {
     var confirmed:LocalDate?=null
     var trustedZone:ZoneId?=null
     var previous=false
+    var previousEnd:java.time.ZonedDateTime?=null
     for(day in days){
         val date=day.date?.let(LocalDate::parse) ?: first?.plusDays(day.dayIndex-1L)
         val base=date ?: provisionalDate.plusDays(day.dayIndex-1L)
@@ -37,7 +38,18 @@ internal fun StructuredItinerary.shiftConflicts():List<String> {
             val minutes=stop.durationMinutes?.takeIf{it in 1..1440}
             val finish=if(local!=null && minutes!=null && (date!=null || !changingOffset(zone,arrival)))
                 local.plusMinutes(minutes.toLong()).withZoneSameInstant(arrival.forDate(date)).toLocalDate() else null
-            val continued=confirmed==begin && trustedZone?.rules==zone.rules
+            // An explicit approach can itself cross midnight, for example
+            // the 23:40–00:10 walk from a late train to a hotel. Require
+            // positive travel time across the boundary, in the same zone.
+            val approach=stop.approach?.takeIf{it in 1..1440}
+            val crosses=if(shift==1 && local!=null && approach!=null && date!=null &&
+                trustedZone?.rules==zone.rules && previousEnd!=null){
+                val end=local.minusMinutes((stop.gate ?: 0).toLong()+(stop.extraMinutes ?: 0))
+                val start=end.minusMinutes(approach.toLong())
+                start.toLocalDate()==base && end.toLocalDate()==begin &&
+                    previousEnd.toLocalDate()==base && !start.isBefore(previousEnd)
+            }else false
+            val continued=crosses || confirmed==begin && trustedZone?.rules==zone.rules
             val incoming=shift==-1 && !previous && day.dayIndex==1 && finish==base &&
                 stop.type in setOf(ItemType.TRANSIT,ItemType.TRANSPORT)
             if(shift!=0 && !continued && !incoming)
@@ -47,6 +59,8 @@ internal fun StructuredItinerary.shiftConflicts():List<String> {
                 continued && shift!=0->begin
                 else->null
             }
+            previousEnd=if(local!=null && date!=null)
+                local.plusMinutes((minutes ?: 0).toLong()).withZoneSameInstant(arrival) else null
             trustedZone=arrival
             previous=true
         }

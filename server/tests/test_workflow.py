@@ -204,6 +204,31 @@ class Workflow(unittest.TestCase):
         self.assertEqual(pool_moves(base, proposed, None), [])
         self.assertEqual(pool_moves(base, {"days": []}, wanted), [])
 
+    def test_local_metro_time_is_not_charged_again_at_a_locked_departure(self):
+        payload = dict(fixture(),question="已购南京南站16:30出发的高铁票，至少提前45分钟到站。")
+        self.cmd("cancel")
+        self.pid = self.s.new(self.who, self.a, "transfer-002", payload)[1]["id"]
+        rows = [dict(title="公园",startTime="11:30",type="SIGHTSEEING",durationMinutes=120),
+                dict(title="公园西",boarding="公园西",dropoff="中心路",service="城市公交",
+                     type="TRANSIT",subtype="bus",startTime="13:45",durationMinutes=20,approach=15),
+                dict(title="中心站",boarding="中心站",dropoff="南京南站",service="地铁",
+                     type="TRANSIT",subtype="metro",startTime="14:20",durationMinutes=15,approach=15),
+                dict(title="南京南站",startTime="16:30",type="BUFFER",durationMinutes=0,
+                     gate=45,approach=75,extraMinutes=40)]
+        day = dict(dayIndex=1,city="南京",items=rows)
+        original = dict(itinerary(),days=[day])
+        reduced = dict(rows[-1],approachMode="walk",approach=10,gate=0,extraMinutes=0)
+        patch = dict(itinerary(),days=[dict(day,items=rows[:-1]+[reduced])])
+        self.gateway.replies = [reply(original),reply(text=json.dumps(patch,ensure_ascii=False))]
+        self.run_queue()
+        self.assertEqual(self.state(),"completed")
+        result=self.result()
+        last=result["plan"]["days"][0]["items"][-1]
+        self.assertEqual([last.get(k) for k in ("gate","startTime","purchased","locked","approach",
+                         "approachMode","extraMinutes")],[45,"16:30",True,True,10,"walk",40])
+        self.assertEqual(len(self.gateway.sent),2)
+        self.assertIn("站内步行","".join(result["changes"]))
+
     def test_complete_persistent(self):
         self.run_queue()
         self.assertEqual(self.state(), "completed")
@@ -590,6 +615,22 @@ class Workflow(unittest.TestCase):
         self.assertNotIn("facts", meal)
         self.assertNotIn("photos", meal)
         self.assertIn("楼内", meal["locationNote"])
+
+    def test_lodging_anchor_is_not_confirmation_of_a_separate_restaurant(self):
+        from travel.workflow import lodging_anchor
+        hotel = dict(type="HOTEL", title="江边园林酒店(古城店)", point={"id":"h"})
+        room = dict(type="FOOD", title="江边园林酒店·中餐厅", notes="在酒店内饮早茶。")
+        rows = [hotel, room]
+        plan = dict(days=[dict(city="古城", items=rows)])
+        point = lodging_anchor(plan, "古城", room, hotel)
+        self.assertEqual(point, dict(id="h", precision="building", anchorFor=room["title"]))
+        for note in ("在酒店附近", "不在酒店内", "同名餐厅", "在酒店内集合，步行前往对面"):
+            self.assertIsNone(lodging_anchor(plan, "古城", dict(room, notes=note), hotel))
+        self.assertIsNone(lodging_anchor(plan, "别处", room, hotel))
+        self.assertIsNone(lodging_anchor(plan, "古城", room, None))
+        rows.append(dict(hotel,title="江边园林酒店（城南店）",point={"id":"s"}))
+        self.assertIsNone(lodging_anchor(plan, "古城", room, hotel))
+        self.assertNotIn("precision", hotel["point"])
 
     def test_official_order_preserved_without_inventing_nodes(self):
         steps = [{"name": "游客中心", "mode": "步行", "note": "在这里换乘"}]

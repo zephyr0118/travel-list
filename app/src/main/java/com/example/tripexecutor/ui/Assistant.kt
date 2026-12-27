@@ -6,6 +6,10 @@ import androidx.activity.compose.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.runtime.snapshots.SnapshotStateList
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.KeyboardOptions
@@ -68,7 +72,15 @@ internal fun Book.transferChange(revised:Book,change:Delta):String?{
 
 @Composable fun Diff(vm:MainViewModel) {
     val r=vm.review ?: return
-    val selected=remember(r){mutableStateListOf<String>().apply { addAll(r.changes.map {it.id}) }}
+    val selectionSaver=remember(r){
+        listSaver<SnapshotStateList<String>,String>(
+            save={it.toList()},restore={restored->
+                val present=r.changes.map{it.id}.toSet()
+                restored.filter{it in present}.toMutableStateList()
+            }
+        )
+    }
+    val selected=rememberSaveable(r,saver=selectionSaver){r.changes.map{it.id}.toMutableStateList()}
     val chosen=remember(r,selected.toList()){r.changes.filter{it.id in selected}}
     val revised=remember(r,chosen){r.book.withChanges(chosen)}
     val issues=remember(r,revised){revised.issues()-r.book.issues().toSet()}
@@ -81,22 +93,28 @@ internal fun Book.transferChange(revised:Book,change:Delta):String?{
             catch(e:IllegalArgumentException){e.message?.takeIf(::safeText) ?: "这组改动涉及受保护的安排"}
             catch(_:IllegalStateException){"这组改动涉及受保护的安排"}
     }
-    Column {
-        LazyColumn(Modifier.weight(1f).testTag("cloud:diff"),contentPadding=PaddingValues(18.dp)) {
+    Column(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("cloud:diff"),
+            contentPadding=PaddingValues(horizontal=20.dp,vertical=14.dp),
+            verticalArrangement=Arrangement.spacedBy(13.dp)) {
             item {
-                if(r.changes.size>1)Head(if(r.coupled)"核对关联调整" else "选择想保留的改动",21)
+                if(r.changes.size>1){
+                    Head(if(r.coupled)"核对关联调整" else "选择想保留的改动",22)
+                    Gap(5)
+                }
                 if(overview.isNotEmpty()){
                     Gap(10)
-                    Column(Modifier.fillMaxWidth().clip(Curve).background(Tint).padding(horizontal=12.dp,vertical=10.dp)
-                        .testTag("cloud:review-groups"),verticalArrangement=Arrangement.spacedBy(6.dp)){
-                        overview.forEach{(kind,names)->
+                    AiFrame(Modifier.testTag("cloud:review-groups")){
+                        overview.forEachIndexed{index,(kind,names)->
+                            if(index>0)Gap(11)
                             Row(Modifier.fillMaxWidth()){
-                                Box(Modifier.widthIn(min=89.dp)){Caption(kind,if(kind=="删除")C.error else Blue)}
-                                Box(Modifier.weight(1f)){Caption(names,Ink)}
+                                Box(Modifier.weight(.34f)){Caption(kind,if(kind=="删除")C.error else muted)}
+                                Space(10)
+                                Box(Modifier.weight(.66f)){Caption(names,coal)}
                             }
                         }
                     }
-                    Gap(8)
+                    Gap(13)
                 }
                 if(r.ai && r.changes.any(Delta::movesToPool))Caption("待安排里的站点仍保留照片和备注。关联调整需一起确认，之后可撤销。")
                 else if(r.changes.size>1)Caption(if(r.coupled) "关联的日期或时段需要一起采纳" else "还未写入 · 取消勾选即可保留原安排")
@@ -116,8 +134,9 @@ internal fun Book.transferChange(revised:Book,change:Delta):String?{
                 val money=remember(r.book,revised){r.book.moneyChanges(revised)}
                 fun Book.activeMinutes()=route.sumOf{if(it.status==ItemStatus.SKIPPED)0 else it.durationMinutes ?: 0}
                 val minutes=revised.activeMinutes()-r.book.activeMinutes()
+                Gap(8)
                 Caption("停留变化 ${if(minutes>0)"+" else ""}$minutes 分钟"+if(money.isNotEmpty())
-                    " · 费用变化 "+money.joinToString("，") else "",Blue)
+                    " · 费用变化 "+money.joinToString("，") else "",coal)
                 r.book.items.filter{it.fixedLevel==FixedLevel.HARD && it.id !in selected}.take(4).forEach{Caption("保留 ${it.startLocalTime} ${it.title}")}
 
                 val affected=r.changes.mapNotNull {r.book.stop(it.id)?.dayId}.distinct()
@@ -133,31 +152,49 @@ internal fun Book.transferChange(revised:Book,change:Delta):String?{
                 Gap()
             }
             items(r.changes,key={it.id}) { d ->
-                Row(Modifier.fillMaxWidth().testTag("cloud:change:"+d.id).clickable(enabled=r.changes.size>1) {if(r.coupled) { if(selected.isEmpty()) selected.addAll(r.changes.map { it.id }) else selected.clear() } else if(d.id in selected) selected.remove(d.id) else selected.add(d.id)}.padding(vertical=15.dp)) {
-                    if(r.changes.size>1) Checkbox(d.id in selected,null,Modifier.padding(end=12.dp))
+                val checked=d.id in selected
+                val canSelect=r.changes.size>1
+                val border=if(canSelect && checked)coal else C.outlineVariant
+                val toggle=if(!canSelect)Modifier else Modifier.toggleable(checked,role=Role.Checkbox,enabled=!vm.saving){accept->
+                    if(r.coupled){
+                        selected.clear()
+                        if(accept)selected.addAll(r.changes.map{it.id})
+                    }else if(!accept)selected.remove(d.id) else if(!checked)selected.add(d.id)
+                }
+                val shape=RoundedCornerShape(20.dp)
+                Row(Modifier.fillMaxWidth().testTag("cloud:change:"+d.id).clip(shape)
+                    .border(if(canSelect && checked)1.75.dp else 1.dp,border,shape)
+                    .then(toggle).padding(horizontal=15.dp,vertical=16.dp)) {
+                    if(canSelect){
+                        AiCheck(checked,Modifier.padding(top=1.dp))
+                        Space(12)
+                    }
                     Column(Modifier.weight(1f)) {
                         if(r.book.stop(d.id)?.let{it.protected() || it.actualCostMinor!=null}==true) Caption("涉及保护项",C.error)
                         val old=r.book.stop(d.id)
-                        val new=r.book.withChanges(listOf(d)).stop(d.id)
+                        val new=remember(r.book,d){r.book.withChanges(listOf(d)).stop(d.id)}
                         if(d.kind=="stop") {
                             if(old!=null && new!=null && old.title==new.title && old.type==new.type) {
-                                if(d.movesToPool())Badge("移到待安排")
+                                if(d.movesToPool()){
+                                    AiChangeLabel("移到待安排")
+                                    Gap(6)
+                                }
                                 Head(old.title,17)
                                 if(old.status!=new.status && ItemStatus.SKIPPED in listOf(old.status,new.status))
                                     Caption(if(new.status==ItemStatus.SKIPPED)"保留记录，跳过此站" else "恢复到行程",Blue)
                                 if(old.startLocalTime!=new.startLocalTime || old.durationMinutes!=new.durationMinutes ||
-                                    d.movesToPool())Row(Modifier.padding(top=8.dp),verticalAlignment=Alignment.CenterVertically){
-                                    listOf(old,new).forEachIndexed { i,x->
-                                        if(i>0) Icon(Icons.Rounded.East,null,Modifier.padding(horizontal=10.dp),Sub)
-                                        Column(Modifier.weight(1f)){
-                                            Caption(if(i==0)"原计划" else "调整后")
-                                            if(old.startLocalTime==new.startLocalTime && old.durationMinutes!=new.durationMinutes){
-                                                Head(x.durationMinutes?.let{"$it 分"} ?: "待定",21,if(i==0)Ink else Blue)
-                                                runCatching{x.startLocalTime!!.plusMinutesSafe(x.durationMinutes!!)}.getOrNull()?.let{Caption("$it 结束")}
-                                            } else {
-                                                Head(x.startLocalTime ?: if(i==1 && d.movesToPool())"待安排" else "未排",21,if(i==0)Ink else Blue)
-                                                x.durationMinutes?.let{Caption("停留 $it 分")}
-                                            }
+                                    d.movesToPool()){
+                                    Gap(10)
+                                    AiChangePair { index->
+                                        val x=if(index==0)old else new
+                                        val color=if(index==0)muted else coal
+                                        Caption(if(index==0)"原计划" else "调整后")
+                                        if(old.startLocalTime==new.startLocalTime && old.durationMinutes!=new.durationMinutes){
+                                            Head(x.durationMinutes?.let{"$it 分"} ?: "待定",20,color)
+                                            runCatching{x.startLocalTime!!.plusMinutesSafe(x.durationMinutes!!)}.getOrNull()?.let{Caption("$it 结束")}
+                                        } else {
+                                            Head(x.startLocalTime ?: if(index==1 && d.movesToPool())"待安排" else "未排",20,color)
+                                            x.durationMinutes?.let{Caption("停留 $it 分")}
                                         }
                                     }
                                 }
@@ -166,23 +203,26 @@ internal fun Book.transferChange(revised:Book,change:Delta):String?{
                                 Caption("原计划")
                                 Head(listOfNotNull(old.startLocalTime,old.title).joinToString("  "),16,Sub)
                                 Gap(8)
-                                Caption("改去",Blue)
+                                Caption("改去",muted)
                                 Head(listOfNotNull(new.startLocalTime,new.title).joinToString("  "),18)
-                            } else Row(verticalAlignment=Alignment.CenterVertically){
-                                for((idx,x) in listOf(old,new).withIndex()){
-                                    if(idx==1) Icon(Icons.Rounded.East,null,Modifier.padding(horizontal=6.dp).size(19.dp),Sub)
-                                    Column(Modifier.weight(1f)){
-                                        if(x!=null){
-                                            Stamp(x.type,x.title,x.photoUri,56)
-                                            Gap(6);Caption(x.startLocalTime ?: "待排",if(idx==1) Blue else Sub);Head(x.title,15)
-                                        } else Badge(if(idx==0)"新增" else "移除")
+                            }else AiChangePair {index->
+                                val x=if(index==0)old else new
+                                if(x!=null){
+                                    val parent=if(index==0)r.book else revised
+                                    val day=parent.day(x.dayId)
+                                    val model=remember(x,day,parent.trip.defaultTimezoneId){
+                                        x.stationView(null,day=day,defaultZoneId=parent.trip.defaultTimezoneId)
                                     }
-                                }
+                                    StationPhoto(x,parent.trip,x.city ?: day?.primaryCity,model)
+                                    Gap(6)
+                                    Caption(x.startLocalTime ?: "待排",if(index==1)coal else muted)
+                                    Head(x.title,15)
+                                }else AiChangeLabel(if(index==0)"新增" else "移除")
                             }
                             Gap(7)
                             if(old!=null && new!=null){
                                 val dt=(new.durationMinutes ?: 0)-(old.durationMinutes ?: 0)
-                                if(dt!=0 && old.durationMinutes!=null && new.durationMinutes!=null) Badge(if(dt>0)"延长 $dt 分钟" else "缩短 ${-dt} 分钟")
+                                if(dt!=0 && old.durationMinutes!=null && new.durationMinutes!=null) AiChangeLabel(if(dt>0)"延长 $dt 分钟" else "缩短 ${-dt} 分钟")
                             }
                         }
                         val routeChange=remember(r,d,revised){
@@ -212,11 +252,13 @@ internal fun Book.transferChange(revised:Book,change:Delta):String?{
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().padding(12.dp),horizontalArrangement=Arrangement.SpaceBetween) {
-            Action("放弃"){if(r.ai)vm.studio.decision("已拒绝"); vm.back()}
+        Row(Modifier.fillMaxWidth().padding(horizontal=20.dp,vertical=11.dp),
+            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween) {
+            TripCapsule("放弃",null,Modifier.weight(1f,fill=false),enabled=!vm.saving){if(r.ai)vm.studio.decision("已拒绝"); vm.back()}
             val single=r.changes.singleOrNull()
             val to=single?.after?.str("title")?.takeIf {it.length<=9 && single.before?.str("title")!=it && single.before!=null}
-            Action(if(r.readOnly || protection!=null)"仅供预览" else if(to!=null)"换成$to" else if(single?.after==null && single!=null)"确认删除" else "确认调整",filled=true,enabled=!r.readOnly && protection==null && !vm.saving && selected.isNotEmpty() && (!r.ai || issues.isEmpty())){vm.applyReview(r,selected.toSet())}
+            Space(12)
+            TripCapsule(if(r.readOnly || protection!=null)"仅供预览" else if(to!=null)"换成$to" else if(single?.after==null && single!=null)"确认删除" else "确认调整",null,Modifier.weight(2f),black=true,enabled=!r.readOnly && protection==null && !vm.saving && selected.isNotEmpty() && (!r.ai || issues.isEmpty())){vm.applyReview(r,selected.toSet())}
         }
     }
 }
@@ -224,18 +266,31 @@ internal fun Book.transferChange(revised:Book,change:Delta):String?{
     var delay by rememberSaveable { mutableStateOf("30") }
     val d=b.day(vm.dayId) ?: return
     Sheet {
-        Band(Icons.AutoMirrored.Rounded.AltRoute,"晚了多久？",dayLabel(d))
+        Head("晚了多久？",23)
+        Caption(dayLabel(d))
         Caption("从 ${b.stop(vm.focus)?.title ?: "当天第一站"} 开始")
-        Strip {listOf(15,30,45,60).forEach{m->Action("$m 分",filled=delay==m.toString()){delay=m.toString()}}}
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup(),
+            horizontalArrangement=Arrangement.spacedBy(15.dp)){
+            listOf(15,30,45,60).forEach{m->AiTab("$m 分",delay==m.toString()){delay=m.toString()}}
+        }
         var more by rememberSaveable {mutableStateOf(false)}
         val best=runCatching {b.disruption(d.id,vm.focus,delay.toInt(),false)}.getOrNull()
         if(best!=null) {
             if(best.changes.isEmpty()) Caption(best.answer,C.error)
-            else Menu("缩短停留，尽量不删地点",best.answer){vm.change(b,best.changes,true)}
+            else AiFrame(open={vm.change(b,best.changes,true)}){
+                Row(verticalAlignment=Alignment.CenterVertically){
+                    Icon(JourneyIcons.route,null,tint=coal,modifier=Modifier.size(21.dp))
+                    Space(10)
+                    Box(Modifier.weight(1f)){Head("缩短停留，尽量不删地点",16)}
+                    Icon(Icons.Rounded.ChevronRight,null,Modifier.size(18.dp),tint=muted)
+                }
+                Gap(9)
+                Caption(best.answer)
+            }
         }
         Action(if(more)"收起" else "其他时长和方案"){more=!more}
         if(!more)return@Sheet
-        Field(delay,"晚了几分钟，提前用负数"){delay=it}
+        AiField(delay,"晚了几分钟，提前用负数"){delay=it}
         Menu("按坐标减少折返","只交换可移动站点的时段。按直线邻近比较，未查询道路。") {
             val stops=b.on(d.id)
             val plan=DayOptimizer().optimize(stops)
@@ -252,6 +307,27 @@ internal fun Book.transferChange(revised:Book,change:Delta):String?{
                 else vm.report("没有可直接采纳的调整")
             }
         }
+        AiSection("问沿途 AI")
         listOf("下雨，改去室内，保留票和酒店","轮渡停航，找陆路替代，标注待核费用","长辈累了，减少步行，加午休").forEach { q -> Menu(q,"带入助手，确认后再发送"){vm.words=q;vm.openAssistant(vm.focus,"当天")} }
+    }
+}
+
+@Composable private fun AiChangeLabel(label:String){
+    Text(label,Modifier.background(chalk,CircleShape).padding(horizontal=10.dp,vertical=5.dp),
+        color=coal,fontSize=13.sp,lineHeight=18.sp,fontWeight=FontWeight.Medium)
+}
+
+@Composable private fun AiChangePair(content:@Composable ColumnScope.(Int)->Unit){
+    val stacked=LocalDensity.current.fontScale>1.25f || LocalConfiguration.current.screenWidthDp<340
+    if(stacked){
+        Column(Modifier.fillMaxWidth()){
+            content(0)
+            Icon(Icons.Rounded.South,null,Modifier.padding(vertical=7.dp).size(18.dp),tint=muted)
+            content(1)
+        }
+    }else Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+        Column(Modifier.weight(1f)){content(0)}
+        Icon(Icons.Rounded.East,null,Modifier.padding(horizontal=8.dp).size(18.dp),tint=muted)
+        Column(Modifier.weight(1f)){content(1)}
     }
 }

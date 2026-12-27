@@ -20,6 +20,11 @@ import (
 	xhs "github.com/xpzouying/xiaohongshu-mcp/xiaohongshu"
 )
 
+var compareTool = func(s *mcp.Server) {}
+var visibleShare func(context.Context, *rod.Page, string) result
+
+var restrictBrowser = func(l *launcher.Launcher) func() { return func() {} }
+
 type empty struct{}
 type query struct {
 	Keyword string `json:"keyword"`
@@ -45,6 +50,7 @@ var keyword = regexp.MustCompile("^[\\pL\\pN ·，、-]{2,48}$")
 type reader struct {
 	mu       sync.Mutex
 	browser  *rod.Browser
+	shutdown func()
 	selected map[string]string
 	last     time.Time
 }
@@ -77,8 +83,10 @@ func (r *reader) run(ctx context.Context, action string, arg string) (out result
 			return result{Status: "not_configured"}
 		}
 		l := launcher.New().Bin(bin).UserDataDir(profile).Headless(true).NoSandbox(false)
+		r.shutdown = restrictBrowser(l)
 		u, err := l.Launch()
 		if err != nil {
+			r.shutdown()
 			return result{Status: "browser_busy"}
 		}
 		r.browser = rod.New().ControlURL(u).MustConnect()
@@ -87,6 +95,9 @@ func (r *reader) run(ctx context.Context, action string, arg string) (out result
 	defer p.Close()
 	ctx, cancel := context.WithTimeout(ctx, 65*time.Second)
 	defer cancel()
+	if action == "share" && visibleShare != nil {
+		return visibleShare(ctx, p, arg)
+	}
 	signed, err := xhs.NewLogin(p).CheckLoginStatus(ctx)
 	if err != nil || !signed {
 		r.selected = nil
@@ -128,12 +139,20 @@ func (r *reader) run(ctx context.Context, action string, arg string) (out result
 	return
 }
 
+var manualLogin = func() string { return "not_configured" }
+
 func main() {
 	logrus.SetOutput(io.Discard)
+	if flag := os.Getenv("ALONG_MANUAL_LOGIN"); flag == "check" || flag == "yes" {
+		fmt.Println(manualLogin())
+		return
+	}
 	r := &reader{}
 	defer func() {
 		if r.browser != nil {
 			r.browser.Close()
+			time.Sleep(2 * time.Second)
+			r.shutdown()
 		}
 	}()
 	s := mcp.NewServer(&mcp.Implementation{Name: "along-xiaohongshu-read", Version: "2.8.1-r1"}, nil)
@@ -155,6 +174,7 @@ func main() {
 		}
 		return nil, r.run(ctx, "detail", args.ID), nil
 	})
+	compareTool(s)
 	if err := s.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
 		fmt.Fprintln(os.Stderr, "reader ended")
 		os.Exit(1)

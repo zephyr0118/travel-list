@@ -6,7 +6,10 @@ import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.*
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -40,7 +43,8 @@ private fun GuideText.styled()=buildAnnotatedString{
 }
 
 @Composable private fun GuideLine(text:GuideText,size:Int=16,weight:FontWeight=FontWeight.Normal){
-    Text(remember(text){text.styled()},fontSize=size.sp,lineHeight=(size+11).sp,color=Ink,fontWeight=weight)
+    Text(remember(text){text.styled()},fontSize=size.sp,lineHeight=(size+if(size>17)7 else 10).sp,
+        letterSpacing=0.sp,color=Ink,fontWeight=weight)
 }
 
 @Composable private fun GuideTable(rows:List<List<GuideText>>,index:Int,state:CloudReadingState){
@@ -64,18 +68,18 @@ private fun GuideText.styled()=buildAnnotatedString{
         val extra=(maxWidth-total).coerceAtLeast(0.dp)
         val overflow=!fit && total>maxWidth
         Column(Modifier.fillMaxWidth()){
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Tint).horizontalScroll(scroll)){
+            Column(Modifier.fillMaxWidth().clip(Curve).border(.75.dp,C.outlineVariant,Curve).background(paper).horizontalScroll(scroll)){
                 rows.forEachIndexed{r,cells->
                     Row(Modifier.background(when{
-                        r==0->Blue.copy(alpha=.09f)
-                        r%2==0->Tint
-                        else->C.surface.copy(alpha=.76f)
+                        r==0->Tint
+                        r%2==0->chalk
+                        else->paper
                     })){
                         cells.forEachIndexed{c,value->
                             Text(remember(value){value.styled()},Modifier
                                 .width(actual[c]+if(c==cells.lastIndex)extra else 0.dp)
                                 .padding(horizontal=10.dp,vertical=9.dp),
-                                color=if(r==0)Blue else Ink,fontSize=14.sp,lineHeight=21.sp,
+                                color=if(r==0)coal else Ink,fontSize=14.sp,lineHeight=21.sp,
                                 fontWeight=if(c==0 || r==0)FontWeight.SemiBold else FontWeight.Normal)
                         }
                     }
@@ -99,15 +103,15 @@ private fun GuideText.styled()=buildAnnotatedString{
                 when(block.kind){
                     GuideType.HEADING->Column(Modifier.fillMaxWidth().semantics{heading()}){
                         if(block.level<=2 && index>0)Gap(7)
-                        GuideLine(value,when(block.level){1->25;2->21;3->18;else->16},FontWeight.Bold)
+                        GuideLine(value,when(block.level){1->23;2->20;3->18;else->16},FontWeight.SemiBold)
                     }
-                    GuideType.QUOTE->Row(Modifier.fillMaxWidth().clip(Curve).background(Tint).padding(14.dp)){
-                        Text("“",fontSize=28.sp,color=Blue,fontWeight=FontWeight.Bold)
+                    GuideType.QUOTE->Row(Modifier.fillMaxWidth().clip(Curve).background(chalk).padding(14.dp)){
+                        Text("“",fontSize=24.sp,color=muted,fontWeight=FontWeight.Bold)
                         Space(7)
                         Box(Modifier.weight(1f)){GuideLine(value,15)}
                     }
                     GuideType.LIST->Row(Modifier.fillMaxWidth()){
-                        Text(block.prefix,Modifier.widthIn(min=23.dp).padding(end=5.dp),color=Blue,
+                        Text(block.prefix,Modifier.widthIn(min=23.dp).padding(end=5.dp),color=muted,
                             fontSize=16.sp,fontWeight=FontWeight.SemiBold,lineHeight=27.sp)
                         Box(Modifier.weight(1f)){GuideLine(value)}
                     }
@@ -121,41 +125,43 @@ private fun GuideText.styled()=buildAnnotatedString{
             val refs=block.links.mapNotNull{links.getOrNull(it)}
             val host=refs.firstOrNull()?.url?.let(::publicSourceHost).orEmpty().removePrefix("www.")
             if(refs.isNotEmpty()){
-                Row(Modifier.clip(Curve).clickable{open=!open}.heightIn(min=40.dp).padding(horizontal=4.dp),
+                Row(Modifier.clip(Curve).clickable{open=!open}.heightIn(min=44.dp).padding(horizontal=4.dp),
                     verticalAlignment=Alignment.CenterVertically){
-                    Icon(Icons.Rounded.Link,null,Modifier.size(17.dp),Blue);Space(5)
+                    Icon(Icons.Outlined.Link,null,Modifier.size(17.dp),muted);Space(5)
                     Text(if(open)"收起引用" else host+if(refs.size>1)" 等 "+refs.size+" 条来源" else "",
-                        color=Blue,fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        color=muted,fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
                 }
                 if(open)refs.forEach{ref->
-                    Menu(ref.title,publicSourceHost(ref.url).orEmpty(),Icons.Rounded.OpenInNew){context.openSource(ref.url)}
+                    Menu(ref.title,publicSourceHost(ref.url).orEmpty(),Icons.AutoMirrored.Rounded.OpenInNew){context.openSource(ref.url)}
                 }
             }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun TableOfContents(blocks:List<GuideBlock>,index:Int,close:()->Unit,jump:(Int)->Unit){
     val headings=remember(blocks){blocks.withIndex().filter{
         it.value.kind==GuideType.HEADING && it.value.level<=3 && !it.value.text?.plain.isNullOrBlank()
     }}
     val active=headings.indexOfLast{it.index<=index}.coerceAtLeast(0)
-    ModalBottomSheet(onDismissRequest=close,sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),
-        containerColor=C.surface){
-        Box(Modifier.padding(horizontal=18.dp).testTag("cloud:outline-panel")){Head("攻略目录",21)}
+    AiSheet(onDismissRequest=close,title={Head("攻略目录",21)},
+        modifier=Modifier.testTag("cloud:outline-panel"),text={
         LazyColumn(Modifier.fillMaxWidth().fillMaxHeight(.72f),
-            state=rememberLazyListState((active-1).coerceAtLeast(0)),contentPadding=PaddingValues(15.dp)){
+            state=rememberLazyListState((active-1).coerceAtLeast(0)),contentPadding=PaddingValues(vertical=8.dp)){
             itemsIndexed(headings){i,heading->
-                Text(heading.value.text?.plain.orEmpty(),Modifier.fillMaxWidth().clip(Curve)
-                    .clickable{jump(heading.index)}.heightIn(min=46.dp)
-                    .padding(start=if(heading.value.level>=3)18.dp else 4.dp,top=10.dp,bottom=9.dp),
-                    fontWeight=if(heading.value.level<=2)FontWeight.Bold else FontWeight.Normal,
-                    fontSize=if(heading.value.level<=2)17.sp else 15.sp,
-                    color=if(i==active)Blue else Ink,lineHeight=23.sp)
+                Row(Modifier.fillMaxWidth().clip(Curve).clickable{jump(heading.index)}
+                    .heightIn(min=48.dp).padding(vertical=9.dp),verticalAlignment=Alignment.CenterVertically){
+                    Box(Modifier.size(3.dp,17.dp).background(if(i==active)cyanLine else Color.Transparent,Curve))
+                    Space(if(heading.value.level>=3)26 else 10)
+                    Text(heading.value.text?.plain.orEmpty(),Modifier.weight(1f),
+                        fontWeight=if(heading.value.level<=2 || i==active)FontWeight.SemiBold else FontWeight.Normal,
+                        fontSize=if(heading.value.level<=2)17.sp else 15.sp,
+                        color=if(i==active || heading.value.level<=2)coal else muted,lineHeight=23.sp)
+                    Icon(Icons.Outlined.ChevronRight,null,Modifier.size(17.dp),tint=quiet)
+                }
             }
         }
-    }
+    })
 }
 
 @Composable internal fun CloudReader(vm:MainViewModel,job:CloudJob,result:CloudResult,
@@ -163,6 +169,8 @@ private fun GuideText.styled()=buildAnnotatedString{
     val cloud=vm.cloud
     val state=remember(job.resultKey){cloud.reading(job.resultKey)}
     val blocks=result.blocks
+    // The optional forecast sits between the introduction and the article.
+    val firstBlock=if(result.weather.isEmpty())1 else 2
     val panes=remember(job.resultKey,blocks){
         listOfNotNull(Pane.GUIDE.takeIf{blocks.isNotEmpty()},Pane.MAP.takeIf{result.draft!=null},
             Pane.SOURCES.takeIf{result.sources.isNotEmpty() || result.checkedSources.isNotEmpty() ||
@@ -177,7 +185,6 @@ private fun GuideText.styled()=buildAnnotatedString{
     var visited by rememberSaveable(job.resultKey){mutableStateOf(false)}
     var stations by rememberSaveable(job.resultKey){mutableStateOf(false)}
     val context=LocalContext.current
-    val clipboard=LocalClipboardManager.current
     val focus=LocalFocusManager.current
     val scope=rememberCoroutineScope()
     val hasOutline=remember(blocks){blocks.count{it.kind==GuideType.HEADING && it.level<=3}>1}
@@ -238,38 +245,31 @@ private fun GuideText.styled()=buildAnnotatedString{
             if(compact && pane==Pane.GUIDE && hasOutline){
                 Row(Modifier.testTag("cloud:outline").clip(Curve).clickable(role=Role.Button){openOutline()}
                     .heightIn(min=48.dp).padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically){
-                    Icon(Icons.Rounded.Menu,null,Modifier.size(19.dp),Blue);Space(6)
-                    Caption("目录",Blue)
+                    Icon(Icons.Outlined.Menu,null,Modifier.size(19.dp),coal);Space(6)
+                    Caption("目录",coal)
                 }
             }
             panes.forEach{entry->
-                val active=entry==pane
-                Box(Modifier.weight(1f).clip(Curve)
-                    .clickable(role=Role.Tab){switchTo(entry)}.semantics{selected=active}
-                    .testTag("cloud:tab-"+entry.name.lowercase()).heightIn(min=46.dp),
-                    contentAlignment=Alignment.Center){
-                    Text(entry.label,color=if(active)Blue else Sub,
-                        fontSize=15.sp,fontWeight=if(active)FontWeight.Bold else FontWeight.Normal)
-                    if(active)Box(Modifier.align(Alignment.BottomCenter).width(24.dp).height(3.dp)
-                        .clip(RoundedCornerShape(2.dp)).background(Blue))
-                }
+                AiTab(entry.label,entry==pane,
+                    Modifier.weight(1f).testTag("cloud:tab-"+entry.name.lowercase())){switchTo(entry)}
             }
             if(result.draft!=null){
                 Space(6)
                 val label=if(job.trip==null && !job.replacingDraft && !job.adoptedCurrent && !job.imported)
                     "编辑草稿" else job.primaryAction()
-                if(crowding)FilledIconButton(onClick={cloud.preview(job)},enabled=!job.replacingDraft){
+                if(crowding)FilledIconButton(onClick={cloud.preview(job)},enabled=!job.replacingDraft,
+                    colors=IconButtonDefaults.filledIconButtonColors(containerColor=coal,contentColor=paper)){
                     Icon(when{
                         job.replacingDraft->Icons.Rounded.Refresh
                         job.adoptedCurrent->Icons.Rounded.Map
                         else->Icons.Rounded.Edit
                     },contentDescription=label)
-                }else Action(label,filled=true,enabled=!job.replacingDraft){cloud.preview(job)}
+                }else TripCapsule(label,null,height=38,black=true,enabled=!job.replacingDraft){cloud.preview(job)}
             }
         }
         Line()
         if((job.active || job.failure.isNotEmpty() || job.needsResult) && pane!=Pane.HISTORY)
-            Row(Modifier.fillMaxWidth().clickable{switchTo(Pane.HISTORY)}.background(Tint)
+            Row(Modifier.fillMaxWidth().clickable{switchTo(Pane.HISTORY)}.background(chalk)
                 .padding(horizontal=16.dp,vertical=9.dp)){
                 val hint=when{
                     job.failure.isNotEmpty()->"同步未完成，当前显示本机已保存的内容"
@@ -282,30 +282,30 @@ private fun GuideText.styled()=buildAnnotatedString{
             history()
         }else key(pane,job.resultKey){
             if(pane==Pane.GUIDE && hasOutline){
-                if(outline)TableOfContents(blocks,(bookmark?.first ?: state.offsets[Pane.GUIDE.name]?.first ?: 0)-1,
+                if(outline)TableOfContents(blocks,(bookmark?.first ?: state.offsets[Pane.GUIDE.name]?.first ?: 0)-firstBlock,
                     {dismissOutline(bookmark)}){
-                    dismissOutline((it+1) to 0)
+                    dismissOutline((it+firstBlock) to 0)
                 }
             }
             if(pane==Pane.GUIDE && hasOutline && !compact){
                 val tripTitle=job.displayTitle(vm,"旅行攻略")
-                val title by remember(blocks,list,tripTitle){derivedStateOf{
-                    val index=(list.firstVisibleItemIndex-1).coerceAtMost(blocks.lastIndex)
+                val title by remember(blocks,list,tripTitle,firstBlock){derivedStateOf{
+                    val index=(list.firstVisibleItemIndex-firstBlock).coerceAtMost(blocks.lastIndex)
                     (index downTo 0).firstNotNullOfOrNull{i->
                         blocks[i].takeIf{it.kind==GuideType.HEADING && it.level<=3}?.text?.plain
                     } ?: tripTitle
                 }}
-                Row(Modifier.fillMaxWidth().padding(horizontal=14.dp).testTag("cloud:outline")
-                    .clip(Curve).clickable(role=Role.Button){openOutline()}
-                    .heightIn(min=44.dp),verticalAlignment=Alignment.CenterVertically){
-                    Icon(Icons.Rounded.Menu,null,Modifier.size(19.dp),Blue);Space(6)
-                    Caption("目录",Blue);Space(10)
+                Row(Modifier.fillMaxWidth().padding(horizontal=20.dp,vertical=4.dp).testTag("cloud:outline")
+                    .clip(Curve).background(chalk).clickable(role=Role.Button){openOutline()}
+                    .heightIn(min=44.dp).padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
+                    Icon(Icons.Outlined.Menu,null,Modifier.size(19.dp),coal);Space(6)
+                    Caption("目录",coal);Space(10)
                     Text(title,color=Sub,fontSize=13.sp,modifier=Modifier.weight(1f),
                         maxLines=1,overflow=TextOverflow.Ellipsis)
                 }
             }
             LazyColumn(Modifier.fillMaxSize().testTag("cloud:detail"),
-                state=list,contentPadding=PaddingValues(horizontal=18.dp,vertical=12.dp),
+                state=list,contentPadding=PaddingValues(horizontal=20.dp,vertical=12.dp),
                 verticalArrangement=Arrangement.spacedBy(11.dp)){
                 when(currentPane){
                     Pane.GUIDE->{
@@ -320,7 +320,7 @@ private fun GuideText.styled()=buildAnnotatedString{
                                 Caption("个人笔记只作体验参考。票价、预约和营业安排请再核对运营方公告。")
                             if(result.notices.isNotEmpty()){
                                 Row(Modifier.fillMaxWidth().clip(Curve).clickable{expanded=!expanded}
-                                    .background(Tint).heightIn(min=44.dp).padding(horizontal=12.dp,vertical=9.dp),
+                                    .background(chalk).heightIn(min=48.dp).padding(horizontal=12.dp,vertical=9.dp),
                                     verticalAlignment=Alignment.CenterVertically){
                                     Text("出发前再核对 "+result.notices.size+" 项",Modifier.weight(1f),color=Ink,fontSize=14.sp)
                                     Caption(if(expanded)"收起" else "查看",Blue)
@@ -328,25 +328,27 @@ private fun GuideText.styled()=buildAnnotatedString{
                                 if(expanded)result.notices.forEach{Gap(5);Caption(it)}
                             }
                         }
+                        if(result.weather.isNotEmpty())item("weather"){WeatherPanel(result.weather)}
                         itemsIndexed(blocks,key={i,_->"guide-"+i}){i,block->
                             GuideParagraph(block,i,state,result.sources)
                         }
                         item{
                             Strip{
-                                Action("复制攻略",Icons.Rounded.ContentCopy){clipboard.setText(AnnotatedString(result.guide))}
+                                Action("复制攻略",Icons.Rounded.ContentCopy){vm.copyTravelText(result.withWeatherCredit())}
                                 if(Pane.SOURCES in panes)Action("查看来源"){switchTo(Pane.SOURCES)}
                                 Action("回到开头"){scope.launch{list.scrollToItem(0)}}
                             }
                         }
                     }
                     Pane.MAP->{
-                        item{Head(job.displayTitle(vm,"旅行攻略"),21);Caption(result.brief.overview())}
+                        item{AiSection(job.displayTitle(vm,"旅行攻略"));Gap(4);Caption(result.brief.overview())}
                         item{CloudOverview(vm,job,result,state)}
                         item{CloudGallery(vm,job,result)}
                     }
                     Pane.SOURCES->{
                         item{
-                            Head("资料来源",23)
+                            AiSection("资料来源")
+                            Gap(6)
                             Caption("个人笔记仅作体验参考，营业时间与临时变更以运营方公告为准。")
                             Gap(9)
                             if(result.sources.isNotEmpty())Head("攻略引用 · "+result.sources.size,17)
@@ -355,13 +357,13 @@ private fun GuideText.styled()=buildAnnotatedString{
                         itemsIndexed(result.sources,key={_,s->s.url}){i,source->
                             val domain=publicSourceHost(source.url).orEmpty()
                             Menu((i+1).toString()+"  "+source.title,domain.takeUnless{it==source.title}.orEmpty(),
-                                Icons.Rounded.OpenInNew){context.openSource(source.url)}
+                                Icons.AutoMirrored.Rounded.OpenInNew){context.openSource(source.url)}
                         }
                         if(result.stationLinks.isNotEmpty()){
                             item{Menu("地图与场馆参考",result.stationLinks.size.toString()+" 条 · "+
                                 if(stations)"收起" else "查看位置与运营方入口"){stations=!stations}}
                             if(stations)items(result.stationLinks,key={it.url}){s->
-                                Menu(s.title,publicSourceHost(s.url).orEmpty(),Icons.Rounded.OpenInNew){context.openSource(s.url)}
+                                Menu(s.title,publicSourceHost(s.url).orEmpty(),Icons.AutoMirrored.Rounded.OpenInNew){context.openSource(s.url)}
                             }
                         }
                         if(result.checkedSources.isNotEmpty()){
@@ -371,7 +373,7 @@ private fun GuideText.styled()=buildAnnotatedString{
                                 if(visited)Caption("这些页面只记录检索范围。攻略没有直接引用，页面内容仍需核实。")
                             }
                             if(visited)items(result.checkedSources,key={it.url}){s->
-                                Menu(s.title,publicSourceHost(s.url).orEmpty(),Icons.Rounded.OpenInNew){context.openSource(s.url)}
+                                Menu(s.title,publicSourceHost(s.url).orEmpty(),Icons.AutoMirrored.Rounded.OpenInNew){context.openSource(s.url)}
                             }
                         }
                     }

@@ -401,19 +401,42 @@ class MainViewModel @Inject constructor(
         report("已撤销")
     }
     fun cancel() { task?.cancel(); task=null; busy=false }
-    fun readArticles(){
+    private var articleExcerpts=emptyMap<String,String>()
+    fun readArticles()=readArticles(PublicData::article)
+    internal fun readArticles(resolve:suspend (String)->String){
+        if(busy || cloud.privateMode || screen!="出发灵感")return
         val initial=wish
-        runAction {
-            val urls=Regex("""https://[^\s，。]+""").findAll(initial).map{it.value}.distinct().take(3).toList()
-            val articles=urls.mapNotNull{link->
-                runCatching{PublicData.article(link)}.getOrNull()?.takeIf{it.isNotBlank()}?.let{
-                    "摘自 "+java.net.URI(link).host+" · "+LocalDate.now()+"\n"+it
+        val links=Regex("""https://[^\s，。]+""").findAll(initial).map{it.value}.distinct().take(3).toList()
+        val included=articleExcerpts.filter{(link,body)->link in links && body in initial}
+        val pending=links.filterNot(included::containsKey)
+        if(pending.isEmpty()){
+            report(if(links.isEmpty())"请粘贴公开资料链接" else "这些资料的正文已在输入框中")
+            return
+        }
+        busy=true
+        answer=""
+        task=viewModelScope.launch{
+            try{
+                val received=linkedMapOf<String,String>()
+                for(link in pending){
+                    ensureActive()
+                    if(cloud.privateMode)break
+                    try{
+                        val body=resolve(link)
+                        if(body.isNotBlank())received[link]="摘自 "+java.net.URI(link).host+" · "+LocalDate.now()+"\n"+body
+                    }catch(e:CancellationException){throw e}
+                    catch(_:Exception){continue}
                 }
-            }
-            if(wish==initial && screen=="出发灵感"){
-                if(articles.isNotEmpty())wish=initial+"\n"+articles.joinToString("\n")
-                report("已读取 ${articles.size} 篇，请核对正文后点 AI 整理。受限页面可补截图。")
-            }
+                ensureActive()
+                if(wish!=initial || screen!="出发灵感" || cloud.privateMode)return@launch
+                articleExcerpts=included+received
+                if(received.isNotEmpty())wish=initial+"\n"+received.values.joinToString("\n")
+                report(when{
+                    received.isEmpty()->"未能读取公开资料，可粘贴正文或补充截图。"
+                    received.size<pending.size->"已读取 ${received.size} 篇，其他页面可补充截图。"
+                    else->"已读取 ${received.size} 篇，请先核对正文。"
+                })
+            }finally{if(isActive)busy=false}
         }
     }
     fun parseText(raw:String) { cancel();if(raw.length>100000){report("内容过长，请分段导入");return};newWish(true);wish=raw; if(raw.lineSequence().all(::safeText))request(false,true) else report("链接或指令无法直接读取，请粘贴可核实的正文") }

@@ -41,6 +41,7 @@ internal fun ParsedItem.itineraryRow(
         currency=currency ?: fallbackCurrency,
         timezoneId=timezoneId ?: day.timezoneId.takeIf { alternative },
         boarding=boarding,dropoff=dropoff,service=service,gate=gate,extraMinutes=extraMinutes,
+        purchased=true.takeIf{confirmedTicket && locked && start!=null && !alternative},
         lastEntry=lastEntry,closingTime=closingTime,subtype=subtype,address=address,
         openingHoursRaw=openingHoursRaw,priceNote=priceNote,
         entranceNote=entranceNote?.trim()?.ifBlank{null},bookingNote=bookingNote?.trim()?.ifBlank{null},

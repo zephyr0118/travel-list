@@ -2,7 +2,12 @@ package com.example.tripexecutor.domain
 
 import com.example.tripexecutor.data.*
 
-internal fun ItemEntity.needsPin()=type !in setOf(ItemType.NOTE,ItemType.FREE_TIME,ItemType.BUFFER) &&
+internal fun ItemEntity.isDepartureOnly()=type==ItemType.BUFFER &&
+    (purchased==true || subtype in setOf("rail","flight","ferry") && gate!=null) &&
+    fixedLevel==FixedLevel.HARD && startLocalTime!=null
+
+internal fun ItemEntity.needsPin()=isDepartureOnly() ||
+    type !in setOf(ItemType.NOTE,ItemType.FREE_TIME,ItemType.BUFFER) &&
     (type !in setOf(ItemType.TRANSPORT,ItemType.TRANSIT) || boarding!=null || dropoff!=null || title.endsWith("站") || latitude!=null)
 
 internal fun Book.delayChanges(current:ItemEntity,minutes:Int):List<Delta>{

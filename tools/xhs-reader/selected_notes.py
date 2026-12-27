@@ -163,7 +163,7 @@ class DesktopSource:
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         try:
             info = self._rpc("initialize", dict(protocolVersion="2025-06-18", capabilities={},
-                    clientInfo=dict(name="Along", version="7.0.0")))
+                    clientInfo=dict(name="Along", version="8.0.0")))
             self._rpc("notifications/initialized", {}, False)
             caps = self._rpc("tools/list", {})["tools"]
             if (info["serverInfo"]["name"] != "along-xiaohongshu-read" or len(caps) != 3

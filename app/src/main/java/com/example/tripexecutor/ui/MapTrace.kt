@@ -81,7 +81,7 @@ internal class MapTrace(val road: RouteResult) {
                 i += 2
                 val a = p
                 p = Offset((worldDelta(xy[i] - eye.x) * s + w).toFloat(), ((xy[i + 1] - eye.y) * s + h).toFloat())
-                if (abs(a.x - p.x) > s / 2) continue
+                if (i / 2 in road.breaks || abs(a.x - p.x) > s / 2) continue
                 if (a.x >= 0 && a.x <= view.width && a.y >= 0 && a.y <= view.visible &&
                     p.x >= 0 && p.x <= view.width && p.y >= 0 && p.y <= view.visible) draw(a, p)
                 else {

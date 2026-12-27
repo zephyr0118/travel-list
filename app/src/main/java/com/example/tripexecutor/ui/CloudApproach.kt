@@ -17,7 +17,7 @@ import kotlinx.serialization.json.*
 
 /** The two POI pins identify the adjacent rows. The actual street geometry
  * has separate endpoints and must never be extended to an area centroid. */
-internal data class CloudWaypoint(val title:String,val source:JsonObject,val point:GeoPoint) {
+internal data class CloudWaypoint(val title:String,val source:JsonObject,val point:GeoPoint,val visit:JsonObject?=null) {
     val approximate get()=source.anchorRole()!=null || source.cloudString("role") in atlasAreaRoles
 }
 
@@ -29,14 +29,15 @@ internal data class PickupEstimate(val origin:RoadReference,val meters:Int,val m
 internal data class CloudApproach(
     val prior:CloudWaypoint,val next:CloudWaypoint,
     val key:RoadKey,val line:RouteResult,val references:List<RoadReference>,val advice:String?,
-    val assumption:String?,val pickups:List<PickupEstimate>,val avoidsSteps:Boolean=false
+    val assumption:String?,val pickups:List<PickupEstimate>,val avoidsSteps:Boolean=false, val proof:LegProof?=null
 ) {
     val frontage get()=references.filter{it.precision=="street_frontage"}.map{it.name}
-    val approximate get()=prior.approximate || next.approximate || references.isNotEmpty()
+    val approximate get()=references.isNotEmpty() || proof==null && (prior.approximate || next.approximate)
     val stepsNote get()=STEPS_HIGHLIGHT.takeIf{avoidsSteps &&
         assumption?.let{"避开" in it && "台阶" in it && ("未经" in it || "确认" in it || "核实" in it)}!=true}
     val limit get()=when{
         pickups.isNotEmpty()->"按候车点估算，请核对上车区"
+        references.any{it.precision=="street_node"}->"只算到街道步行点，未核实门店或出入口。街内步行和停留另计。"
         references.any{it.precision=="station_gate"}->"步行按车站入口估算，站内换乘另计"
         references.any{it.precision=="road_connection"}->"道路参考，停车和上下客另核"
         frontage.isNotEmpty()->if(frontage.any{"绿道" in it})"仅核算绿道，过街另计" else "仅到临街侧，入园另计"
@@ -48,14 +49,7 @@ internal data class CloudApproach(
     val summary get()=key.mode+"约"+minutesLabel+"\u00a0分"
     fun matches(book:Book,row:ItemEntity):Boolean{
         val before=book.on(row.dayId).lastOrNull{it.sortOrder<row.sortOrder} ?: return false
-        if(before.status==ItemStatus.SKIPPED || row.status==ItemStatus.SKIPPED ||
-            before.title!=prior.title || before.latitude!=prior.point.latitude || before.longitude!=prior.point.longitude ||
-            row.title!=next.title || before.unconfirmedCloudPlace() || row.unconfirmedCloudPlace())return false
-        if(row.type in setOf(ItemType.TRANSIT,ItemType.TRANSPORT)){
-            val p=row.cloudBoardingPoint() ?: return false
-            return p.latitude==next.point.latitude && p.longitude==next.point.longitude
-        }
-        return row.latitude==next.point.latitude && row.longitude==next.point.longitude
+        return matchesPair(before,row)
     }
 }
 
@@ -144,8 +138,13 @@ private fun JsonObject.travelNote(field:String)=cloudString(field)?.trim()?.take
 
 internal fun JsonObject.approach(prior:CloudWaypoint,next:CloudWaypoint):CloudApproach? {
     if(prior.source.pointGeo()!=prior.point || next.source.pointGeo()!=next.point)return null
+    if(!containsKey("legId") && (containsKey("roadGeometry") ||
+            cloudString("provider")?.let{it!="atlas"}==true || cloudString("mode")=="taxi"))return null
+    if(containsKey("legId") && (cloudString("provider")!="atlas" || !containsKey("fromPoint") && !containsKey("toPoint")))
+        return verifiedLeg(prior,next)
     val references=mutableListOf<RoadReference>()
-    val mode=cloudString("mode") ?: return null
+    val rawMode=cloudString("mode") ?: return null
+    val mode=if(rawMode=="taxi" && cloudString("basedOn")=="drive")"drive" else rawMode
     fun endpoint(field:String,station:CloudWaypoint):GeoPoint?{
         // A building or street marker locates the host, not the shop.
         // Require an independent walking endpoint on its verified site.
@@ -156,7 +155,19 @@ internal fun JsonObject.approach(prior:CloudWaypoint,next:CloudWaypoint):CloudAp
         if(extra.cloudString("precision").isNullOrBlank()){
             if(!anchor && extra.pointGeo()==station.point && extra.cloudString("id")==station.source.cloudString("id"))
                 return station.point
-            val gate=extra.stationGate(station,mode) ?: return null
+            val gate=if(containsKey("legId") && cloudString("provider")=="atlas" && mode=="walk" &&
+                !anchor && station.source.cloudString("role")=="STREET" && extra.cloudString("role")=="STREET_POINT"){
+                val id=extra.cloudString("id")?.takeIf(stationNode::matches) ?: return null
+                val name=extra.cloudString("name")?.cloudMessage(100)?.takeIf{it.isNotBlank()} ?: return null
+                val coord=extra.pointGeo()?.takeIf{it.distanceTo(station.point)<3000} ?: return null
+                val owner=station.source.cloudString("id")?.takeIf{it.isNotBlank() && it!=id} ?: return null
+                if(extra.cloudString("kind")!="street_point" || extra.cloudString("parentId")!=owner ||
+                    extra.cloudString("url")!=STATION_OSM_NODE+id.drop(1) ||
+                    extra.cloudString("city").isNullOrBlank() || extra.cloudString("city")!=station.source.cloudString("city") ||
+                    extra.cloudString("district")!=station.source.cloudString("district") ||
+                    extra.cloudString("source").isNullOrBlank())return null
+                RoadReference(id,name,coord,"street_node",extra.cloudString("url"))
+            }else extra.stationGate(station,mode) ?: return null
             references.add(gate)
             return gate.point
         }
@@ -167,11 +178,16 @@ internal fun JsonObject.approach(prior:CloudWaypoint,next:CloudWaypoint):CloudAp
     }
     val from=endpoint("fromPoint",prior) ?: return null
     val to=endpoint("toPoint",next) ?: return null
-    val (key,line)=routed(from,to) ?: return null
+    val geometry=if(mode!=rawMode)JsonObject(this+("mode" to JsonPrimitive(mode))) else this
+    val (key,line)=geometry.routed(from,to) ?: return null
     if(references.isNotEmpty() && (line.startOffset>100 || line.endOffset>100))return null
     val pickups=references.firstOrNull{it.precision=="pickup_reference"}
         ?.let{pickupEstimates(prior,it,line)}.orEmpty()
     val avoided=mode=="walk" && get("avoidSteps")==JsonPrimitive(true) && !line.stairs
+    if(containsKey("legId")){
+        return verifiedLeg(prior,next,from,to)?.copy(references=references,assumption=travelNote("assumption"),
+            pickups=pickups,avoidsSteps=avoided)
+    }
     return CloudApproach(prior,next,key,line,references,travelNote("advice"),travelNote("assumption"),pickups,avoided)
 }
 
@@ -188,6 +204,11 @@ private fun roadLength(meters:Int)=if(meters<1_000)meters.toString()+" 米" else
             Box(Modifier.weight(1f)){Head("从"+leg.prior.title+"出发",15)}
             Space(8)
             Head(leg.summary,15,Blue)
+        }
+        if(leg.proof!=null){
+            Caption(legDistanceText(line.distanceMeters)+" · "+leg.proof.originLabel+" → "+leg.proof.destinationLabel)
+            LegInstructions(leg)
+            return@Column
         }
         if(adopted || !fresh)Caption("成稿时的路网估算，出发前请重新核对。")
         if(leg.pickups.isEmpty()){

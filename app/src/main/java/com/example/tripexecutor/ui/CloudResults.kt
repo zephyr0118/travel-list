@@ -23,7 +23,8 @@ internal data class CloudResult(
     val plan:JsonObject,val usage:JsonObject?,val checkedSources:List<CloudSource> = emptyList(),
     val stationLinks:List<CloudSource> = emptyList(),
     val blocks:List<GuideBlock> = guide.cloudGuide(sources),
-    val movedToPool:Set<String>?=null
+    val movedToPool:Set<String>?=null,
+    val weather:List<WeatherSnapshot> = emptyList()
 )
 
 internal fun JsonObject.cloudRows():List<JsonObject> =
@@ -66,8 +67,23 @@ internal fun JsonObject.wgsPoint():GeoPoint? {
     return GeoPoint(lat,lon)
 }
 
-internal fun JsonObject.receiptPoint(row:ParsedItem,town:String?):AtlasPoint?{
+/** Match complete Han localities in the two source scripts. Reuse the
+ * offline gazetteer's character table only, never its punctuation, numeric
+ * or partial-name search. No catalogue initialisation or network is needed. */
+internal fun String?.sameReceiptArea(other:String?):Boolean {
+    val a=this?.trim()?.removeSuffix("市")?.takeIf{it.isNotBlank()} ?: return false
+    val b=other?.trim()?.removeSuffix("市")?.takeIf{it.isNotBlank()} ?: return false
+    if(a==b)return true
+    return a.length in 2..40 && a.length==b.length &&
+        a.all{it in '一'..'\u9fff'} && b.all{it in '一'..'\u9fff'} && a.placeKey()==b.placeKey()
+}
+
+internal fun JsonObject.receiptPoint(row:ParsedItem,town:String?,owner:JsonObject?=null):AtlasPoint?{
     val point=pointGeo() ?: return null
+    if(stationMeeting() && (row.type!=ItemType.FOOD || cloudString("role")!="STATION" ||
+            cloudString("kind") !in setOf("station","railway_station","train_station","metro_station") ||
+            cloudString("name")?.trim()!=row.title.trim() || !Regex(".{2,40}[站駅]").matches(row.title.trim()) ||
+            (row.city ?: town).isNullOrBlank() || cloudString("city").isNullOrBlank()))return null
     val anchor=anchorRole()
     if(anchor!=null){
         val title=row.title.trim()
@@ -83,13 +99,16 @@ internal fun JsonObject.receiptPoint(row:ParsedItem,town:String?):AtlasPoint?{
     if(cloudString("id").isNullOrBlank() || (cloudString("name")?.cloudMessage()).isNullOrBlank() ||
         (cloudString("source")?.cloudMessage()).isNullOrBlank())return null
     val city=row.city ?: town
-    val declared=cloudString("city")?.trim()?.removeSuffix("市")
-    if(!city.isNullOrBlank() && !declared.isNullOrBlank() && city.trim().removeSuffix("市")!=declared){
+    val declared=cloudString("city")
+    val nation=cloudString("country")?.trim()?.takeIf{it.length==2}
+    val planned=(owner?.cloudString("countryCode") ?: owner?.cloudString("country"))?.trim()?.takeIf{it.length==2}
+    if(nation!=null && planned!=null && !nation.equals(planned,true))return null
+    if(!city.isNullOrBlank() && !declared.isNullOrBlank() && !city.sameReceiptArea(declared)){
         // Counties are frequently used as the itinerary's city. Accept an
         // exact district in this receipt only when the day agrees as well.
         val district=cloudString("district")?.trim()
         if(city.trim()!=district || !town.isNullOrBlank() && town.trim()!=district &&
-            town.trim().removeSuffix("市")!=declared)return null
+            !town.sameReceiptArea(declared))return null
     }
     return AtlasPoint(point.latitude,point.longitude,"WGS84",row.title,city,row.address,
         anchor ?: cloudString("role").orEmpty())
@@ -143,7 +162,14 @@ private fun JsonObject.checkedDraft(travelV1:Boolean):StructuredItinerary{
             JsonObject(day + ("items" to JsonArray(day.cloudList("items").map{
                 val row=it.jsonObject - setOf("evidence","guidance","atlasPoint")
                 val type=it.jsonObject.cloudString("type")
-                if(travelV1 && type in setOf("TRANSIT","TRANSPORT"))
+                // A named station with time to exit/repack and no ride
+                // is a single public waypoint. No fictional boarding pair.
+                val transferStop=travelV1 && type=="TRANSIT" &&
+                    listOf("boarding","dropoff","service").all{key->it.jsonObject.cloudString(key).isNullOrBlank()} &&
+                    (row["point"] as? JsonObject)?.cloudString("role")=="STATION" &&
+                    (row["route"] as? JsonObject)?.cloudString("legId")!=null
+                if(transferStop)JsonObject(row+("type" to JsonPrimitive(ItemType.ACTIVITY.name)))
+                else if(travelV1 && type in setOf("TRANSIT","TRANSPORT"))
                     JsonObject(row+("type" to JsonPrimitive(ItemType.valueOf(requireNotNull(type)).travelV1Type().name)))
                 else JsonObject(row)
             })))
@@ -159,7 +185,7 @@ private fun JsonObject.checkedDraft(travelV1:Boolean):StructuredItinerary{
             val source=rawItems[i].jsonObject
             val vehicle=travelV1 && item.type in setOf(ItemType.TRANSIT,ItemType.TRANSPORT)
             val (point,departure)=if(vehicle)source.ticketPoints(item,day.city)
-                else (source["point"] as? JsonObject)?.receiptPoint(item,day.city) to null
+                else (source["point"] as? JsonObject)?.receiptPoint(item,day.city,source) to null
             val verified=when{
                 !vehicle && point!=null->source.serverEvidence(day.date)
                 vehicle->buildList{
@@ -174,13 +200,20 @@ private fun JsonObject.checkedDraft(travelV1:Boolean):StructuredItinerary{
             val hint=(source["route"] as? JsonObject)?.cloudString("hint").asArrivalHint()
             val unresolved=(source["location"] as? JsonObject)?.cloudString("status") in setOf("ambiguous","suggested")
             val anchor=(source["point"] as? JsonObject)?.anchorRole()
-            val note=if(anchor==null)item.entranceNote else if(point==null)"参考位置待核对" else
-                listOfNotNull(anchor.anchorNote(),source.cloudString("locationNote")?.cloudMessage(180)?.ifBlank{null},
-                    item.entranceNote).distinct().joinToString("。").take(360)
-            val inside=(source["inside"] as? JsonObject)?.takeUnless{anchor!=null || unresolved && point==null}
+            val stationMeeting=(source["point"] as? JsonObject)?.stationMeeting()==true
+            val note=listOfNotNull(
+                if(stationMeeting && point!=null)"只定位到车站集合点，尚未选定餐厅，请另留站内步行和用餐时间。" else null,
+                if(anchor==null)null else if(point==null)"参考位置待核对" else anchor.anchorNote(),
+                source.cloudString("locationNote")?.cloudMessage(180)?.ifBlank{null}, item.entranceNote)
+                .distinct().joinToString("。").take(360).ifBlank{null}
+            val inside=(source["inside"] as? JsonObject)?.takeUnless{anchor!=null || stationMeeting || unresolved && point==null}
             val guide=if(travelV1)inside?.operatorGuide(item,day.city) else null
             item.copy(atlasPoint=point,departurePoint=departure,pendingPlace=point==null && (unresolved || vehicle || anchor!=null),
                 entranceNote=note,siteGuide=guide,
+                cloudVisit=if(travelV1)source.visitStamp() else null,
+                incomingReceipt=(source["route"] as? JsonObject)?.takeIf{travelV1 && it.containsKey("legId")}?.planDigest(),
+                confirmedTicket=travelV1 && source.cloudBool("purchased")==true && source.cloudBool("fixedDeparture")==true &&
+                    item.type in setOf(ItemType.BUFFER,ItemType.TRANSPORT,ItemType.TRANSIT),
                 guidance=if(guide!=null && inside?.cloudString("status")!="routed")emptyList() else inside?.beats(item).orEmpty(),
                 evidence=evidence,arrivalHint=item.arrivalHint ?: hint)
         }
@@ -241,7 +274,7 @@ internal fun CloudJob.decodeResult(packet:JsonObject,stored:Boolean=false):Cloud
     val cities=draft?.days?.mapNotNull{it.city}?.distinct().orEmpty()
     val points=draft?.days?.sumOf{day->day.items.count{it.atlasPoint!=null}} ?: 0
     val brief=CloudBrief(title,cities,rows.size,points,sources.size,
-        rows.filterNot{(it["point"] as? JsonObject)?.anchorRole()!=null}
+        rows.filterNot{(it["point"] as? JsonObject)?.let{p->p.anchorRole()!=null || p.stationMeeting()}==true}
             .flatMap{it.cloudList("photos")}.mapNotNull{(it as? JsonObject)?.cloudString("sourceUrl")}.distinct().size,
         heading,raw.cloudList("days").size,digest,draft?.currency.orEmpty(),draft==null,
         (packet["usage"] as? JsonObject)?.cloudMeter())
@@ -266,6 +299,7 @@ internal fun CloudJob.decodeResult(packet:JsonObject,stored:Boolean=false):Cloud
         throw CloudFailure("未收到可阅读的日程，已保留原版本。请重新取回",true)
     return CloudResult(brief,draft,guide.ifBlank{fallback},sources,packet.texts("changes"),warnings,
         raw,packet["usage"] as? JsonObject,checkedSources,stationLinks,
+        weather=packet.travelWeather(),
         movedToPool=if("movedToPool" in packet)packet.cloudList("movedToPool").mapNotNull{
             (it as? JsonPrimitive)?.takeIf{value->value.isString}?.content?.takeIf(clientId::matches)
         }.toSet() else null)

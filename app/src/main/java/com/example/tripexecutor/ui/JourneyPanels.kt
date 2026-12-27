@@ -43,7 +43,7 @@ import kotlinx.coroutines.*
 @Composable internal fun GroupHeading(d:DayEntity?,closed:Boolean,stay:ItemEntity?,toggle:()->Unit,edit:()->Unit,reorder:Boolean=false) {
     Column(Modifier.padding(horizontal=20.dp)) {
         if(reorder)Gap(9)
-        Row(Modifier.fillMaxWidth().heightIn(min=if(reorder)61.dp else 52.dp).clickable(onClickLabel=if(closed)"展开当天" else "收起当天",onClick=toggle)
+        Row(Modifier.fillMaxWidth().heightIn(min=61.dp).clickable(onClickLabel=if(closed)"展开当天" else "收起当天",onClick=toggle)
             .padding(top=if(reorder)12.dp else 8.dp,bottom=if(reorder)4.dp else 8.dp),verticalAlignment=Alignment.CenterVertically) {
             Text(d?.tabName() ?: "待计划",fontSize=20.sp,lineHeight=24.sp,fontWeight=FontWeight.SemiBold,color=coal)
             Space(6)
@@ -54,6 +54,7 @@ import kotlinx.coroutines.*
             else Spacer(Modifier.weight(1f))
             Icon(if(closed) Icons.Outlined.ExpandMore else Icons.Outlined.ExpandLess,null,Modifier.size(23.dp),quiet)
         }
+        if(!reorder && d!=null && d.dayIndex>1)Gap(5)
         if(stay!=null) {
             Row(Modifier.fillMaxWidth().padding(bottom=18.dp),verticalAlignment=Alignment.CenterVertically){
                 Box(Modifier.width(60.dp),contentAlignment=Alignment.Center){Icon(Icons.Outlined.Bed,"上一晚住宿",Modifier.size(18.dp),coal)}
@@ -65,8 +66,17 @@ import kotlinx.coroutines.*
 }
 
 @Composable internal fun AppendRow(edit:Boolean,add:()->Unit) {
+    val addEdge=hairline
     Row(Modifier.fillMaxWidth().padding(horizontal=20.dp,vertical=5.dp)
-        .then(if(edit)Modifier.border(1.dp,Tint,RoundedCornerShape(18.dp)) else Modifier)
+        .then(if(edit)Modifier.drawBehind {
+            val r=18.dp.toPx()
+            val inset=1.dp.toPx()
+            drawRoundRect(addEdge, topLeft=androidx.compose.ui.geometry.Offset(inset,inset),
+                size=androidx.compose.ui.geometry.Size(size.width-2*inset,size.height-2*inset),
+                cornerRadius=androidx.compose.ui.geometry.CornerRadius(r),
+                style=androidx.compose.ui.graphics.drawscope.Stroke(width=1.dp.toPx(),
+                    pathEffect=PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(),4.dp.toPx()))))
+        } else Modifier)
         .clickable(onClick=add).heightIn(min=56.dp),verticalAlignment=Alignment.CenterVertically) {
         Box(Modifier.width(60.dp),contentAlignment=Alignment.Center){Icon(Icons.Outlined.Add,null,Modifier.size(23.dp),muted)}
         Space(14);Text("添加",fontSize=14.sp,color=if(edit)coal else quiet)
@@ -216,23 +226,21 @@ internal fun shiftStop(vm:MainViewModel,b:Book,s:ItemEntity,dest:Int) {
         onDispose { if (gesture.source?.id == s.id) gesture.end() }
     }
     Row(Modifier.fillMaxWidth().onSizeChanged { height = it.height }.clip(frame)
-        .border(if (hover) 1.5.dp else .8.dp, if (chosen || hover) journeyBlue else hairline, frame)
+        .border(if (hover) 1.5.dp else .8.dp, if (chosen || hover) coal else Tint, frame)
         .background(if (active?.id == s.id || hover) chalk else paper)
-        .heightIn(min = 54.dp).testTag("order:" + s.id),
+        .heightIn(min = 50.dp).testTag("order:" + s.id),
         verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).clickable(role = Role.RadioButton, onClick = pick)
-            .semantics { selected = chosen }.heightIn(min = 52.dp),
+            .semantics { selected = chosen }.heightIn(min = 48.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            RadioButton(chosen, onClick = null, modifier = Modifier.padding(horizontal = 14.dp).size(20.dp),
-                colors = RadioButtonDefaults.colors(unselectedColor = muted, selectedColor = journeyBlue))
+            RadioButton(chosen, onClick = null, modifier = Modifier.padding(horizontal = 17.dp).size(20.dp),
+                colors = RadioButtonDefaults.colors(unselectedColor = if(paper==Color.White)Color(0xffe1e1e1) else Sub, selectedColor = coal))
             StationPhoto(s, b.trip, b.day(s.dayId)?.primaryCity, model, Modifier.size(36.dp), 8)
-            Space(8)
+            Space(6)
             Column(Modifier.weight(1f).padding(vertical = 7.dp)) {
-                val label = listOfNotNull(model.category, model.clock).joinToString(" · ")
-                Text(label, color = model.tint(), fontSize = 12.sp, lineHeight = 17.sp,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text((model.number?.let { "$it." } ?: "") + s.title, color = coal, fontWeight = FontWeight.Medium,
-                    fontSize = 15.sp, lineHeight = 21.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(model.category, color = model.tint(), fontSize = 10.sp, lineHeight = 12.sp)
+                Text((model.number?.let { "$it." } ?: "") + s.title, color = coal,
+                    fontSize = 14.sp, lineHeight = 19.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
         Icon(JourneyIcons.reorder, "拖动换位", Modifier.size(48.dp).semantics {
@@ -276,7 +284,8 @@ internal fun shiftStop(vm:MainViewModel,b:Book,s:ItemEntity,dest:Int) {
 
 @Composable internal fun Panel(
     close:()->Unit,inset:Int=0,leg:Boolean=false,
-    previous:(()->Unit)?=null,content:@Composable ColumnScope.()->Unit
+    previous:(()->Unit)?=null,footer:(@Composable ColumnScope.()->Unit)?=null,
+    content:@Composable ColumnScope.()->Unit
 ) {
     val reveal=remember{Animatable(0f)}
     val job=rememberCoroutineScope()
@@ -322,7 +331,11 @@ internal fun shiftStop(vm:MainViewModel,b:Book,s:ItemEntity,dest:Int) {
                 // semantic node or swallowing text from child controls.
                 .pointerInput(Unit) { detectTapGestures { } }
                 .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom).union(WindowInsets(bottom=inner+margin)))
-                .verticalScroll(rememberScrollState()).padding(start=20.dp,end=20.dp,top=if(leg)16.dp else inner),content=content)
+                .padding(horizontal=20.dp)) {
+                Column(Modifier.weight(1f,fill=false).verticalScroll(rememberScrollState())
+                    .padding(top=if(leg)12.dp else inner),content=content)
+                footer?.invoke(this)
+            }
         }
     }
 }
@@ -360,7 +373,7 @@ internal fun shiftStop(vm:MainViewModel,b:Book,s:ItemEntity,dest:Int) {
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (pinned) {
                 if (place) TripCapsule("打车", JourneyIcons.taxi, height = 48) { ride = true }
-                SavePlaceAction(vm, b, s)
+                SavePlaceAction(vm, b, s, accessory=true)
             }
             StationProgress(vm, b, s, close)
         }
@@ -551,7 +564,7 @@ internal fun shiftStop(vm:MainViewModel,b:Book,s:ItemEntity,dest:Int) {
             Space(6)
             val span=s.copy(startLocalTime=time,durationMinutes=mins,endLocalTime=null)
             TripCapsule(listOfNotNull(time,b.ticketArrive(span)).joinToString("-").ifBlank{"设置时间"},icon=null,
-                modifier=Modifier.widthIn(min=if(mins==null && time!=null)60.dp else 101.dp),height=40,outline=true){focusManager.clearFocus();wheel=true}
+                modifier=Modifier.widthIn(min=if(mins==null && time!=null)60.dp else 101.dp).testTag("note-time"),height=40,outline=true){focusManager.clearFocus();wheel=true}
             Space(6)
             if(attachments.size<5)TripCapsule("添加图片 ${attachments.size}/5",icon=null,modifier=Modifier.widthIn(min=100.dp),
                 height=40,outline=true){images.launch(arrayOf("image/*"))}

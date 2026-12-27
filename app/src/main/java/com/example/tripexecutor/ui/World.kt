@@ -86,6 +86,18 @@ internal fun mapHints(book: Book, items: List<ItemEntity>, dayId: String?): List
 private fun ItemEntity.initialMapPoint(hint: String?): GeoPoint? =
     if (!needsPin() || needsRoadHint(hint)) null else worldPoint(hint)?.takeIf { it.canPlot() }
 
+internal fun boundNotePins(items: List<ItemEntity>, measured: Map<String, CloudApproach>): Map<Int, GeoPoint> {
+    if (measured.isEmpty()) return emptyMap()
+    val pins = mutableMapOf<Int, GeoPoint>()
+    for (i in 1 until items.size) {
+        val leg = measured[items[i].id] ?: continue
+        if (leg.proof == null || !leg.matchesPair(items[i-1], items[i])) continue
+        if (items[i-1].face() == StopFace.NOTE) pins[i-1] = leg.prior.point
+        if (items[i].face() == StopFace.NOTE) pins[i] = leg.next.point
+    }
+    return pins
+}
+
 private data class Stops(
     val locations: List<GeoPoint?>,
     val departures: List<GeoPoint?>,
@@ -291,7 +303,7 @@ fun World(vm: MainViewModel, b: Book, list: List<ItemEntity>, height: Int, scope
         onDispose { pref.unregisterOnSharedPreferenceChangeListener(listener) }
     }
     val currentVersion by PublicData.choiceRevisionTick.collectAsState()
-    val lookup by key(list, hints, fromCities) {
+    val resolved by key(list, hints, fromCities) {
         val initial = remember {
             memory.get(list, hints, fromCities, currentVersion) ?: Stops(list.mapIndexed { i, item ->
                 item.initialMapPoint(hints[i])
@@ -325,10 +337,21 @@ fun World(vm: MainViewModel, b: Book, list: List<ItemEntity>, height: Int, scope
             }
         }
     }
+    val measured by remember(vm,list,b) {
+        derivedStateOf { list.zipWithNext().mapNotNull{(a,stop)->vm.cloud.resources.measured(a,stop,b)?.let{stop.id to it}}.toMap() }
+    }
+    // A note or buffer can be a verified station on an imported route.
+    // Expose these pins only for the exact matched pair. Do not send them
+    // through generic place research or route an unrelated neighbour.
+    val notePins = remember(list, measured) { boundNotePins(list, measured) }
+    val lookup = remember(resolved, notePins) {
+        if (notePins.isEmpty()) resolved else resolved.copy(
+            locations = resolved.locations.mapIndexed { i, pin -> pin ?: notePins[i] })
+    }
     val stops = remember(lookup) { lookup.locations.map { it?.project() } }
     val boarding = remember(lookup) { lookup.departures.map { it?.project() } }
     val all = remember(stops, boarding) { (stops + boarding).filterNotNull() }
-    val wanted = remember(list) { list.indices.filter { list[it].needsPin() } }
+    val wanted = remember(list, notePins) { list.indices.filter { list[it].needsPin() || it in notePins } }
     val missing = remember(wanted, stops) { wanted.filter { stops[it] == null } }
     val providerOnly = remember(missing,list) { missing.filterTo(mutableSetOf()) { list[it].amapOnly() } }
     val focus = vm.focus
@@ -339,6 +362,7 @@ fun World(vm: MainViewModel, b: Book, list: List<ItemEntity>, height: Int, scope
             val work = withContext(Dispatchers.Default) {
                 wanted.sortedBy { if (list[it].id == focus) -1 else it }.mapNotNull { i ->
                     val item = list[i]
+                    if (!item.needsPin()) return@mapNotNull null
                     val name = item.automaticMapLookup(hints[i]) ?: return@mapNotNull null
                     name to lookup.locations[i]
                 }.distinctBy { it.first }
@@ -346,7 +370,9 @@ fun World(vm: MainViewModel, b: Book, list: List<ItemEntity>, height: Int, scope
             vm.researchQueue(work)
         }
     }
-    val lines = remember(list, lookup) { itineraryLines(list, lookup.locations, lookup.departures, lookup.areas) }
+    val lines = remember(list, lookup, measured) {
+        itineraryLines(list, lookup.locations, lookup.departures, lookup.areas + notePins.keys, measured)
+    }
     val routeFrame = key(b.trip.id, scope, routeConsent, research) {
         rememberMapRoads(vm, lines, lookup.complete, overview = scope == "all")
     }
@@ -705,13 +731,16 @@ fun World(vm: MainViewModel, b: Book, list: List<ItemEntity>, height: Int, scope
         val baseCredit = if (layers.aligned && streetReady) "OpenFreeMap · © OpenMapTiles · © OpenStreetMap"
             else "© OpenStreetMap"
         val attribution = if (mapZoom < 10f || gazetteerView) "$baseCredit · © GeoNames" else baseCredit
-        val lineKey = remember(lines, roads) {
+        val firstExpiry = remember(lines) { lines.mapNotNull { it.receipt?.proof?.validUntil }.minOrNull() }
+        val staleRoutes = firstExpiry?.let { rememberReceiptExpired(it) } == true
+        val lineKey = remember(lines, roads, staleRoutes) {
             when {
                 lines.isEmpty() -> ""
                 roads.isEmpty() -> "虚线站序"
                 lines.any { it.road !in roads } -> "实线路网 · 虚线站序"
+                lines.any { it.receipt?.proof?.partial==true } -> "部分路段无轨迹"
                 else -> "路网"
-            }
+            } + if (staleRoutes) " · 含已过期路线" else ""
         }
         if (!controls && visible >= 55f || pick != null) {
             val legend = when {
@@ -801,12 +830,12 @@ fun World(vm: MainViewModel, b: Book, list: List<ItemEntity>, height: Int, scope
             }
         }
     }
-    if (explainCrs) AlertDialog(onDismissRequest = { explainCrs = false },
+    if (explainCrs) TravelChoice(onDismissRequest = { explainCrs = false },
         title = { Head("已保存高德坐标") },
         text = { Caption("此站使用 GCJ-02 坐标，行程地图使用 WGS84。为避免偏移，地图未标出此站。若已安装高德地图，可以在地点详情中选择它导航。") },
         confirmButton = { Action("知道了") { explainCrs = false } })
     nearbySelection?.let { place ->
-        AlertDialog(onDismissRequest = { nearbySelection = null }, title = { Head(place.name) },
+        TravelChoice(onDismissRequest = { nearbySelection = null }, title = { Head(place.name) },
             text = { Caption(place.note) }, confirmButton = {
                 Action("回到地图") { nearbySelection = null }
             }, dismissButton = {
@@ -829,10 +858,10 @@ fun World(vm: MainViewModel, b: Book, list: List<ItemEntity>, height: Int, scope
                     .filter { it.second < 450 }.sortedBy { it.second }.distinctBy { it.first.name }.take(3)
             }
         }
-        AlertDialog(onDismissRequest={insert=false},title={Column {
+        TravelChoice(onDismissRequest={insert=false},title={Column {
             Head("把落点加入行程")
             placement.exceptionOrNull()?.message?.let { Caption(it, C.error) }
-        }},text={Column(Modifier.verticalScroll(rememberScrollState())){
+        }},text={Column{
             Caption("拖动地图上的红针可纠偏。附近地点仅供参考。")
             Field(title,"地点名称"){title=it}
             nearby.forEach{(site,m)->Menu(site.name,"约 ${m.roundToInt()} 米"){title=site.name}}
@@ -845,7 +874,7 @@ fun World(vm: MainViewModel, b: Book, list: List<ItemEntity>, height: Int, scope
             insert=false;pick=null
         }},dismissButton={Action("继续纠偏"){insert=false}})
     }
-    if(group.isNotEmpty())AlertDialog(onDismissRequest={group=emptyList()},title={Head("选择地点")},text={Column(Modifier.verticalScroll(rememberScrollState())){
+    if(group.isNotEmpty())TravelChoice(onDismissRequest={group=emptyList()},title={Head("选择地点")},text={Column(Modifier){
         group.forEach { pin ->
             val stop = list.firstOrNull { it.id == pin.item.id } ?: return@forEach
             val day = b.day(stop.dayId)
@@ -864,26 +893,35 @@ fun World(vm: MainViewModel, b: Book, list: List<ItemEntity>, height: Int, scope
         var tiles by remember{mutableStateOf(allow)}
         var sites by remember{mutableStateOf(research)}
         var routes by remember { mutableStateOf(vm.context.autoRoutesEnabled()) }
-        AlertDialog(onDismissRequest={closeLayers()},title={Head("地图与资料")},text={Column(Modifier.verticalScroll(rememberScrollState())){
+        TravelChoice(onDismissRequest={closeLayers()},title={Head("地图与资料")},text={Column(Modifier){
             Row(verticalAlignment=Alignment.CenterVertically){
-                Box(Modifier.weight(1f)){Head("在线街道",16)};Switch(tiles,{tiles=it})
+                Box(Modifier.weight(1f)){Head("在线街道",16)};TravelSwitch(tiles,{tiles=it},"在线街道")
             }
             Caption("向 OpenFreeMap 请求地图样式、字形和当前视窗中的瓦片。服务方可以据此推知显示区域。")
             Gap()
             Row(verticalAlignment=Alignment.CenterVertically){
-                Box(Modifier.weight(1f)){Head("公开旅行资料",16)};Switch(sites,{sites=it})
+                Box(Modifier.weight(1f)){Head("公开旅行资料",16)};TravelSwitch(sites,{sites=it},"公开旅行资料")
             }
             Caption("向维基百科、维基数据与共享资源查询公开景点名称和城市。Open-Meteo 接收城市中心坐标。关闭后保留已下载内容。")
             Gap()
             Row(verticalAlignment=Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) { Head("自动查公开景点间的路网",16) }
-                Switch(routes,{routes=it})
+                TravelSwitch(routes,{routes=it},"自动查公开景点间的路网")
             }
             Caption("查看行程时，以及允许查询公开旅行资料的 AI 规划中，向 routing.openstreetmap.de 发送相邻公共景点的坐标和方式。服务器会留存请求日志。手动落点、自选入口、私人地址和导入记录不自动发送。")
             Gap()
             Action("选择地图区域",Icons.Rounded.Public){closeLayers();choose=true}
             Caption("© OpenStreetMap contributors · OpenMapTiles · OpenFreeMap · GeoNames CC BY 4.0 · Natural Earth")
-            Caption("离线底图使用简化的道路与地物，部分地区资料较少。步行、骑行及驾车路线来自 OSRM 或本机离线步道，不含实时封路信息。")
+            Caption("离线底图使用简化的道路与地物，部分地区资料较少。本机路线来自 OSRM 或离线步道，不含实时封路信息。")
+            val providers=remember(lines){lines.mapNotNull{it.receipt?.line?.source}.distinct()}
+            if(providers.isNotEmpty()){
+                Gap(8)
+                Head("行程路线",16)
+                Caption("交通资料来自"+providers.joinToString("、")+"。点两站间的交通信息可核对起终点、出入口和换乘。")
+                Caption("实线只画有轨迹的路段，虚线表示行程顺序。上车与下车位置分别标示，集合点以实际出入口为准。")
+                val expiry=remember(lines){lines.mapNotNull{it.receipt?.proof?.validUntil}.minOrNull()}
+                if(expiry!=null && rememberReceiptExpired(expiry))Caption("部分路线已过期，请在出发前重新核对。",journeyBlue)
+            }
             Action("报告地图错误"){source("https://www.openstreetmap.org/fixthemap")}
             if(canAdd && height > 145) Action("地图选点",Icons.Rounded.AddLocationAlt){closeLayers();pick=midpoint ?: center}
             else if (canAdd) Caption("向下拉开地图后可长按选点。")

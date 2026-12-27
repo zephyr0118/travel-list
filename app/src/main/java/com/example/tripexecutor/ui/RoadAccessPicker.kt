@@ -79,7 +79,7 @@ internal fun RoadAccessControls(
         val text = query.trim()
         candidates?.filter { text.isBlank() || text in it.name || text in it.label }
     }
-    AlertDialog(onDismissRequest = { picking = null }, title = {
+    TravelChoice(onDismissRequest = { picking = null }, title = {
         Head(if (leaving) "选择附近起点" else "选择附近终点")
     }, text = {
         Column {

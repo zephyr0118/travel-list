@@ -55,6 +55,45 @@ class HTTP(unittest.TestCase):
         finally:
             c.close()
 
+    def test_public_editor_search_is_authorized_scoped_and_purged(self):
+        from travel.quota import LIMITS
+        class Directory:
+            calls = 0
+            policy = {"enabled":False}
+            fingerprints = {}
+            limits = LIMITS
+            def tools_registry(self): return self
+            def health(self): return {"status":"ready"}
+            def place(self, name, city, **opts):
+                self.calls += 1
+                p = dict(id="open1", name=name, city=city+"市", district="青林区", source="开放地图",
+                         role="SUBJECT", kind="museum", lat=32., lon=118., crs="WGS84", confidence="high")
+                return dict(status="ambiguous", candidates=[
+                    p, dict(p), dict(p, city="外地市", id="wrong"), dict(p, crs="GCJ02", id="offset"),
+                    dict(p, source="https://private.invalid/", id="url"), dict(p, name="手机号", id="secret")])
+        atlas = Directory()
+        self.api.service.atlas = atlas
+        body = dict(city="明州", name="青林博物馆", kind="SIGHTSEEING")
+        send = lambda data, **h: self.request("POST", "/places", data, **h)
+        self.assertEqual(send(body, **{"X-Travel-Authorization":"b"*64})[0],401)
+        for changes in (dict(city=""), dict(name="我家"),dict(name="电话 12234567890"),
+                        dict(photos=["x"]),dict(kind=["FOOD"]),dict(address="私人地址")):
+            self.assertEqual(send(dict(body, **changes))[0],400)
+        self.assertEqual(atlas.calls,0)
+        for _ in range(2):
+            status, result=send(body)
+            self.assertEqual(status,200)
+            self.assertEqual([p["id"] for p in result["candidates"]], ["open1"])
+        self.assertEqual(atlas.calls,1)
+        with self.store.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM plans").fetchone()[0],0)
+            self.assertEqual(db.execute("SELECT count(*) FROM editor_resources").fetchone()[0],1)
+        self.assertEqual(self.request("POST","/revoke",{})[0],200)
+        self.assertEqual(send(body)[0],403)
+        with self.store.db() as db:
+            for name in ["resource","editor_resources"]:
+                self.assertEqual(db.execute("SELECT count(*) FROM "+name).fetchone()[0],0)
+
     def test_lost_ack_and_commands(self):
         status, created = self.request("POST", "/plans", fixture())
         self.assertEqual(status, 202)

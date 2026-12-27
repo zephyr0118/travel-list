@@ -15,7 +15,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.*
 import androidx.compose.ui.*
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.*
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -72,7 +73,7 @@ fun TripEntity.span():String {
         IconButton(onClick={visible=true}){
             Icon(Icons.Rounded.MoreHoriz,"管理旅行，"+trip.name,tint=Sub)
         }
-        DropdownMenu(visible,{visible=false}){
+        DropdownMenu(visible,{visible=false},shape=Curve,containerColor=paper){
             if(!trip.archived)DropdownMenuItem(
                 text={Text(if(pinned)"取消置顶" else "置顶旅行")},
                 leadingIcon={Icon(Icons.Rounded.PushPin,null)},onClick={
@@ -175,17 +176,15 @@ fun TripEntity.span():String {
                 Gap(6)
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                     Box(Modifier.weight(1f)){
-                        Head(when{
-                            live->"今天的行程"
-                            main.id==pinned->"置顶旅行"
-                            (main.endDate ?: main.startDate)?.let{it<todayKey}==true->"旅行手记"
-                            else->"下一趟旅行"
-                        },22)
+                        Head("我的计划",21,coal)
+                    }
+                    if(trips.size>1)IconButton(onClick={rememberHome(fromCover=true);search=true}){
+                        Icon(Icons.Rounded.Search,"搜索旅行",Modifier.size(21.dp),tint=coal)
                     }
                     Action("全部",Icons.Rounded.Sort){rememberHome(fromCover=true);search=true}
                 }
                 Gap(5)
-                TripHero(vm,b,today,live,pinned==main.id)
+                CurrentTripRow(vm,b,today,live,pinned==main.id)
                 TravelHint(vm,b)
                 if(live) {
                     val ticket=b.route.dropWhile{it.id!=current.id}.firstOrNull { it.type in setOf(ItemType.TRANSIT,ItemType.TRANSPORT) && it.status in setOf(ItemStatus.ACTIVE,ItemStatus.PLANNED) }
@@ -199,7 +198,7 @@ fun TripEntity.span():String {
                         }
                         Icon(Icons.Rounded.ChevronRight,null,tint=Blue)
                     }
-                    if(ticket!=null) Row(Modifier.fillMaxWidth().background(C.primaryContainer,Curve).clickable {vm.locate(ticket,"票宿")}.padding(14.dp),verticalAlignment=Alignment.CenterVertically) {
+                    if(ticket!=null) Row(Modifier.fillMaxWidth().background(chalk,Curve).clickable {vm.locate(ticket,"票宿")}.padding(14.dp),verticalAlignment=Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Head(guide?.margin?.let {"最晚 "+guide.clock(it.leave)+" 出发"} ?: "确认出发时间",18,Blue)
                             Caption(listOfNotNull(ticket.startLocalTime,ticket.boarding ?: ticket.title).joinToString("   "),Ink)
@@ -208,8 +207,7 @@ fun TripEntity.span():String {
                         Caption("看票",Blue)
                     }
                 }
-                Gap(13)
-                Line()
+                Gap(12)
             }
         }
         if(!archive && !search && vm.updates.showHint)item("update"){
@@ -219,7 +217,7 @@ fun TripEntity.span():String {
             Column(Modifier.padding(horizontal=20.dp)){
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)){Head(if(archive)"已归档" else if(search)"我的旅行" else if(places.isEmpty())"" else "其他旅行",19)}
-                    if(trips.size>1 || search) IconButton(onClick={
+                    if(archive || search) IconButton(onClick={
                         if(search && !archive) leaveResults() else {
                             if(!archive)rememberHome()
                             search=!search;q=""
@@ -235,22 +233,50 @@ fun TripEntity.span():String {
                 if(search)Field(q,"旅行名、城市或出发日"){q=it}
             }
         }
-        items(places,key={it.id}) { t->
-            Row(Modifier.fillMaxWidth().clickable(onClickLabel="打开"+t.name) {vm.choose(t.id);vm.go("日程")}.padding(start=20.dp,end=8.dp,top=10.dp,bottom=10.dp),verticalAlignment=Alignment.CenterVertically) {
-                ShelfPicture(vm,t)
-                Space(12)
-                Column(Modifier.weight(1f)){
-                    if(t.id==pinned)Caption("已置顶",Blue)
-                    Text(t.name,color=Ink,fontSize=17.sp,lineHeight=23.sp,fontWeight=FontWeight.SemiBold,
+        itemsIndexed(places,key={_,it->it.id}) { index,t->
+            val tone=when(index%4){
+                0->if(paper==Color.White)Color(0xfffdf4d7) else Color(0xff342e20)
+                1->if(paper==Color.White)Color(0xffffede4) else Color(0xff3b2826)
+                2->if(paper==Color.White)Color(0xffe7f4ff) else Color(0xff1a3045)
+                else->if(paper==Color.White)Color(0xffe8f6ea) else Color(0xff20352b)
+            }
+            val compact=archive || search
+            Box(Modifier.fillMaxWidth().padding(horizontal=20.dp,vertical=if(compact)1.dp else 5.dp)
+                .clip(RoundedCornerShape(if(compact)17.dp else 21.dp))
+                .background(if(compact)paper else tone)
+                .clickable(role=Role.Button,onClickLabel="打开"+t.name){vm.choose(t.id);vm.go("日程")}) {
+              Row(Modifier.fillMaxWidth().heightIn(min=if(compact)82.dp else 108.dp)
+                  .padding(start=if(compact)2.dp else 16.dp,end=if(compact)0.dp else 5.dp),
+                  verticalAlignment=Alignment.CenterVertically) {
+                if(compact){ShelfPicture(vm,t);Space(14)}
+                Column(Modifier.weight(1f).padding(top=12.dp,bottom=13.dp,end=if(compact)0.dp else 47.dp)){
+                    Text(t.name,color=coal,fontSize=if(compact)16.sp else 17.sp,lineHeight=23.sp,fontWeight=FontWeight.SemiBold,
                         maxLines=2,overflow=TextOverflow.Ellipsis)
                     Gap(4)
-                    Caption((if(t.theme=="虚构演练")"示例  ·  " else "")+t.span())
-                    if(t.cities.isNotBlank() && !t.name.contains(t.cities))Text(t.cities,color=Sub,fontSize=13.sp,
-                        lineHeight=19.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    Text(t.span(),color=if(paper==Color.White)Color(0xff625f58) else Sub,
+                        fontSize=13.sp,lineHeight=19.sp,style=numberStyle)
+                    val subtitle=when{
+                        t.id==pinned->"已置顶"
+                        t.theme=="虚构演练"->"本地示例"
+                        t.cities.isNotBlank() && !t.name.contains(t.cities)->t.cities
+                        else->null
+                    }
+                    if(subtitle!=null){
+                        Gap(6)
+                        Text(subtitle,if(compact)Modifier else Modifier.background(paper.copy(.8f),CircleShape)
+                            .padding(horizontal=8.dp,vertical=3.dp),color=if(compact)Sub else coal,
+                            fontSize=12.sp,lineHeight=17.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    }
                 }
-                TripActions(vm,t,t.id==pinned){
-                    rememberHome(fromCover=true);leaveResults();navigation.launch{homeState.scrollToItem(0)}
+                Box(Modifier.align(if(compact)Alignment.CenterVertically else Alignment.Top)){
+                    TripActions(vm,t,t.id==pinned){
+                        rememberHome(fromCover=true);leaveResults();navigation.launch{homeState.scrollToItem(0)}
+                    }
                 }
+              }
+              if(!compact)Box(Modifier.align(Alignment.BottomEnd).padding(end=18.dp).offset(y=5.dp).rotate(9f)){
+                  ShelfPicture(vm,t,postcard=true)
+              }
             }
         }
         item {

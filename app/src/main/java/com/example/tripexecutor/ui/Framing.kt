@@ -11,6 +11,8 @@ import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.ui.semantics.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.*
@@ -40,13 +42,14 @@ import androidx.compose.foundation.gestures.detectDragGestures
 
 @Composable fun DateChoice(value:String,changed:(String)->Unit){
     var open by rememberSaveable {mutableStateOf(false)}
-    RoundIcon(Icons.Rounded.CalendarToday,"选择日期"){open=true}
+    IconButton({open=true}){Icon(Icons.Outlined.CalendarToday,"选择日期",Modifier.size(20.dp),coal)}
     if(open){
         val today=remember{LocalDate.now()}
         var chosen by rememberSaveable {mutableStateOf(runCatching {LocalDate.parse(value)}.getOrDefault(today))}
         var month by rememberSaveable {mutableStateOf(YearMonth.from(chosen))}
-        androidx.compose.ui.window.Dialog(onDismissRequest={open=false},properties=androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth=false)) {
-            Column(Modifier.padding(10.dp).widthIn(max=410.dp).background(C.surface,RoundedCornerShape(24.dp)).verticalScroll(rememberScrollState()).padding(10.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+        TravelChoice(onDismissRequest={open=false},
+            title={Text("选择日期",fontSize=19.sp,lineHeight=26.sp,color=coal,fontWeight=FontWeight.SemiBold)},
+            text={Column(Modifier.fillMaxWidth(),horizontalAlignment=Alignment.CenterHorizontally) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
                     IconButton({month=month.minusMonths(1)}){Icon(Icons.Rounded.ChevronLeft,"上一月",tint=Ink)}
                     Head("${month.year} 年 ${month.monthValue} 月",18)
@@ -60,22 +63,24 @@ import androidx.compose.foundation.gestures.detectDragGestures
                         Box(Modifier.weight(1f).heightIn(min=48.dp),contentAlignment=Alignment.Center){
                             if(n in 1..month.lengthOfMonth()){
                                 val d=month.atDay(n)
-                                Box(Modifier.fillMaxWidth().heightIn(min=48.dp).clip(CircleShape).background(if(d==chosen)Blue else if(d==today)C.primaryContainer else Color.Transparent).clickable{chosen=d},contentAlignment=Alignment.Center){
-                                    Text("$n",fontSize=15.sp,color=if(d==chosen)C.onPrimary else Ink)
+                                Box(Modifier.fillMaxWidth().heightIn(min=48.dp)
+                                    .semantics{selected=d==chosen;contentDescription=d.toString()}
+                                    .clip(CircleShape).background(if(d==chosen)coal else if(d==today)C.primaryContainer else Color.Transparent)
+                                    .clickable(role=Role.Button){chosen=d},contentAlignment=Alignment.Center){
+                                    Text("$n",fontSize=15.sp,color=if(d==chosen)paper else if(d==today)Blue else coal)
                                 }
                             }
                         }
                     }}
                 }
                 Gap()
-                Caption("已选  $chosen")
-                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceAround){
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                    Box(Modifier.weight(1f)){Caption("已选  $chosen")}
                     Action("今天"){chosen=today;month=YearMonth.from(today)}
-                    Action("取消"){open=false}
-                    Action("确定",filled=true){changed(chosen.toString());open=false}
                 }
-            }
-        }
+            }},
+            confirmButton={Action("确定",filled=true){changed(chosen.toString());open=false}},
+            dismissButton={Action("取消"){open=false}})
     }
 }
 @Composable fun Frame(vm:MainViewModel,art:Scene,uri:String?,pick:()->Unit,save:(String)->Unit){
@@ -88,7 +93,13 @@ import androidx.compose.foundation.gestures.detectDragGestures
     val image by produceState<android.graphics.Bitmap?>(null,uri,crop){value=if(uri!=null && crop) Album.load(vm.context,art,true,uri) else null}
     val bmp=image
     if(!crop || bmp==null){
-        Picture(art,Modifier.fillMaxWidth().aspectRatio(if(uri==null)2.42f else 1.58f).clip(Curve),uri,true,true)
+        if(uri!=null)RealImage(uri,"选中的照片",Modifier.fillMaxWidth().aspectRatio(1.58f).clip(Curve),large=true)
+        else Row(Modifier.fillMaxWidth().heightIn(min=62.dp).clip(Curve).background(chalk)
+            .clickable(role=Role.Button,onClick=pick).padding(14.dp),verticalAlignment=Alignment.CenterVertically){
+            Icon(Icons.Outlined.AddPhotoAlternate,null,Modifier.size(23.dp),coal)
+            Space(10)
+            Box(Modifier.weight(1f)){Caption("自动选用已匹配的地点照片，也可以自己选择。")}
+        }
         Strip {
             Action(if(uri==null)"选照片" else "换照片",Icons.Rounded.Photo){pick()}
             if(uri!=null){

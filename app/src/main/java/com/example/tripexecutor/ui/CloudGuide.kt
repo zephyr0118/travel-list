@@ -22,8 +22,8 @@ internal fun String.safeCloudGuide(sources:List<CloudSource>):String {
     for(raw in take(160_000).lineSequence()){
         var line=raw.trim()
         if(line.startsWith("\u0060\u0060\u0060")){fenced=!fenced;continue}
-        if(fenced)continue
-        val stop=listOf("@@PLAN","@@PATCH","@@ALONG").map{line.indexOf(it)}.filter{it>=0}.minOrNull()
+        if(fenced || line.startsWith("@@TICKET",ignoreCase=true))continue
+        val stop=listOf("@@PLAN","@@PATCH","@@ALONG","@@TICKET").map{line.indexOf(it)}.filter{it>=0}.minOrNull()
         if(stop!=null)line=line.take(stop).trimEnd()
         if(!rawPayload.containsMatchIn(line) && !forbiddenCredential.containsMatchIn(line)){
             line=markedUrl.replace(line){match->

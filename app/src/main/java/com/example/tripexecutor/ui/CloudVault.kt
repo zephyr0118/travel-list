@@ -76,6 +76,7 @@ internal class CloudVault private constructor(
 ) {
     @Volatile var identity:CloudIdentity?=initial
         private set
+    val hasSegmentAuthorization get()=identity?.token!=null
     private val filename=Regex("[A-Za-z0-9_-]{1,140}")
     private var retained:Set<String>?=null
     private fun file(name:String)=File(dir,name).also{require(filename.matches(name))}
@@ -169,6 +170,35 @@ internal class CloudVault private constructor(
             current.brief?.digest==packet.cloudString("digest") && current.remote==job.remote)
         save(job.resultKey+"-result",packet.toString().encodeToByteArray())
     }
+    // Comparisons have a separate encrypted file. The result digest, receipt
+    // and user's editable draft remain byte-for-byte intact.
+    @Synchronized fun segments(job:CloudJob):List<JsonObject>{
+        val name=job.resultKey+"-segments"
+        if(job.legacy || !exists(name))return emptyList()
+        return runCatching {
+            Json.parseToJsonElement(bytes(name).decodeToString()).jsonArray.take(48).filterIsInstance<JsonObject>()
+        }.getOrDefault(emptyList())
+    }
+
+    @Synchronized fun requireSegment(job:CloudJob):CloudJob {
+        val current=cloudCodec.decodeFromString<CloudJob>(bytes(job.key+"-job").decodeToString())
+        require(current.sameReceipt(job) && current.permitsSegment() && current.remote==job.remote &&
+            current.brief?.digest==job.brief?.digest && current.resourceTrip==job.resourceTrip)
+        val settings=options()
+        require(hasSegmentAuthorization && !settings.localOnly && !settings.revoked && !settings.revoking)
+        return current
+    }
+
+    @Synchronized fun keepSegment(job:CloudJob,packet:JsonObject):List<JsonObject>{
+        val current=requireSegment(job)
+        require(current.remote==packet.cloudString("id") && current.brief?.digest==packet.cloudString("digest") &&
+            current.resultVersion?.toLong()==packet.cloudLong("version"))
+        val saved=segmentPackets(segments(current),packet)
+        require(saved.firstOrNull()==packet)
+        save(current.resultKey+"-segments",JsonArray(saved).toString().encodeToByteArray())
+        return saved
+    }
+
     /** Safe to repeat after process death between the revocation marker,
      * credential removal and deletion of the last encrypted request. */
     @Synchronized fun completeRevocation() {
@@ -180,7 +210,7 @@ internal class CloudVault private constructor(
         jobs.filterNot{it.legacy}.forEach(::discard)
         // A kill before writing a job marker leaves an encrypted payload
         // without a row. Only remove v7 UUID files owned by this vault.
-        val abandoned=Regex("""([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32})-(?:base|request|v\d+(?:-[0-9a-f]{16})?-(?:result|edits))""")
+        val abandoned=Regex("""([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32})-(?:base|request|v\d+(?:-[0-9a-f]{16})?-(?:result|edits|segments))""")
         dir.listFiles().orEmpty().filter{it.isFile}.forEach{f->
             val id=abandoned.matchEntire(f.name)?.groupValues?.get(1) ?: return@forEach
             if(id !in keep && !exists(id+"-job"))remove(f.name)
@@ -214,7 +244,7 @@ internal class CloudVault private constructor(
         stageResult(copy,readResult(prior))
         return copy
     }
-    fun discard(job:CloudJob) {
+    @Synchronized fun discard(job:CloudJob) {
         require(clientId.matches(job.key))
         dir.listFiles().orEmpty().filter{it.name.startsWith(job.key+"-") && it.name!=job.key+"-job"}
             .forEach{remove(it.name)}
@@ -237,6 +267,8 @@ internal class CloudVault private constructor(
                 // interrupted fork must never erase an uncommitted user edit.
                 if(!exists(name.removeSuffix("-result")+"-edits"))remove(name)
             }
+            if(abandoned && name.endsWith("-segments") && name.removeSuffix("-segments") !in referenced)
+                remove(name)
             if(name.endsWith("-request")){
                 val job=byKey[name.removeSuffix("-request")]
                 if(job==null && abandoned || job!=null && (job.accepted || job.localOnly))remove(name)

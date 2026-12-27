@@ -30,8 +30,24 @@ data class DepartureDay(val city:String,val date:String)
 data class TripHighlight(val id:String,val title:String,val city:String,val type:ItemType,
     val sourceType:String?,val canUseCache:Boolean)
 
+/** Read-only profile. Titles and display coordinates only, no tickets, notes or photos. */
+data class FootprintRow(
+    val id:String, val tripId:String, val title:String, val dayId:String?, val type:ItemType,
+    val city:String?, val countryCode:String?, val latitude:Double?, val longitude:Double?,
+    val datum:String?, val date:String?, val unresolved:Boolean,
+)
+
 @Dao
 interface AppDao {
+    @Query("""SELECT i.id,i.tripId,i.title,i.dayId,i.type,COALESCE(NULLIF(TRIM(i.city),''),d.primaryCity) AS city,
+        i.countryCode,i.latitude,i.longitude,i.datum,d.date,
+        (INSTR(COALESCE(i.travelEvidence,''),'"pendingName"')>0) AS unresolved
+        FROM items i JOIN trips t ON i.tripId=t.id LEFT JOIN days d ON d.id=i.dayId AND i.tripId=d.tripId
+        WHERE i.status='COMPLETED' AND COALESCE(t.theme,'')!='虚构演练' AND COALESCE(i.datum,'')!='示意'
+        AND i.type NOT IN ('BUFFER','NOTE','FREE_TIME')
+        ORDER BY COALESCE(i.actualCompletedAt,i.updatedAt) DESC, i.id""")
+    fun watchFootprints():Flow<List<FootprintRow>>
+
     // Only city/day rows from upcoming public itineraries. No itinerary text,
     // user coordinates, attachments or booking fields leave Room for this job.
     @Query("""

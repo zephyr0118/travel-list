@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.*
@@ -50,7 +51,6 @@ import android.view.WindowManager
     val tripId by vm.chosen.collectAsState()
     val provider="ALONG"
     var token by remember(provider) { mutableStateOf("") }
-    var map by remember {mutableStateOf("")}
     var merge by remember { mutableStateOf(true) }
     val restore=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if(uri!=null) vm.runAction {
@@ -77,15 +77,20 @@ import android.view.WindowManager
         var showCredits by rememberSaveable{mutableStateOf(false)}
         var service by rememberSaveable {mutableStateOf(false)}
         var recover by rememberSaveable {mutableStateOf(false)}
-        Menu("AI 和地图服务","只在确认后发送内容",Icons.Rounded.Lock){service=!service;secret=false;token="";map=""}
+        GroupHeading("服务与隐私")
+        PaperGroup{
+            PaperRow("AI 和地图服务",Icons.Outlined.Lock,"只在确认后发送内容",expanded=service){
+                service=!service;secret=false;token=""
+            }
+        }
         if(service){
-        Caption("默认在本地操作。只有点同意发送，才会把所选信息交给服务商。")
+        Caption("默认在本地操作。只有同意发送，才会把所选信息交给服务商。")
         Head("沿途 AI",17)
         Caption("个人 AI 服务 · "+ALONG)
         Caption("保留现有密钥。云端规划另行授权，按当前账号与安装隔离。")
         CloudSettings(vm)
         Caption("长截图可先在设备上用 ML Kit 识别。SDK 可能上报使用和性能指标。发送前请核对选中的文字和图片范围，避免包含私人票号或证件。")
-        Action(if(secret)"收起密钥输入" else "管理个人密钥",Icons.Rounded.Lock){secret=!secret;token="";map=""}
+        Action(if(secret)"收起密钥输入" else "管理个人密钥",Icons.Outlined.Key){secret=!secret;token=""}
         if(secret) {
             Caption("密钥通过 Android Keystore 加密，仅用于上方网关。")
             Caption("删除密钥会隐藏此账号的云端记录，重新输入同一密钥可找回。要清除未采纳的云端资料，请先撤销云端授权。已保存的旅行和本机对话会保留。")
@@ -96,11 +101,20 @@ import android.view.WindowManager
                 vm.cloud.credentialsChanged()
                 token="";vm.report(if(value.isBlank())"已删除" else "已加密保存")
             } }
-            Strip { Action("保存密钥",enabled=token.isNotBlank()){save(token.trim())}; Action("删除密钥"){save("")} }
+            var remove by remember{mutableStateOf(false)}
+            Strip {
+                Action("保存密钥",filled=true,enabled=token.isNotBlank()){save(token.trim())}
+                Action("删除密钥"){remove=true}
+            }
+            if(remove)ConfirmRemoval("确定删除个人密钥吗？","本机将隐藏这个账号的云端规划。以后输入同一密钥可重新查看。已保存的旅行和本机对话会保留。",
+                "删除密钥",{remove=false}){remove=false;save("")}
         }
         }
         PublicInfoPreferences(vm)
-        Menu("备份与恢复","导出旅行、导入或恢复本地副本",Icons.Rounded.Inventory2){recover=!recover}
+        GroupHeading("本机数据")
+        PaperGroup{
+            PaperRow("备份与恢复",Icons.Outlined.Inventory2,"导出旅行、导入或恢复本地副本",expanded=recover){recover=!recover}
+        }
         if(recover){
         Caption("完整备份含私人内容，请妥善保管。")
         if(tripId!=null)Menu("导出当前旅行","JSON · 不含图片文件",Icons.Rounded.UploadFile) {vm.runAction {vm.chosen.value?.let {vm.files.emit(withContext(Dispatchers.IO){vm.backups.exportTrip(it)})}}}
@@ -109,10 +123,13 @@ import android.view.WindowManager
         Options(mapOf("merge" to "合并","replace" to "覆盖"),if(merge)"merge" else "replace"){merge=it=="merge"}
         Menu(if(merge)"恢复 ZIP" else "确认替换本地数据，选择 ZIP",if(merge)"保留现有旅行" else "替换会清除现有旅行的私聊和撤销历史，安全副本无法恢复它们"){restore.launch(arrayOf("application/zip","application/octet-stream"))}
         }
-        Gap(16)
-        Caption("沿途   "+com.example.tripexecutor.BuildConfig.VERSION_NAME+"    ·    本地优先")
-        UpdatePanel(vm.updates)
-        Menu("地点照片与数据来源","Wikimedia Commons · Wikidata · OpenStreetMap"){showCredits=!showCredits}
+        GroupHeading("关于沿途")
+        PaperGroup{
+            UpdatePanel(vm.updates)
+            Line()
+            PaperRow("地点照片与数据来源",Icons.Outlined.Copyright,
+                "Wikimedia Commons · Wikidata · OpenStreetMap",expanded=showCredits){showCredits=!showCredits}
+        }
         if(showCredits){
             Caption("沿途插画由 AI 创作。城市离线矢量数据由 Geofabrik 提供，衍生数据采用 ODbL 1.0。HTML 解析使用 jsoup（MIT）。地标坐标 · Wikidata CC0。地图与路线 © OpenStreetMap contributors · openstreetmap.org/copyright。下列照片为 Wikimedia Commons 原缩略图，仅界面裁切显示。各自遵循原授权。")
             Caption("城市与地物索引 © GeoNames · CC BY 4.0。世界轮廓来自 Natural Earth 公有领域数据。离线步道和地点的开放数据均由本地索引读取。在线实景图按每张原图单独标注作者、来源和许可。")
@@ -143,16 +160,20 @@ import android.view.WindowManager
     val weather=remember(consentVersion){DepartureChecks.enabled(ctx)}
     var network by remember { mutableStateOf(ctx.autoRoutesEnabled()) }
     var tiles by remember { mutableStateOf(prefs.getBoolean("tiles",prefs.getBoolean("online",false))) }
-    Menu("地图和公开资料",listOfNotNull("地点检索".takeIf{research},"路网".takeIf{network},
-        "在线街道".takeIf{tiles}).joinToString(" · ").ifBlank{"使用本地资料"},Icons.Rounded.Map){open=!open}
+    PaperGroup{
+        PaperRow("地图和公开资料",Icons.Outlined.Map,listOfNotNull("地点检索".takeIf{research},"路网".takeIf{network},
+            "在线街道".takeIf{tiles}).joinToString(" · ").ifBlank{"使用本地资料"},expanded=open){open=!open}
+    }
     if(open) {
         @Composable fun option(title:String,summary:String,active:Boolean,on:(Boolean)->Unit) {
-            Row(verticalAlignment=Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)){Head(title,16)}
-                Switch(active,on)
+            PaperGroup{
+                Row(verticalAlignment=Alignment.CenterVertically){
+                    Box(Modifier.weight(1f)){Head(title,16)}
+                    TravelSwitch(active,on,title)
+                }
+                Caption(summary)
+                Gap(11)
             }
-            Caption(summary)
-            Gap()
         }
         option("查找公开地点和实景图","使用城市和公开景点名查询 Wikimedia、Openverse 等公开来源。城市天气使用城市中心坐标。关闭后仍可查看已保存的资料。",research){
             prefs.edit().putBoolean("research",it).apply()
@@ -174,12 +195,17 @@ import android.view.WindowManager
             tiles=it
         }
         Action("清理公开图片缓存",Icons.Rounded.DeleteOutline){reset=true}
-        if(reset)AlertDialog(onDismissRequest={reset=false},title={Head("清理已下载的公开图片？")},text={
-            Text("保留个人照片、旅行资料、已选位置和应用自带图片。允许公开检索时，打开地点可重新加载公开图片。旧攻略的配图可以在攻略内手动取回。")
-        },confirmButton={Action("清理"){reset=false;vm.runAction{
+        if(reset)ConfirmRemoval(
+            "清理已下载的公开图片？",
+            "保留个人照片、旅行资料、已选位置和应用自带图片。允许公开检索时，打开地点可重新加载公开图片。旧攻略的配图可以在攻略内手动取回。",
+            "清理",cancel={reset=false}
+        ){
+            reset=false
+            vm.runAction{
             val bytes=PublicData.clearMedia(ctx)
             vm.cloud.resources.forgetPictures()
             vm.report("已清理 "+String.format(java.util.Locale.ROOT,"%.1f",bytes/1048576.0)+" MB")
-        }}},dismissButton={Action("取消"){reset=false}})
+            }
+        }
     }
 }

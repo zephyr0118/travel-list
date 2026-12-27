@@ -1,0 +1,17 @@
+[Unit]
+Description=Along Travel · 铁路公开时刻与站名
+
+[Socket]
+ListenStream=/run/along-travel-tools/rail.sock
+SocketMode=0660
+SocketUser=root
+SocketGroup=along-travel
+DirectoryMode=0755
+Accept=yes
+# Broker allows one live dispatch. Keep room for the previous worker to exit.
+MaxConnections=3
+Backlog=4
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

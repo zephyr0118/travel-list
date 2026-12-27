@@ -7,6 +7,9 @@ import androidx.compose.ui.platform.LocalContext
 import com.example.tripexecutor.data.ItemEntity
 import com.example.tripexecutor.data.ItemType
 import com.example.tripexecutor.data.cloudBoardingPoint
+import com.example.tripexecutor.domain.Book
+import com.example.tripexecutor.domain.StopFace
+import com.example.tripexecutor.domain.face
 import com.example.tripexecutor.domain.StopLayout
 import com.example.tripexecutor.domain.layout
 import com.example.tripexecutor.domain.needsPin
@@ -77,6 +80,20 @@ internal suspend fun loadForRoute(context: Context, cities: List<String?>): List
             catch (_: Exception) { null }
         }
     }
+
+/** Saved WGS pins already have all their provenance on the row. Do not
+ * block the details sheet behind an unrelated city raster or street index.
+ * Ticket departures still require the boarding city, not the arrival pin. */
+internal suspend fun legSheets(
+    context:Context,from:ItemEntity,to:ItemEntity,start:String?,end:String?,ticketCity:String?,
+):List<CitySheet>{
+    val needStart=from.latitude==null && from.longitude==null
+    val needEnd=if(to.boarding!=null)to.cloudBoardingPoint()==null
+        else to.latitude==null && to.longitude==null
+    if(!needStart && !needEnd)return emptyList()
+    return loadForRoute(context,listOf(start.takeIf{needStart},end.takeIf{needEnd},
+        if(needEnd)to.ticketCity(to.boarding,ticketCity) else null))
+}
 
 internal data class LegRevision(val start: Long, val end: Long)
 
@@ -180,7 +197,7 @@ internal fun rememberMapRoads(
             examined.retainAll(required)
             for (road in required) {
                 ensureActive()
-                if (road in examined) continue
+                if (road.receipt!=null || road in examined) continue
                 // This pass cannot open a connection. Reading the result here
                 // also covers publications skipped by a conflated StateFlow.
                 val result = vm.openAtlas.suggest(road, publicPair = false, allowRemote = false)
@@ -189,7 +206,12 @@ internal fun rememberMapRoads(
             }
         }
     }
-    return frame
+    return remember(frame,lines){
+        val entries=lines.mapNotNull{it.receipt}
+        if(entries.isEmpty())frame else RoadSnapshot(
+            frame.geometry+entries.filter{it.line.points.size>=2}.associate{it.key to it.line},
+            frame.evidence+entries.associate{it.key to it.evidence()},frame.expiresAt)
+    }
 }
 
 private data class LegQuery(val road: RoadKey, val origin: String?, val destination: String?)
@@ -239,7 +261,9 @@ internal fun rememberLeg(
     to: ItemEntity,
     cityFrom: String?,
     cityTo: String?,
+    book: Book? = null,
 ): LegEvidence? {
+    rememberMeasured(vm,from,to,book)?.let{return it.evidence()}
     if (from.tripId != to.tripId || from.dayId == null || from.dayId != to.dayId || from.id == to.id ||
         !from.needsPin() || !to.needsPin() || to.arrivalRoad() == null) return null
     val ctx = vm.context.applicationContext
@@ -263,7 +287,7 @@ internal fun rememberLeg(
             value = withContext(Dispatchers.Default) {
                 val cityA = from.mapCity() ?: cityFrom
                 val cityB = to.mapCity() ?: cityTo
-                val sheets = loadForRoute(ctx, listOf(cityA, cityB, to.ticketCity(to.boarding, cityTo)))
+                val sheets = legSheets(ctx,from,to,cityA,cityB,cityTo)
                 val a = from.confirmedPoint(ctx, cityA, sheets)
                 val b = if (to.boarding != null) to.boardingPoint(cityTo, sheets) else to.confirmedPoint(ctx, cityB, sheets)
                 val road = roadKey(from, to, a, b) ?: return@withContext null
@@ -278,7 +302,7 @@ internal fun rememberLeg(
     val road = current.road
     LaunchedEffect(current, enabled, rev, from, to) {
         val local = vm.openAtlas.suggest(road, publicPair = false, allowRemote = false)
-        if (local == null && enabled) {
+        if (local == null && enabled && to.travelEvidence?.contains("\"incomingReceipt\"")!=true) {
             // Scrolling past a row does not start another lookup. Validate
             // both sources at send time, after the local route and delay.
             delay(450)
@@ -305,4 +329,19 @@ internal fun rememberLeg(
         }
     }
     return result.takeIf { live }
+}
+
+/** A cloud itinerary may use a note, buffer or free period for a real
+ * arrival station. Expose only the precisely bound connection. Ordinary
+ * notes still have no route controls or automatic lookup. */
+@Composable internal fun hasLegEntry(vm:MainViewModel,book:Book,from:ItemEntity,to:ItemEntity):Boolean {
+    if(from.face()!=StopFace.NOTE && to.face()!=StopFace.NOTE)return true
+    if(to.travelEvidence?.contains("\"incomingReceipt\"")!=true)return false
+    return remember(vm,book,from,to){derivedStateOf{vm.cloud.resources.segment(book,from,to)!=null}}.value
+}
+
+@Composable
+internal fun rememberMeasured(vm:MainViewModel,from:ItemEntity,to:ItemEntity,book:Book?=null):CloudApproach? {
+    if(to.travelEvidence?.contains("\"incomingReceipt\"")!=true)return null
+    return remember(vm,from,to,book){derivedStateOf{vm.cloud.resources.measured(from,to,book)}}.value
 }

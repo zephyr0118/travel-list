@@ -55,10 +55,8 @@ fun Book.daysLabel():String {
 @Composable fun NewMenu(vm:MainViewModel){
  var show by rememberSaveable{mutableStateOf(false)}
  val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){it?.let(vm::readGuide)}
- Box(Modifier.heightIn(min=48.dp).clickable{show=true},contentAlignment=Alignment.Center){
-  Row(Modifier.background(C.primaryContainer,CircleShape).padding(horizontal=14.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
-   Icon(Icons.Rounded.Add,null,Modifier.size(18.dp));Space(3);Head("新建",15)
-  }
+ Box(Modifier.heightIn(min=48.dp), contentAlignment=Alignment.Center) {
+  TripCapsule("新建",JourneyIcons.add,outline=true,height=36){show=true}
  }
  if(show) ModalBottomSheet(onDismissRequest={show=false},containerColor=C.surface,
     sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)){
@@ -96,7 +94,7 @@ fun FieldGuide.ticket(s:ItemEntity)=rail.find{it[2]==s.service && it[1]==s.visit
  Row(Modifier.padding(horizontal=7.dp).fillMaxWidth().clip(RoundedCornerShape(bottomStart=23.dp,bottomEnd=23.dp)).background(Tint).clickable{if(risk!=null)open=true else vm.go("冲突")}.padding(15.dp),verticalAlignment=Alignment.CenterVertically){
   Icon(Icons.Rounded.Schedule,null,Modifier.size(19.dp),Blue);Space(9);Text(label,Modifier.weight(1f),fontSize=14.sp,lineHeight=20.sp);Icon(Icons.Rounded.ChevronRight,null,tint=Sub)
  }
- if(open && risk!=null)AlertDialog(onDismissRequest={open=false},title={Head("${risk.first.dropoff} · 换乘时间")},text={Column{
+ if(open && risk!=null)TravelChoice(onDismissRequest={open=false},title={Head("${risk.first.dropoff} · 换乘时间")},text={Column{
   Head("${risk.first.service}  ${b.ticketArrive(risk.first) ?: "待核"} 到达",16);Head("${risk.next.service}  ${risk.next.startLocalTime} 发车",16)
   Gap();Text(b.trip.guide()?.ticket(risk.next)?.get(4).orEmpty());Gap();Caption("站内走行与停止检票会继续压缩余量。改签前核对当日班次和后续停留。")
  }},confirmButton={Action("看车次"){open=false;vm.locate(risk.next,"详情")}},dismissButton={Action("问 AI"){open=false;vm.openAssistant(risk.next.id,"此项")}})
@@ -218,7 +216,7 @@ fun FieldGuide.ticket(s:ItemEntity)=rail.find{it[2]==s.service && it[1]==s.visit
    Menu("旅行回顾",icon=Icons.Rounded.History){vm.go("回顾")}
   }
  }
- if(switch)AlertDialog(onDismissRequest={switch=false},title={Head("切换旅行")},text={Column(Modifier.verticalScroll(rememberScrollState())){trips.forEach{trip->Menu(trip.name,trip.span()){vm.choose(trip.id);switch=false}}}},confirmButton={Action("关闭"){switch=false}})
+ if(switch)TravelChoice(onDismissRequest={switch=false},title={Head("切换旅行")},text={Column(Modifier){trips.forEach{trip->Menu(trip.name,trip.span()){vm.choose(trip.id);switch=false}}}},confirmButton={Action("关闭"){switch=false}})
 }
 
 @Composable fun ZoomPhoto(uri:String,label:String,pin:String?=null,lock:()->Unit={},close:()->Unit){

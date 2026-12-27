@@ -10,8 +10,9 @@ import threading
 import time
 from urllib.parse import urlsplit
 
+from . import places, segment
 from .input import PRIVATE, validate_request
-from .store import ACTIONS, KEY, LIMIT, SUMMARY, Problem, encode, fingerprint, require
+from .store import ACTIONS, KEY, LIMIT, SUMMARY, Obsolete, Problem, encode, fingerprint, require
 
 PATH = re.compile(r"/v1/plans(?:/(pln_[0-9a-f]{32})(?:/([a-z]+))?)?")
 TOKEN = re.compile(r"[a-f0-9]{64}")
@@ -56,6 +57,8 @@ class Service:
         self.live = check_live
         self.limit = Limit()
         self.decoders = threading.BoundedSemaphore(2)
+        self.comparisons = segment.Queue()
+        self.place_slots = threading.BoundedSemaphore(4)
 
     def ready(self):
         return not self.live or self.store.healthy()
@@ -84,6 +87,15 @@ class Service:
         if method == "POST" and u.path == "/v1/revoke" and not u.query:
             require(not http.json(1024))
             return 200, store.revoke(owner)
+        if method == "POST" and u.path == "/v1/places" and not u.query:
+            body = http.json(1024)
+            require(self.place_slots.acquire(blocking=False), 429, "lookup_busy")
+            try:
+                return 200, places.lookup(store, self.atlas, owner, body)
+            except Obsolete:
+                raise Problem(403, "revoked") from None
+            finally:
+                self.place_slots.release()
         path = PATH.fullmatch(u.path)
         require(path, 404, "not_found")
         pid, action = path.groups()
@@ -117,6 +129,13 @@ class Service:
                 return store.new(owner, auth, idem, valid, sig)
             finally:
                 self.decoders.release()
+        if action == "segment":
+            body = http.json(1024)
+            try:
+                with self.comparisons.slot(owner, pid, body) as waiting:
+                    return 200, segment.lookup(store, self.atlas, owner, pid, idem, body, replay_only=waiting)
+            except Obsolete:
+                raise Problem(409, "segment_changed") from None
         require(action in ACTIONS, 404, "not_found")
         body = http.json(24576)
         if action == "supplement":

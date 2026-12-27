@@ -24,16 +24,16 @@ import com.example.tripexecutor.provider.dayChecks
     if(review.warnings==0 && review.times.isEmpty() && amounts.isEmpty())return
     var shown by remember(day.dayIndex){mutableStateOf(false)}
     val alert=review.warnings>0
-    val tint=if(alert)C.error else Blue
-    Row(Modifier.fillMaxWidth().clickable{shown=true}.heightIn(min=36.dp).padding(horizontal=18.dp),
+    val tint=if(alert)C.error else coal
+    Row(Modifier.fillMaxWidth().clickable{shown=true}.heightIn(min=44.dp).padding(horizontal=20.dp),
         verticalAlignment=Alignment.CenterVertically){
         Icon(if(alert)Icons.Rounded.Info else Icons.Rounded.Schedule,null,tint=tint,modifier=Modifier.size(17.dp))
         Space()
         Text(if(alert)"当天有 ${review.warnings} 条提醒" else "当天时间安排",
             Modifier.weight(1f),fontSize=14.sp,color=tint)
-        Caption("查看试算",Blue)
+        Caption("查看试算",muted)
     }
-    if(shown)AlertDialog(onDismissRequest={shown=false},title={Head("第 ${day.dayIndex} 天 · 时间试算")},text={
+    if(shown)AiSheet(onDismissRequest={shown=false},title={Head("第 ${day.dayIndex} 天 · 时间试算")},text={
         LazyColumn(verticalArrangement=Arrangement.spacedBy(10.dp)){
             if(review.conflicts.isNotEmpty()){
                 item{Head("时间或预算冲突",16,C.error)}
@@ -50,7 +50,7 @@ import com.example.tripexecutor.provider.dayChecks
             }
             if(review.times.isNotEmpty()){
                 item{
-                    Head("按当前安排试算",16,Blue)
+                    Head("按当前安排试算",16,coal)
                     Caption("仅扣除已填时长，空档还需留出路程。入场和班次以当天公告为准。")
                 }
                 items(review.times){line->
@@ -61,5 +61,5 @@ import com.example.tripexecutor.provider.dayChecks
                 }
             }
         }
-    },confirmButton={Action("知道了"){shown=false}})
+    },confirmButton={Action("知道了",filled=true){shown=false}})
 }

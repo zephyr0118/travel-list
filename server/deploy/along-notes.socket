@@ -1,0 +1,17 @@
+[Unit]
+Description=Along Travel · 用户选择的小红书笔记
+
+[Socket]
+ListenStream=/run/along-travel-tools/notes.sock
+SocketMode=0660
+SocketUser=root
+SocketGroup=along-travel
+DirectoryMode=0755
+Accept=yes
+# Broker allows one live dispatch. Keep room for the previous worker to exit.
+MaxConnections=3
+Backlog=4
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

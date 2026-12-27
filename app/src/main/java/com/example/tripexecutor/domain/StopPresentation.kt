@@ -25,6 +25,7 @@ internal fun TripEntity.caption(days:Int):String {
 }
 
 internal fun ItemEntity.face(kind:StopLayout=layout()):StopFace = when {
+    isDepartureOnly() -> StopFace.PLACE
     kind==StopLayout.LUGGAGE -> StopFace.LUGGAGE
     type in setOf(ItemType.NOTE,ItemType.BUFFER,ItemType.FREE_TIME) -> StopFace.NOTE
     kind==StopLayout.LINK && boarding==null && dropoff==null -> StopFace.LINK
@@ -65,6 +66,7 @@ internal fun ItemEntity.stationView(number:Int?, localCopy:String?=null, day:Day
             else -> "接驳"
         }
         StopFace.PLACE -> when(type) {
+            ItemType.BUFFER -> if(subtype=="flight")"航班" else if(subtype=="rail")"车票" else "固定出发"
             ItemType.SIGHTSEEING -> "景点"
             ItemType.FOOD -> when(subtype) {
                 "food_area" -> "用餐片区"

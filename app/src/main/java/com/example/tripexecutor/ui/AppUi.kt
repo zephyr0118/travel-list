@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.*
@@ -111,42 +112,30 @@ import java.io.File
         "日程" -> b?.trip?.name ?: "行程"
         else -> page
     }
-    Scaffold(modifier=Modifier.imePadding(),snackbarHost={ SnackbarHost(snack,Modifier.padding(bottom=if(page in listOf("日程","编辑","导入预览","变更预览"))72.dp else 0.dp)) },topBar={
-        if(page!="日程")Row(Modifier.fillMaxWidth().statusBarsPadding().heightIn(min=55.dp).padding(horizontal=6.dp),verticalAlignment=Alignment.CenterVertically) {
-            if(!rootTab && page !in listOf("旅行","我的")) IconButton(onClick=vm::back) { Icon(Icons.Rounded.ArrowBack,"返回") }
-            else if(page=="旅行") Brand() else Space(14)
-            Text(title,Modifier.weight(1f),fontWeight=FontWeight.Bold,fontSize=if(page=="旅行") 21.sp else 17.sp,maxLines=if(page=="总览") 2 else 1,overflow=TextOverflow.Ellipsis)
-            if(page=="旅行") {
-                IconButton(onClick={vm.go("设置")}){Icon(Icons.Rounded.Settings,"设置",tint=Sub)}
-                NewMenu(vm);Space()
-            } else if(page=="助手") {
-                IconButton(onClick={vm.go("设置")}){Icon(Icons.Rounded.Settings,"设置")}
-            } else if(page=="日程") {
-                Action("全程"){vm.go("总览")}
-                Action("票宿"){vm.go("票宿")}
-            } else if(page in listOf("跟走","总览","清单","收藏","票宿","待安排","花费") && b!=null) {
-                val stop=page in setOf("详情","跟走")
-                Action("问 AI"){vm.openAssistant(if(stop) vm.focus else null,if(stop)"此项" else if(page=="票宿")"票宿" else "全程")}
-            } else if(page=="编辑" && vm.editor.id.isNotBlank()) Action("问 AI") { vm.openAssistant(vm.editor.id,"此项") }
-        }
+    val detailBar=remember(page,vm.focus){mutableIntStateOf(0)}
+    Scaffold(modifier=Modifier.imePadding(),snackbarHost={
+        if(page=="详情")DetailSnackbar(snack,detailBar)
+        else SnackbarHost(snack,Modifier.padding(bottom=if(page in listOf("日程","编辑","导入预览","变更预览"))72.dp else 0.dp))
+    },topBar={
+        if(page!="日程" && page!="编辑") AlongTopBar(vm,page,title,rootTab,b!=null)
     },bottomBar={
         if(rootTab || page in listOf("旅行","我的")) Navigation(vm,page)
-        if(b!=null && page in listOf("跟走","详情")) Column(Modifier.navigationBarsPadding()) {
+        // The dedicated detail page already supplies DetailActions.
+        if(b!=null && page=="跟走") Column(Modifier.navigationBarsPadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceEvenly) {
-                when(page) {
-                    "详情" -> b.stop(vm.focus)?.let { s ->
-                        Action("编辑地点",Icons.Rounded.Edit) { vm.edit("stop",s.id) }
-                        Action("问这站",Icons.Rounded.AutoAwesome,true){vm.openAssistant(s.id,"此项")};Action("导航",Icons.Rounded.NearMe) { vm.navigate(s) }
-                    }
-                    "跟走" -> JourneyActions(vm,b)
-                }
+                JourneyActions(vm,b)
             }
         }
     }) { pad ->
         val enter=remember(page){androidx.compose.animation.core.Animatable(if(page=="旅行")1f else 0f)}
         LaunchedEffect(page){enter.animateTo(1f,androidx.compose.animation.core.tween(165))}
-        Box(Modifier.then(if(page=="日程") Modifier else Modifier.padding(pad)).fillMaxSize().graphicsLayer {translationX=7.dp.toPx()*(1-enter.value)}) {
-            val saved=page in listOf("旅行","日程","总览","收藏","票宿","待安排")
+        val frame=when(page){
+            "日程" -> Modifier
+            "详情" -> Modifier.padding(pad).consumeWindowInsets(pad)
+            else -> Modifier.padding(pad)
+        }
+        Box(frame.fillMaxSize().graphicsLayer {translationX=7.dp.toPx()*(1-enter.value)}) {
+            val saved=page in listOf("旅行","日程","总览","收藏","票宿","待安排","我的","行囊","设置")
             val content:@Composable ()->Unit = {
                 when(page) {
                     "旅行" -> Column(Modifier.fillMaxSize()){
@@ -159,18 +148,9 @@ import java.io.File
                     "看看示例" -> Samples(vm)
                     "示例预览" -> SamplePreview(vm)
                     "自己安排" -> Manual(vm)
-                    "我的" -> Sheet {
-                        UpdatePanel(vm.updates)
-                        Menu("规划记录","云端进度、成稿与已保存方案",Icons.Rounded.History){vm.go("规划记录")}
-                        if(b!=null){
-                            Menu("旅行回顾",b.trip.name,Icons.Rounded.History){vm.go("回顾")}
-                            Menu("旅行费用","预算、实付和汇率",Icons.Rounded.AccountBalanceWallet){vm.go("花费")}
-                        }
-                        Menu("导入行程","从攻略、文本或截图开始",Icons.Rounded.DocumentScanner){vm.newWish(true)}
-                        Menu("本地示例","试用旅行与出发提醒",Icons.Rounded.Book){vm.go("看看示例")}
-                        Menu("设置","在线更新、AI、地图和备份",Icons.Rounded.Settings){vm.go("设置")}
-                    }
+                    "我的" -> TravellerProfile(vm,trips,b)
                     "设置" -> Settings(vm)
+                    "版本更新" -> Sheet {UpdatePanel(vm.updates)}
                     "导入预览" -> Draft(vm,b)
                     "助手" -> Assistant(vm,b)
                     "变更预览" -> Diff(vm)
@@ -178,41 +158,32 @@ import java.io.File
                     "行囊" -> Bag(vm,b,trips)
                     "核对攻略" -> ImportCheck(vm)
                     "离线资料" -> ArchiveGuide(vm,b)
-                    "编辑" -> EditorPage(vm,b)
+                    "编辑" -> EditorPage(vm,b,title)
                     else -> if(b==null) Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){ CircularProgressIndicator() }
                     else when(page) {
                         "总览" -> Overview(vm,b)
                         "日程" -> Schedule(vm,b)
                         "跟走" -> Now(vm,b,true)
-                        "详情"->key(vm.focus){Guide(vm,b)}
+                        "详情"->key(vm.focus){CompositionLocalProvider(LocalDetailBarHeight provides detailBar){Guide(vm,b)}}
                         "改计划" -> Replan(vm,b)
 
                         else -> Toolkit(vm,b,page)
                     }
                 }
             }
-            if(saved) state.SaveableStateProvider(if(page=="旅行") page else "$id/$page") { content() } else key(page) { content() }
+            if(saved) state.SaveableStateProvider(if(page in setOf("旅行","我的","收藏","设置")) page else "$id/$page") { content() } else key(page) { content() }
         }
     }
     vm.deleteTarget?.let { trip ->
-        AlertDialog(
-            onDismissRequest={if(!vm.saving)vm.requestDeletion(null)},
-            containerColor=C.surface,
-            icon={Icon(Icons.Rounded.DeleteOutline,null,tint=C.error)},
-            title={Text("删除旅行？")},
-            text={Column(Modifier.verticalScroll(rememberScrollState())){
-                Head(trip.name,18)
-                Caption(trip.span())
-                Gap(12)
-                Text("这趟旅行的行程、打卡、清单和旅行对话将一起删除。其他旅行和收藏不受影响。")
-            }},
-            dismissButton={TextButton(enabled=!vm.saving,onClick={vm.requestDeletion(null)}){Text("取消")}},
-            confirmButton={Button(enabled=!vm.saving,onClick=vm::confirmDeletion,
-                colors=ButtonDefaults.buttonColors(containerColor=C.error,contentColor=C.onError)){
-                Text(if(vm.saving)"正在删除…" else "确认删除")
-            }}
-        )
+        ConfirmRemoval("确定删除这趟旅行吗？",
+            "「"+trip.name+"」  "+trip.span()+"\n行程、打卡、清单和旅行对话将一起删除。其他旅行和收藏会保留。",
+            if(vm.saving)"正在删除…" else "确认删除",
+            cancel={if(!vm.saving)vm.requestDeletion(null)},enabled=!vm.saving,confirm=vm::confirmDeletion)
     }
+    NavigationOptions(vm)
+}
+
+@Composable internal fun NavigationOptions(vm:MainViewModel) {
     vm.routeChoice?.let { request->
         Panel({vm.selectedNav=null},8) {
             val end=request.end

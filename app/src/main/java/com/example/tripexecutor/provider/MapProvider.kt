@@ -32,6 +32,8 @@ data class RouteResult(
     val endOffset: Int = 0,
     val stairs: Boolean = false,
     val slopes: Boolean = false,
+    // Each index starts a new supplier polyline. No edge enters that vertex.
+    val breaks: Set<Int> = emptySet(),
 )
 data class MapMarker(val id: String, val title: String, val point: GeoPoint, val state: String)
 
