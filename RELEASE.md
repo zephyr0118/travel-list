@@ -11,7 +11,7 @@
 $sha = git rev-parse HEAD
 $out = $env:ALONG_OUTPUT_DIR
 ./tools/Sign-Release.ps1 -SigningDirectory $env:ALONG_SIGNING_DIR -OutDir $out
-$apk = "$out/Along-6.1.0.apk"
+$apk = "$out/Along-7.0.0.apk"
 ./tools/New-Update.ps1 -Apk $apk -Directory $out -Commit $sha -DryRun
 ./tools/New-Update.ps1 -Apk $apk -Directory $out -Commit $sha -KeyDirectory $env:ALONG_FEED_DIR
 ./tools/Publish-Release.ps1 -Directory $out -Commit $sha -Mode DryRun
@@ -21,10 +21,10 @@ $apk = "$out/Along-6.1.0.apk"
 
 ## 推广与恢复
 
-1. 在隔离模拟器核验旧版覆盖和数据、错包拒绝、签名、启动、主要行程和隐私。6.1.0 正式包版本码为 14，演练只在调试包上开启 `-PupgradeFixture=true`，生成版本码 15 的 6.1.1。用 `New-Update.ps1 -Fixture` 签发测试清单。它们绝不上传。用真实 APK 元数据核对这两组版本，不能用演练包升级已有正式安装。
+1. 在隔离模拟器核验旧版覆盖和数据、错包拒绝、签名、启动、主要行程和隐私。7.0.0 正式包版本码为 16，保留 6.1.0 的 14 和旧演练的 15，演练只在调试包上开启 `-PupgradeFixture=true`，生成版本码 17 的 7.0.1。用 `New-Update.ps1 -Fixture` 签发测试清单。它们绝不上传。用真实 APK 元数据核对这两组版本，不能用演练包升级已有正式安装。
    - 保留首次构建的普通调试 APK、设备测试 APK，再分别构建演练 APK。用同一调试签名安装普通调试包和测试包，将测试清单、演练 APK 置于应用自己的缓存目录下，文件分别为 `fixture.json` 和 `fixture.apk`。
-   - 在隔离设备显式指定模拟器序列号。以 `-e fixture yes` 先单独运行 `UpgradeRehearsalTest#resumeCancelAndRejectChangedBytes`，验证中断后续传、损坏、签名异常和取消。再运行 `UpgradeRehearsalTest#downloadAndPrompt`，验证安装授权和系统提示。正式旧版的线上检查、下载、覆盖与数据回读需要另行实测。
+   - 在隔离设备显式指定模拟器序列号。以 `-e fixture yes` 先单独运行 `UpgradeRehearsalTest#resumeCancelAndRejectChangedBytes`，验证中断后续传、损坏、签名异常和取消。再运行 `UpgradeRehearsalTest#downloadAndPrompt`，验证安装授权和系统提示。正式旧版的线上检查、下载、覆盖与数据回读需要另行实测。用专用模拟器安装已验证来源与证书的线上 6.1.0，通过应用内更新请求授权并由 Android 安装。核对已选日、锁定行程、照片、费用、提醒、密钥可用性、未完成任务和新版本查新。任何一个签名、数据或关键交互检查失败都要中止本次推广。
 2. 推送核验过的 main 后，运行 Publish-Release.ps1，保留 Directory 与 Commit 参数，选择 -Mode Draft -GatesPassed。保存返回的草稿编号。如有中断先核查既有草稿和附件。
-3. 用受限部署账号将同一 APK、stable.json、SHA256SUMS.txt 放入独立静态根下的新临时目录。在服务器执行 sha256sum -c SHA256SUMS.txt，原子移到不存在的 stable/v6.1.0。只允许 HTTPS 读取分发物。外网回读后核对长度、摘要、包名、版本和 apksigner 证书。
+3. 用受限部署账号将同一 APK、stable.json、SHA256SUMS.txt 放入独立静态根下的新临时目录。在服务器执行 sha256sum -c SHA256SUMS.txt，原子移到不存在的 stable/v7.0.0。只允许 HTTPS 读取分发物。外网回读后核对长度、摘要、包名、版本和 apksigner 证书。
 4. 以 -Mode Publish -ReleaseId 编号 -GatesPassed 再次验证附件与 OCI。核对 GitHub Release 的实际重定向和下载内容。保存原 stable 指针，在同文件系统用临时文件原子替换根 stable.json，核对两端清单与设备检查。版本目录长缓存，根清单短缓存。
 5. 异常立即停止推广，保留现场，恢复上次指针。首次上线没有旧指针时撤下入口，并同步处理 GitHub 最新清单。已安装客户端禁止降级，修复需发布更高版本码。

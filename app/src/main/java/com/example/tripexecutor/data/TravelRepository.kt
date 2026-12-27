@@ -8,6 +8,13 @@ import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
+internal fun ItemEntity.sameSavedPlace(place:PlaceEntity):Boolean {
+    fun String?.key()=this.orEmpty().trim()
+    if(title.key()!=place.name.key() || city.key()!=place.city.key() ||
+        address.key()!=place.address.key() || countryCode.key()!=place.countryCode.key())return false
+    return latitude==place.latitude && longitude==place.longitude
+}
+
 @Singleton
 class TravelRepository @Inject constructor(
     private val db: AppDatabase,
@@ -172,7 +179,19 @@ class TravelRepository @Inject constructor(
         dao.upsertPlace(place); return place.id
     }
     suspend fun deletePlace(id: String) { dao.getPlace(id)?.let { dao.deletePlace(it) } }
-    suspend fun isPlaceInTrip(placeId: String, tripId: String) = dao.getSnapshots(tripId).any { it.sourcePlaceId == placeId }
+    /** A snapshot can outlive a removed stop. Check the live rows and write
+     * the copy under one transaction, including when two taps race. */
+    suspend fun isPlaceInTrip(placeId: String, tripId: String):Boolean = db.withTransaction {
+        val place=dao.getPlace(placeId) ?: return@withTransaction false
+        dao.getTripItems(tripId).any { it.sameSavedPlace(place) }
+    }
+
+    internal suspend fun copyFavourite(place:PlaceEntity,trip:TripEntity):String? = db.withTransaction {
+        check(dao.getTrip(trip.id)?.let{!it.archived && it.name==trip.name}==true) { "这趟旅行已变化，请重新选择" }
+        check(dao.getPlace(place.id)==place) { "收藏内容已变化，请重新选择" }
+        if(dao.getTripItems(trip.id).any{it.sameSavedPlace(place)})return@withTransaction null
+        addPlaceToTrip(place.id,trip.id)
+    }
 
     suspend fun addPlaceToTrip(placeId: String, tripId: String): String = db.withTransaction {
         val place = requireNotNull(dao.getPlace(placeId)); val snapshotId = id(); val timestamp = now()

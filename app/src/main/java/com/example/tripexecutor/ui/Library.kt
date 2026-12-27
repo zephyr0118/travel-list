@@ -66,9 +66,26 @@ fun TripEntity.span():String {
     val z=endDate?.replace("-",".") ?: return a
     return if(z==a) a else a+"  –  "+if(a.take(4)==z.take(4))z.takeLast(5) else z
 }
-@Composable private fun DeleteTripButton(vm:MainViewModel,trip:TripEntity) {
-    IconButton(onClick={vm.requestDeletion(trip)},modifier=Modifier.size(48.dp)) {
-        Icon(Icons.Rounded.DeleteOutline,"删除旅行，"+trip.name,tint=Sub)
+@Composable private fun TripActions(vm:MainViewModel,trip:TripEntity,pinned:Boolean,onPinned:()->Unit) {
+    var visible by remember(trip.id){mutableStateOf(false)}
+    Box{
+        IconButton(onClick={visible=true}){
+            Icon(Icons.Rounded.MoreHoriz,"管理旅行，"+trip.name,tint=Sub)
+        }
+        DropdownMenu(visible,{visible=false}){
+            if(!trip.archived)DropdownMenuItem(
+                text={Text(if(pinned)"取消置顶" else "置顶旅行")},
+                leadingIcon={Icon(Icons.Rounded.PushPin,null)},onClick={
+                    visible=false
+                    vm.pinTrip(trip.id.takeUnless{pinned})
+                    if(!pinned){vm.choose(trip.id);onPinned()}
+                })
+            DropdownMenuItem(text={Text("打开行程")},leadingIcon={Icon(Icons.Rounded.NearMe,null)},
+                onClick={visible=false;vm.choose(trip.id);vm.go("日程")})
+            DropdownMenuItem(text={Text("删除旅行",color=C.error)},
+                leadingIcon={Icon(Icons.Rounded.DeleteOutline,null,tint=C.error)},
+                onClick={visible=false;vm.requestDeletion(trip)})
+        }
     }
 }
 
@@ -84,7 +101,41 @@ fun TripEntity.span():String {
             .minByOrNull{it.startDate.orEmpty()} ?: active.firstOrNull()
     }
     val main=b?.trip?.takeIf { row -> !row.archived && trips.any{it.id==row.id} }
-    val places=remember(trips,archive,main,q,search){trips.filter { it.archived==archive && (if(search) ("${it.name} ${it.cities} ${it.startDate.orEmpty()}").contains(q.trim(),true) else it.id!=main?.id) }}
+    val places=remember(trips,archive,main,q,search,todayKey,pinned){
+        trips.filter { it.archived==archive && (if(search) ("${it.name} ${it.cities} ${it.startDate.orEmpty()}").contains(q.trim(),true) else it.id!=main?.id) }
+            .sortedWith(compareBy<TripEntity>{
+                when {it.id==pinned->0;it.startDate==null->2;(it.endDate ?: it.startDate)<todayKey->3;else->1}
+            }.thenBy{if((it.endDate ?: it.startDate.orEmpty())>=todayKey)it.startDate else null}
+             .thenByDescending{it.startDate})
+    }
+    val homeState=rememberLazyListState()
+    val searchState=rememberLazyListState()
+    val navigation=rememberCoroutineScope()
+    val focus=LocalFocusManager.current
+    val keyboard=LocalSoftwareKeyboardController.current
+    var anchor by rememberSaveable { mutableIntStateOf(0) }
+    var offset by rememberSaveable { mutableIntStateOf(0) }
+    var restoring by rememberSaveable { mutableStateOf(false) }
+    fun rememberHome(fromCover:Boolean=false){
+        anchor=if(fromCover)0 else homeState.firstVisibleItemIndex
+        offset=if(fromCover)0 else homeState.firstVisibleItemScrollOffset
+    }
+    fun leaveResults(){
+        keyboard?.hide()
+        focus.clearFocus(force=true)
+        restoring=true
+        archive=false;search=false;q=""
+    }
+    androidx.activity.compose.BackHandler(archive || search) {
+        if(archive && search)archive=false else leaveResults()
+    }
+    LaunchedEffect(q,archive,search){
+        if(search || archive)searchState.scrollToItem(0)
+        else if(restoring){
+            homeState.scrollToItem(anchor,offset)
+            restoring=false
+        }
+    }
     LaunchedEffect(primary?.id,archive,search){
         if(!archive && !search && primary!=null && primary.id!=vm.chosen.value)vm.choose(primary.id)
     }
@@ -105,7 +156,11 @@ fun TripEntity.span():String {
         Column(Modifier.fillMaxSize()) { PlanningResume(vm); Box(Modifier.weight(1f)) { Create(vm) } }
         return
     }
-    LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(bottom=28.dp)) {
+    // A result shelf and the home cover have different scroll anchors. Reusing
+    // the lazy layout keeps its last key at the top even after switching states.
+    key(search || archive) {
+    LazyColumn(Modifier.fillMaxSize(),state=if(search || archive)searchState else homeState,
+        contentPadding=PaddingValues(bottom=28.dp)) {
         if(!archive && !search) item("planning") {
             PlanningResume(vm)
             NextTripInput(vm)
@@ -119,8 +174,15 @@ fun TripEntity.span():String {
             Column(Modifier.padding(horizontal=20.dp)) {
                 Gap(6)
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                    Head(if(live)"今天出发" else "下一趟旅行",23); Spacer(Modifier.weight(1f))
-                    Action("全部",Icons.Rounded.Sort){search=true}
+                    Box(Modifier.weight(1f)){
+                        Head(when{
+                            live->"今天的行程"
+                            main.id==pinned->"置顶旅行"
+                            (main.endDate ?: main.startDate)?.let{it<todayKey}==true->"旅行手记"
+                            else->"下一趟旅行"
+                        },22)
+                    }
+                    Action("全部",Icons.Rounded.Sort){rememberHome(fromCover=true);search=true}
                 }
                 Gap(5)
                 TripHero(vm,b,today,live,pinned==main.id)
@@ -146,39 +208,60 @@ fun TripEntity.span():String {
                         Caption("看票",Blue)
                     }
                 }
-                Gap(16)
+                Gap(13)
+                Line()
             }
         }
-        item("update"){if(vm.updates.showHint)UpdatePanel(vm.updates)}
-        item("shelf") {
-            Column(Modifier.padding(horizontal=18.dp)){
+        if(!archive && !search && vm.updates.showHint)item("update"){
+            Box(Modifier.padding(horizontal=20.dp)){UpdatePanel(vm.updates)}
+        }
+        item(if(search || archive)"shelf-query" else "shelf-home") {
+            Column(Modifier.padding(horizontal=20.dp)){
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)){Head(if(archive)"已归档" else if(search)"我的旅行" else if(places.isEmpty())"" else "其他旅行",19)}
-                    if(trips.size>5 || search) IconButton(onClick={search=!search;q=""}) {Icon(if(search)Icons.Rounded.Close else Icons.Rounded.Search,"搜索旅行")}
-                    if(archive || trips.any{it.archived}) Action(if(archive)"返回" else "已归档"){archive=!archive}
+                    if(trips.size>1 || search) IconButton(onClick={
+                        if(search && !archive) leaveResults() else {
+                            if(!archive)rememberHome()
+                            search=!search;q=""
+                        }
+                    }) {Icon(if(search)Icons.Rounded.Close else Icons.Rounded.Search,if(search)"结束搜索" else "搜索旅行")}
+                    if(archive || trips.any{it.archived}) Action(if(archive)"返回" else "已归档"){
+                        if(archive && !search) leaveResults() else {
+                            if(!search)rememberHome()
+                            archive=!archive
+                        }
+                    }
                 }
                 if(search)Field(q,"旅行名、城市或出发日"){q=it}
             }
         }
         items(places,key={it.id}) { t->
-            Row(Modifier.fillMaxWidth().clickable {vm.choose(t.id);vm.go("日程")}.padding(horizontal=18.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().clickable(onClickLabel="打开"+t.name) {vm.choose(t.id);vm.go("日程")}.padding(start=20.dp,end=8.dp,top=10.dp,bottom=10.dp),verticalAlignment=Alignment.CenterVertically) {
                 ShelfPicture(vm,t)
                 Space(12)
-                Column(Modifier.weight(1f)){Head(t.name,17);Gap(4);Caption((if(t.theme=="虚构演练")"示例  ·  " else "")+t.span())}
-                if(!archive)IconButton(onClick={vm.pinTrip(t.id);vm.choose(t.id);search=false}){
-                    Icon(Icons.Rounded.PushPin,"置顶"+t.name,tint=if(t.id==pinned)Blue else Sub)
+                Column(Modifier.weight(1f)){
+                    if(t.id==pinned)Caption("已置顶",Blue)
+                    Text(t.name,color=Ink,fontSize=17.sp,lineHeight=23.sp,fontWeight=FontWeight.SemiBold,
+                        maxLines=2,overflow=TextOverflow.Ellipsis)
+                    Gap(4)
+                    Caption((if(t.theme=="虚构演练")"示例  ·  " else "")+t.span())
+                    if(t.cities.isNotBlank() && !t.name.contains(t.cities))Text(t.cities,color=Sub,fontSize=13.sp,
+                        lineHeight=19.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
                 }
-                DeleteTripButton(vm,t)
+                TripActions(vm,t,t.id==pinned){
+                    rememberHome(fromCover=true);leaveResults();navigation.launch{homeState.scrollToItem(0)}
+                }
             }
         }
         item {
             Column(Modifier.padding(horizontal=18.dp)){
-                if(places.isEmpty() && (archive || search)) Menu("没有找到旅行","返回全部行程"){archive=false;search=false;q=""}
+                if(places.isEmpty() && (archive || search)) Menu("没有找到旅行","返回全部行程"){leaveResults()}
                 if(!archive && !search) {
                     Action("本地示例",Icons.Rounded.Book){vm.go("看看示例")}
                 }
             }
         }
+    }
     }
 }
 

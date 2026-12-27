@@ -76,6 +76,31 @@ internal object PhotoCache {
     private const val MAX_CACHE = 160L*1024*1024
     private const val MAX_BYTES = 3_500_000
     private var additions=0
+    internal suspend fun accept(ctx:Context,photo:OpenPhoto,bytes:ByteArray,generation:Long):OpenPhoto {
+        require(bytes.size in 1..MAX_BYTES && bytes.fingerprint()==photo.image &&
+            photo.cropAllowed && photo.redistribution && commonsFile(photo.page)!=null)
+        require(PhotoReview.load(ctx)?.excludes(photo.entity,photo.sourceHash,photo.image)==false)
+        val sample=visual(bytes)
+        val checked=photo.copy(bytes=bytes.size,visualHash=sample.edges,toneHash=sample.tone,
+            displayScore=photo.confidence+sample.light,lightAdjustment=sample.light)
+        val task=currentCoroutineContext()
+        publicWrites.save(generation){
+            check(ctx.publicInfoEnabled())
+            val target=checked.local(ctx)
+            if(target.exists() && intact(target,checked.image,true))return@save
+            val folder=ctx.mediaDir()
+            check(folder.isDirectory || folder.mkdirs())
+            val temp=File.createTempFile("cloud-thumb",".part",folder)
+            try{
+                temp.outputStream().use{it.write(bytes);it.fd.sync()}
+                task.ensureActive()
+                check(temp.renameTo(target))
+                synchronized(fingerprints){fingerprints.remove(target.absolutePath)}
+                if(++additions%12==0)trim(ctx,MAX_CACHE)
+            }finally{temp.delete()}
+        }
+        return checked
+    }
     internal fun visual(data: ByteArray): VisualSample {
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(data,0,data.size,options)

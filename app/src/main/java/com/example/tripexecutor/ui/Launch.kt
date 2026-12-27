@@ -62,6 +62,7 @@ import androidx.compose.ui.draw.shadow
                         current->Unit
                         name!="助手"->vm.go(name,true)
                         vm.studio.busy->vm.studio.returnToTask()
+                        vm.cloud.foreground!=null->vm.cloud.foreground?.let{vm.cloud.open(it)}
                         else->vm.openAssistant()
                     }
                 }.heightIn(min=62.dp).padding(vertical=6.dp),horizontalAlignment=Alignment.CenterHorizontally,
@@ -74,7 +75,7 @@ import androidx.compose.ui.draw.shadow
             }
             tab("旅行","计划",Icons.Rounded.Explore)
             tab("收藏","收藏",Icons.Rounded.BookmarkBorder)
-            tab("助手",if(large)"AI" else "沿途 AI",Icons.Rounded.AutoAwesome)
+            tab("助手",when{vm.cloud.active->"云端任务";vm.cloud.unread->"规划完成";large->"AI";else->"沿途 AI"},Icons.Rounded.AutoAwesome)
             tab("行囊","行囊",Icons.Rounded.WorkOutline)
             tab("我的","我的",Icons.Rounded.Person)
         }
@@ -123,7 +124,8 @@ import androidx.compose.ui.draw.shadow
     val preferences=remember{vm.context.getSharedPreferences("travel-style",0)}
     var solo by remember { mutableStateOf(preferences.getBoolean("solo",false)) }
     val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){uris->
-        if(uris.isNotEmpty())vm.studio.open(null,text=vm.wish,category="导入",fresh=true,photos=uris.distinct())
+        if(uris.isNotEmpty())vm.studio.open(null,text=vm.wish,category="导入",fresh=true,photos=uris.distinct(),
+            appendTarget=vm.appendTo.takeIf{guide})
     }
     val typing=WindowInsets.ime.getBottom(LocalDensity.current)>0
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=19.dp)) {
@@ -140,7 +142,10 @@ import androidx.compose.ui.draw.shadow
         }
         Gap(20)
         Composer(vm.wish,if(guide)"粘贴攻略，用换行或 → 分隔地点" else "输入目的地、天数和愿望…",true,vm.busy,{vm.wish=it}){
-            if(vm.wish.isBlank()) vm.studio.open(null)
+            if(vm.wish.isBlank() && guide)vm.studio.open(null,category="导入",fresh=true,appendTarget=vm.appendTo)
+            else if(vm.wish.isBlank()) vm.studio.open(null)
+            else if(guide && !vm.cloud.privateMode)vm.studio.open(null,text=vm.wish,
+                category="导入",send=true,fresh=true,appendTarget=vm.appendTo)
             else if(guide)vm.request(false,true)
             else vm.planWish(vm.wish,solo)
         }
@@ -179,7 +184,9 @@ import androidx.compose.ui.draw.shadow
                 Switch(checked=solo && !overridesSolo(vm.wish),onCheckedChange=null,enabled=!overridesSolo(vm.wish))
             }
         }
-        if(guide && "https://" in vm.wish){
+        if(guide && vm.wish.noteLinks().isNotEmpty()){
+            Caption("已识别 "+vm.wish.noteLinks().size+" 条小红书分享。发送前可核对资料范围。")
+        }else if(guide && "https://" in vm.wish && !vm.cloud.privateMode){
             Caption("只读取苏博、南海博物馆公开文章及中文维基导游。其他链接请补充截图或正文。")
             Action("读取公开资料",Icons.Rounded.Link,enabled=!vm.busy){vm.readArticles()}
         }
@@ -187,17 +194,24 @@ import androidx.compose.ui.draw.shadow
         Gap(12)
         if(guide || more)Row {
             if(guide)Shortcut("识别图片",Icons.Rounded.AddPhotoAlternate){pick.launch(arrayOf("image/*"))}
-            if(guide)Shortcut("AI 整理",Icons.Rounded.AutoAwesome){vm.studio.open(null,text=vm.wish,category="导入",send=true,fresh=true)}
+            if(guide)Shortcut("离线整理",Icons.Rounded.Description){vm.request(false,true)}
             Shortcut("自己安排",Icons.Rounded.EditCalendar){vm.go("自己安排")}
         }
         if(!typing && (guide || more)){
+            if(guide)NoteImportButton(vm)
             FileEntry(vm)
             if(!guide)Action("查看本地示例",Icons.Rounded.East){vm.go("看看示例")}
         }
         if(!guide && !typing && !more)Action("查看本地示例",Icons.Rounded.East){vm.go("看看示例")}
-        if(guide)Caption("发送箭头只在本机拆分文字。选用 AI 时先确认发送范围。")
+        if(guide)Caption(if(vm.cloud.privateMode)"仅在本机拆分文字，不会上传资料。"
+            else "正常发送前会让你核对资料与授权，也可以选离线整理。")
     }
 }
+internal data class MessageRow(val stamp:Long,val key:String,val turn:Exchange?=null,val job:CloudJob?=null)
+internal fun messageRows(turns:List<Exchange>,jobs:List<CloudJob>)=
+    (turns.map{MessageRow(it.at,"turn-"+it.at,turn=it)}+
+        jobs.map{MessageRow(it.created,"cloud-"+it.key,job=it)}).sortedBy{it.stamp}
+
 @Composable fun Assistant(vm:MainViewModel,b:Book?) {
     val s=vm.studio
     val config by vm.config.collectAsState()
@@ -205,6 +219,13 @@ import androidx.compose.ui.draw.shadow
     val scope=b?.takeIf{it.trip.id==s.owner}
     val stop=scope?.stop(vm.assistantTarget)
     val turns=s.thread.turns
+    val cloud=vm.cloud
+    val jobs=cloud.session(s.thread.id,s.owner).asReversed()
+    val timeline=remember(turns,jobs){messageRows(turns,jobs)}
+    val currentJob=jobs.lastOrNull()
+    val importId=s.importTarget ?: currentJob?.pendingAppend?.takeIf{s.owner==null}
+    val library by vm.trips.collectAsState()
+    val destination=library.firstOrNull{it.id==importId}
     var history by remember {mutableStateOf(false)}
     var setting by remember {mutableStateOf(false)}
     val scroll=rememberLazyListState()
@@ -242,38 +263,79 @@ import androidx.compose.ui.draw.shadow
             editing=null
         }})
     }
-    val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){list->if(list.isNotEmpty()) {s.images=list.distinct();if(scope==null)s.mode="导入"}}
+    val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){list->if(list.isNotEmpty()) {
+        s.images=(s.images+list).distinct()
+        if(scope==null)s.mode="导入"
+    }}
     val typing=WindowInsets.ime.getBottom(LocalDensity.current)>0
     // A newly inserted request can be shorter than the viewport. The first
     // scroll is then clamped to part of the preceding answer. Follow its
     // measured growth until the request header is visible, unless the user
     // explicitly navigated back through history.
     val last=turns.lastOrNull()
-    LaunchedEffect(last?.at,s.thread.id,last?.task?.lastSeq,s.busy) {
-        if(last!=null && !s.readingHistory){
+    val tail=timeline.lastOrNull()
+    LaunchedEffect(tail?.key,s.thread.id,last?.task?.lastSeq,s.busy) {
+        if(tail!=null && !s.readingHistory){
             withFrameNanos{}
             if(!s.readingHistory && !scroll.isScrollInProgress){
-                val target=if(!s.busy && stop!=null && last.target!=stop.id)turns.size else turns.lastIndex
+                val target=if(!s.busy && stop!=null && last!=null && last.target!=stop.id)
+                    timeline.size else timeline.lastIndex
                 if(scroll.firstVisibleItemIndex<target)scroll.scrollToItem(target)
             }
         }
     }
     LaunchedEffect(dragging,s.thread.id) {
-        if(dragging && s.busy)s.readingHistory=true
+        if(dragging && (s.busy || currentJob?.active==true))s.readingHistory=true
     }
     Column(Modifier.fillMaxSize()){
         Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically) {
             Icon(Icons.Rounded.AutoAwesome,null,Modifier.size(18.dp),Blue);Space()
             Column(Modifier.weight(1f).clickable(enabled=!s.busy){setting=true}){
-                Text(stop?.title ?: if(scope!=null)if(vm.scope=="当天")dayLabel(scope.day(vm.dayId))+" · 当天" else vm.scope else "新旅行",fontSize=15.sp,fontWeight=FontWeight.Bold)
-                if(!s.configured)Caption("连接 AI 服务",Blue)
+                if(importId!=null){
+                    val name=destination?.name?.let{"追加到 "+it} ?: if(vm.libraryReady)"原旅行已移除" else "正在读取旅行"
+                    Text(name,Modifier.testTag("cloud:append-target"),fontSize=15.sp,fontWeight=FontWeight.Bold,
+                        maxLines=2,overflow=TextOverflow.Ellipsis)
+                }else Text(stop?.title ?: if(scope!=null)if(vm.scope=="当天")dayLabel(scope.day(vm.dayId))+" · 当天" else vm.scope else "新旅行",fontSize=15.sp,fontWeight=FontWeight.Bold)
+                if(importId!=null)Caption(when{
+                    destination==null && vm.libraryReady->"请重新选择旅行，暂不追加"
+                    cloud.privateMode->"仅在本机处理 · 先预览，确认后追加"
+                    else->"先预览，确认后追加"
+                },Blue)
+                else if(cloud.privateMode)Caption("仅在本机处理",Blue)
+                else if(!s.configured)Caption("连接 AI 服务",Blue)
+                else if(s.mode=="对话")Caption(cloudModels[cloud.options.model] ?: "自动选择",Blue)
             }
             IconButton(enabled=!s.busy,onClick={history=true}){Icon(Icons.Rounded.History,"对话记录")}
             IconButton(enabled=!s.busy,onClick={setting=true}){Icon(Icons.Rounded.Tune,"偏好与授权")}
         }
         Gap(5);Line()
         LazyColumn(Modifier.weight(1f),state=scroll,contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(18.dp)){
-            if(turns.isEmpty())item {
+            if(turns.isEmpty() && jobs.isEmpty() && (s.notes.isNotEmpty() || s.images.isNotEmpty()) &&
+                s.mode in setOf("导入","对话"))item{
+                Head("整理这组旅行资料",21)
+                Gap(6)
+                Caption("点选下面的要求补充到输入框，确认后再发送。")
+                Gap()
+                val suggestions=listOf(
+                    Triple("安排顺路的日程","先去重，再按顺路程度排每天的行程，标出无法兼顾的地点。",Icons.Rounded.Route),
+                    Triple("挑拍照机位","标出机位、适合的时段、到达方式和备选角度。",Icons.Rounded.PhotoCamera),
+                    Triple("找附近的美食","按路段列出招牌菜、排队风险和附近替代。",Icons.Rounded.Restaurant),
+                    Triple("核对避坑提醒","区分个人感受与可核实的信息，列出预约、闭馆和绕行风险。",Icons.Rounded.FactCheck)
+                )
+                suggestions.forEach{(label,text,icon)->
+                    val chosen=text in s.input
+                    Row(Modifier.fillMaxWidth().heightIn(min=53.dp).clip(Curve)
+                        .clickable(enabled=!s.busy && !chosen){
+                            s.input=listOf(s.input.trimEnd(),text).filter{it.isNotBlank()}.joinToString("\n")
+                        }.padding(horizontal=8.dp,vertical=9.dp),verticalAlignment=Alignment.CenterVertically){
+                        Icon(icon,null,Modifier.size(21.dp),Blue)
+                        Space(12)
+                        Text(label,Modifier.weight(1f),color=Ink,fontSize=16.sp,fontWeight=FontWeight.Medium)
+                        if(chosen)Caption("已加入",Blue)
+                        else Icon(Icons.Rounded.Add,null,Modifier.size(19.dp),Sub)
+                    }
+                }
+            }else if(turns.isEmpty() && jobs.isEmpty())item {
                 Head(if(stop!=null)"想多了解这一站？" else if(scope!=null)"一起看看怎么走" else "说说你想要的旅行",21)
                 Gap()
                 val ideas=when{
@@ -283,8 +345,10 @@ import androidx.compose.ui.draw.shadow
                 }
                 if(!s.busy)ideas.forEach{q->Menu(q,icon=Icons.Rounded.NorthWest){s.input=q;s.ask()}}
             }
-            itemsIndexed(turns,key={_,t->t.at}){_,t->
-                Column {
+            items(timeline,key={it.key}){part->
+                val t=part.turn
+                if(t==null)CloudEntry(vm,requireNotNull(part.job))
+                else Column {
                     Box(Modifier.align(Alignment.End).padding(start=28.dp).background(C.primaryContainer,RoundedCornerShape(18.dp,18.dp,3.dp,18.dp)).padding(13.dp)){
                         var fullQuestion by rememberSaveable(t.at){mutableStateOf(false)}
                         val long=t.question.length>100 || t.question.count{it=='\n'}>4
@@ -348,10 +412,13 @@ import androidx.compose.ui.draw.shadow
                 stop.visitIdeas().take(2).forEach{q->Menu(q,icon=Icons.Rounded.NorthWest){s.input=q;s.ask()}}
             }
         }
+        if(cloud.preparing==s.thread.id)CloudPreparing(cloud)
+        if(vm.answer.isNotBlank())Box(Modifier.fillMaxWidth().padding(horizontal=16.dp).heightIn(max=132.dp)
+            .verticalScroll(rememberScrollState())){Caption(vm.answer,Ink)}
         if(s.busy && turns.isNotEmpty()){
             ActivePlanningBar(s,turns.last()){
                 s.readingHistory=false
-                jumping.launch{scroll.animateScrollToItem(turns.lastIndex)}
+                jumping.launch{scroll.animateScrollToItem(timeline.indexOfLast{it.turn!=null}.coerceAtLeast(0))}
             }
         }
         if(!s.busy && turns.lastOrNull()?.state=="待确认" && turns.last().patch.isNotEmpty()){
@@ -366,9 +433,14 @@ import androidx.compose.ui.draw.shadow
         if(s.lastError.isNotEmpty() && (s.readingHistory ||
                 turns.lastOrNull()?.task?.events?.lastOrNull()?.message!=s.lastError))
             Box(Modifier.padding(horizontal=16.dp)){Caption(s.lastError,C.error)}
-        if(s.images.isNotEmpty() && !s.busy)LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
-            items(s.images,key={it.toString()}) {u->Picture(Scene.CRAFT,Modifier.size(56.dp).clip(Curve),u.toString())}
-            item{Action("移除"){s.images=emptyList()}}
+        if(!s.busy && (s.images.isNotEmpty() || s.notes.isNotEmpty())){
+            if(typing)Strip{
+                if(s.images.isNotEmpty())CloudImages(s,true)
+                if(s.notes.isNotEmpty())CloudNotes(s,true)
+            }else{
+                if(s.images.isNotEmpty())CloudImages(s,false)
+                if(s.notes.isNotEmpty())CloudNotes(s)
+            }
         }
         if(!s.busy && !typing)Strip {
             IconButton(onClick={pick.launch(arrayOf("image/*"))}){Icon(Icons.Rounded.AddPhotoAlternate,"添加图片")}
@@ -383,7 +455,7 @@ import androidx.compose.ui.draw.shadow
         }
         Box(Modifier.padding(horizontal=12.dp,vertical=8.dp)){
             val supplement=s.busy && s.mode=="对话" && !s.committing
-            val hint=if(supplement)"补充要求，随时调整…" else when(s.mode){
+            val hint=if(supplement || currentJob?.active==true && currentJob.canAdd)"补充要求，随时调整…" else when(s.mode){
                 "绘图"->"封面、日签或海报，写下风格和比例"
                 "文稿"->"写讲解、通知、游记…"
                 else->"继续聊，或说说想改哪里"
@@ -397,17 +469,21 @@ import androidx.compose.ui.draw.shadow
             }
         }
     }
-    if(s.consent){
-        val permissions=remember(s.thread.id,s.destination){
-            PlannerPermissions(vm.context){
-                vm.cancelDraftMedia()
-                vm.researchQueue(emptyList())
-            }
-        }
-        fun send(always:Boolean)=s.submit(always){if(s.mode!="绘图")permissions.approve()}
-        AlertDialog(onDismissRequest={s.cancelSwitch()},title={Head(if(s.configured)"本次会发送什么？" else "连接个人 AI 服务")},text={
+    s.disclosure?.let{choice->CloudPermission(vm,choice)}
+    s.instantDisclosure?.let{permissions->
+        val material=s.materialQuestion
+        val personal=s.input.personalTravelData() || s.thread.preferences.personalTravelData()
+        fun send(always:Boolean)=s.submit(always){if(s.mode!="绘图" && material==null)permissions.approve()}
+        AlertDialog(onDismissRequest={s.cancelSwitch()},title={Head(if(material!=null)"只问这批资料" else if(s.configured)"本次会发送什么？" else "连接个人 AI 服务")},text={
         Column(Modifier.verticalScroll(rememberScrollState())){
-            Caption(s.destination,Blue);Gap()
+            var details by remember(s.thread.id){mutableStateOf(false)}
+            Row(Modifier.fillMaxWidth().clickable{details=!details}.heightIn(min=44.dp),
+                verticalAlignment=Alignment.CenterVertically){
+                Box(Modifier.weight(1f)){Caption("沿途 AI · 即时服务",Blue)}
+                Caption(if(details)"收起" else "服务地址")
+            }
+            if(details)Caption(s.destination,Sub)
+            Gap()
             s.scopeSwitch?.let{choice->
                 Head("仅预览第 ${choice.day.number} 天",17)
                 Caption(choice.day.note)
@@ -427,10 +503,15 @@ import androidx.compose.ui.draw.shadow
                     else "只处理本次新要求。上次的草案仍在会话里。")
             }
             if(s.resending)Caption("上次请求可能已经计费。确认后将按本次要求继续，可能产生新的费用。",C.error)
-            Text(if(!s.configured)"请在设置中保存自己的服务密钥。离线可手动创建、整理攻略和编辑行程。"
+            if(material!=null){
+                Text("一次性发送本次问题、"+material.texts.size+" 条所选正文与 "+material.images.size+" 张图片或识别文字。")
+                Caption("只回答问题，不打开链接，不发送历史、行程或偏好，不生成或修改旅行。正文和截图仅作为参考。")
+                if(!s.configured)Caption("请先在设置中保存自己的服务密钥。")
+            }else Text(if(!s.configured)"请在设置中保存自己的服务密钥。离线可手动创建、整理攻略和编辑行程。"
                 else if(s.mode=="绘图")"按图像接口请求 1 张，发送城市、上次创作提示和本次描述。可能单独收费，当前费率未核实。不会自动更换模型。"
                 else "发送提问、相关对话和偏好"+if(scope!=null)"、本趟日程、日期、同伴人数、费用、进度及当前站附近的攻略与步骤。不发送私注、坐标及其他旅行。" else "。不发送已有旅行。")
-            if(s.mode=="导入" && !s.input.lineSequence().all(::safeText))Caption("将跳过链接和可疑指令，保留安全正文。受限网页可用截图继续。",C.error)
+            if(personal)Caption("内容可能包含联系方式或预订信息，建议删去不需要的个人资料。",C.error)
+            if(material==null && s.mode=="导入" && !s.input.lineSequence().all(::safeText))Caption("将跳过链接和可疑指令，保留安全正文。受限网页可用截图继续。",C.error)
             if(s.images.isNotEmpty()){
                 Text("已选 ${s.images.size} 张图片，请先去除证件、订单等隐私。")
                 Row(Modifier.fillMaxWidth().clickable{s.localOcr=!s.localOcr}.heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
@@ -439,17 +520,10 @@ import androidx.compose.ui.draw.shadow
                 }
                 Caption(if(s.localOcr)"文字清楚时发送摘录，图表、外文或模糊处可能发送图片片段。自动遮挡可能遗漏。ML Kit 会收集设备和性能等诊断信息。"
                     else "不提取本机文字，将发送图片供模型查看。")
-                if(s.mask)LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                    items(s.images,key={it.toString()}){u->
-                        Box(Modifier.size(96.dp,124.dp)){
-                            Picture(Scene.CRAFT,Modifier.matchParentSize(),u.toString())
-                            Box(Modifier.align(Alignment.Center).fillMaxWidth().fillMaxHeight(.2f).background(Color.Black))
-                        }
-                    }
-                }
+                if(s.mask)MaskSelection(s.images)
                 Row(verticalAlignment=Alignment.CenterVertically){Checkbox(s.mask,{s.mask=it});Text("遮住图片正中 20% 高度，保留首尾")}
             }
-            if(s.configured && s.mode!="绘图"){
+            if(s.configured && s.mode!="绘图" && material==null){
                 Gap()
                 Caption("下列联网开关同步到本机设置。开启需确认发送，关闭立即生效。")
                 Row(Modifier.fillMaxWidth().toggleable(permissions.online,role=Role.Checkbox,onValueChange=permissions::research)
@@ -467,29 +541,34 @@ import androidx.compose.ui.draw.shadow
                 RefreshOnce(s)
             }
             if(s.configured){
-                if(scope!=null)Caption("根据需要核对资料，遵循地图资料开关。可随时停止。")
+                if(material!=null)Caption("本次只读问答使用即时对话服务。请保持应用联网直到收到回复。")
+                else if(scope!=null)Caption("根据需要核对资料，遵循地图资料开关。可随时停止。")
+                else if(s.mode=="对话" && s.input.informationRequest())Caption("本次只回答问题，不改动行程，可随时停止。")
                 else if(s.mode=="对话")Caption("先生成可编辑的草案，仅按缺项补充。开启公开资料后可联网搜索。可随时停止。")
                 Caption("用量按服务商规则计费，可在会话偏好中查看统计。")
             }
-            if(s.configured && s.mode!="绘图" && s.mode!="导入" && s.images.isEmpty() && s.scopeSwitch==null)Action("本趟持续允许",Icons.Rounded.DoneAll){send(true)}
+            if(material==null && !personal && s.configured && s.mode!="绘图" && s.mode!="导入" && s.images.isEmpty() && s.scopeSwitch==null)Action("本趟持续允许",Icons.Rounded.DoneAll){send(true)}
         }
-    },confirmButton={Action(if(s.configured)"仅这次发送" else "去设置",filled=true){if(s.configured)send(false)else{s.consent=false;vm.go("设置")}}},
-    dismissButton={if(s.scopeSwitch!=null)Action("取消"){s.cancelSwitch()}
+    },confirmButton={Action(if(s.configured)"仅这次发送" else "去设置",filled=true){if(s.configured)send(false)else{s.cancelSwitch();vm.go("设置")}}},
+    dismissButton={if(material!=null || s.scopeSwitch!=null)Action("取消"){s.cancelSwitch()}
         else Action("保持离线"){s.consent=false;if(scope==null){val q=s.input;vm.newWish(true);vm.wish=q}else vm.back()}})
     }
     if(history)AlertDialog(onDismissRequest={history=false},title={Head("会话记录")},text={
         val who=s.owner
         val current=s.thread
-        val prior by produceState<List<String>?>(null,who,current.id){
+        val cloudIds=cloud.history.filter{it.belongsTo(who)}.map{it.key to it.session}
+        val prior by produceState<List<String>?>(null,who,current.id,cloudIds){
             value=s.historyIds(who,current.id)
         }
         LazyColumn(Modifier.fillMaxWidth().heightIn(max=360.dp).testTag("planning-history")){
+            item{Menu("规划记录","正在规划与已保存的行程",Icons.Rounded.History){history=false;vm.go("规划记录")}}
             item(key=current.id){
-                Menu(current.turns.firstOrNull()?.question?.take(36) ?: "新对话","当前 · ${current.turns.size} 轮"){history=false}
+                Menu(current.turns.firstOrNull()?.question?.take(36) ?: jobs.firstOrNull()?.question?.take(36) ?: "新对话",
+                    "当前 · "+(current.turns.size+jobs.size)+" 轮"){history=false}
             }
             if(prior==null)item{Caption("正在读取会话记录")}
             items(prior.orEmpty(),key={it}){id->
-                val title by produceState<ConversationTitle?>(null,who,id){
+                val title by produceState<ConversationTitle?>(null,who,id,cloudIds){
                     value=s.historyTitle(who,id) ?: ConversationTitle("会话暂时无法读取",-1)
                 }
                 val row=title
@@ -506,10 +585,25 @@ import androidx.compose.ui.draw.shadow
         var pref by remember{mutableStateOf(s.thread.preferences)}
         var deleting by remember{mutableStateOf(false)}
         AlertDialog(onDismissRequest={setting=false},title={Head("会话偏好")},text={Column(Modifier.verticalScroll(rememberScrollState())){
-            Field(pref,"本会话长期偏好",2){pref=it};Gap()
+            Field(pref,"本会话长期偏好",2){pref=it}
+            if(pref.isNotEmpty())Action("清空本会话偏好",Icons.Rounded.DeleteOutline){pref=""}
+            if(s.configured && cloud.canSync && cloud.ready)CloudMemory(vm)
+            Gap()
+            if(s.thread.id in cloud.options.approvedSessions)
+                Action("恢复云端逐次确认"){cloud.stopApprovals(s.thread.id)}
+            Menu("模型与云端授权",if(cloud.privateMode)"仅在本机处理" else cloudModels[cloud.options.model].orEmpty()){
+                setting=false;vm.go("设置")
+            }
             if(s.mode!="绘图")RefreshOnce(s)
             val receipts by produceState<List<Receipt>>(emptyList(),s.thread.id){value=withContext(Dispatchers.Default){s.ledger.rows()}}
-            Caption("今日 · "+receipts.filter{it.date==LocalDate.now().toString()}.summary())
+            currentJob?.brief?.meter?.let{meter->
+                Menu("最近一份云端规划",meter.summary()){
+                    setting=false
+                    cloud.reading(currentJob.resultKey).tab="HISTORY"
+                    cloud.open(currentJob)
+                }
+            }
+            Caption("今日即时请求 · "+receipts.filter{it.date==LocalDate.now().toString()}.summary())
             s.thread.turns.lastOrNull()?.let{t->
                 val task=t.task?.id ?: s.thread.id+"-"+t.at
                 val taskRows=receipts.filter{it.taskId==task}
@@ -526,8 +620,9 @@ import androidx.compose.ui.draw.shadow
             }
             Action("清除用量统计"){s.ledger.clear();s.frames.clear();setting=false}
             Action("清除公开研究缓存"){FactCache(app).clear();setting=false}
-            if(s.thread.consent.isNotBlank())Action("撤回持续授权"){s.update(s.thread.copy(consent=""));setting=false}
+            if(s.consented)Action("撤回持续授权"){s.update(s.thread.copy(consent=""));setting=false}
+            if(deleting && jobs.isNotEmpty())Caption("只清除本机对话和偏好。已提交的规划请在规划记录里单独删除。")
             Action(if(deleting)"确认清除此会话" else "清除会话"){if(deleting){s.erase();setting=false}else deleting=true}
-        }},confirmButton={Action("完成",filled=true,enabled=safeText(pref)){s.update(s.thread.copy(preferences=pref));setting=false}})
+        }},confirmButton={Action("完成",filled=true,enabled=safeText(pref) && !forbiddenCredential.containsMatchIn(pref)){s.update(s.thread.copy(preferences=pref));setting=false}})
     }
 }

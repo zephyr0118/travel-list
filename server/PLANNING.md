@@ -1,0 +1,37 @@
+# 沿途 7 规划调用路径
+
+Android 路径从 `app/src/main/java/com/example/tripexecutor/` 起算，服务端路径从 `server/` 起算。请求与回包字段见 [API.md](API.md)，运行与恢复见 [README.md](README.md)。
+
+| 路径 | 谁推进下一轮 | 断开后的行为 |
+| --- | --- | --- |
+| 离线整理、即时对话与旧版多轮规划 | 本机视图模型、会话及工具 | 已写入的对话和草案可恢复。未完成的本机调用可能中断 |
+| 旧版 `/v1/tasks` | 通用队列执行一次已提交的模型请求 | 按原任务取回。没有独立的旅行工具循环 |
+| 7.0 `/along-travel/v1/plans` | 独立旅行服务的规划与执行进程 | **被服务端接收后**，取回页面、手机和桌面均可离线。回执未确认前仍要联网核对 |
+
+## 普通输入与资料入口
+
+- `ui/HomeSurface.kt` 的 `planWish`、`ui/Launch.kt` 的 `Create`、`Assistant` 进入 `ui/Studio.kt` 的 `open → ask`。全程、当天与单站从 `MainViewModel.openAssistant` 传入范围。`JourneyPanels.kt`、`JourneyConnections.kt`、`JourneyGuide.kt` 和 `Editor.kt` 的地点、交通、停留与收藏快捷操作也调用 `studio.open`。
+- `MainActivity.handleShare` 接收文字、图片与文档。`ui/NoteImport.kt` 的 `noteParcel`、`NoteImportButton`、`ReviewNotes` 核对多篇资料和追加目标。`CloudComposer.kt` 的 `noteLinks` 处理输入框链接。`CloudUI.kt` 的 `CloudNotes`、`CloudImages`、`CloudPermission` 和 `PlannerPermissions.kt` 控制提交范围。授权后 `ui/ImageSlices.kt` 的 `prepareImages` 处理已选择的图片。仅有链接而无正文时，服务端会说明缺失。
+- `CloudComposer.kt` 的 `CloudPlan.route` 与 `CloudIntent.kt` 的 `cloudIntent` 区分新规划、改程、预览、补充和问答。普通长规划进入 `CloudPlan.send`。明确仅咨询资料走 `consultMaterials` 和 `MaterialQuestion.kt` 的 `materialBody → Chat.consult → answerOnly`，不带工具，不保存为行程。`CloudPlan.local` 和 `MainViewModel.request` 在本机调用 `parser.arrange` 或 `Book.local → propose`，进入导入或改程预览。已有本地选项由 `provider/LocalChoices.kt` 的 `Conversation.localVisit` 处理。
+
+## 本机多轮与旧单次任务
+
+| 环节 | 可追踪的实现 |
+| --- | --- |
+| 会话与提示词 | `ui/Studio.kt` 的 `submit → dispatch` 准备会话、资料和检查点。`provider/Dialogue.kt` 的 `CORE`、`effortFor`、`conversationBody` 组合 `RegionalDraft.kt` 的 `REGIONAL_RULES`、历史、范围与授权。`Agent.kt` 的 `enterReview/finalCheck/plan` 追加核对、补日、修正及不支持工具时的兼容提示。`DayBrief.kt` 的 `localMatches/evidence` 提供匹配到的本地资料。`Studio.dispatch` 单独构造绘图提示，`Chat.agent` 走图片生成接口。`AiProvider.kt` 的 `jsonReply`、`parseItinerary`、`suggest` 保留旧适配器的独立 JSON 提示 |
+| 工具与搜索 | `provider/Agent.kt` 的 `registry` 注册 `inspect`、`places`、`routes`、`research`、`publish_partial`、`propose`。`Chat.agent → PlanningEngine.run → plan` 处理循环、局部预览与提案。`TravelTools.kt` 的 `read` 与 `researchBatch` 处理查询，`Research.kt` 的 `ResearchTool` 包含地点、开放资料、时间、天气和授权图。`SEARCH_RULES` 与 `ResearchBatch.kt` 的 `researchPrompt` 组合检索问题，`Protocol.kt` 的 `responsesBody` 支持原生 `web_search`。`PublicResearch.kt`、`SharedResearch.kt`、`ParallelResearch.kt` 管理缓存、复用和并行结果 |
+| 网络及中断 | `provider/Gateway.kt` 的 `Chat.send` 处理流事件、取消、限流和连接未建立时的重试。`Agent.kt` 的 `plan` 在初次工具请求被拒绝时支持文本兼容。`Studio.awaitConnection`、`TaskScope.awaitRegions` 可能等待网络、区域库。`Studio.leave` 保存输入，`onTripChanged`、`pauseForEdit`、`stopDetail` 在符合条件时调用 `pause`。`pause/cancel → interrupt` 中断本机协程。`PlanningTask.kt` 的 `advance`、`afterRestart` 与 `Studio.resume` 保留中断原因和可续做内容 |
+| 解析与采纳 | `Dialogue.kt` 的 `interpret`、`normalizePlan`、`checkedReply` 与 `AiProvider.kt` 的 `AiImportBoundary.stage` 处理候选结构。`Studio.persist` 保存会话，`preview`、`decision`、`adopted` 关联预览和采纳。最终写入见下节 |
+| 旧版历史 | `ui/CloudLegacy.kt` 的 `rules`、`schema`、`cloudRequest` 记录旧单次 Responses 格式和可选搜索，`copyLegacy` 与 `CloudVault.migrate` 迁移原记录。`CloudTransport.kt` 的 `remotePath/sendRequest` 按 `legacy` 选择 `/tasks`。`CloudSync.access/sync` 使用原身份和原正文，`cloudText` 仅读完成的助手消息。旧任务只支持其原有控制范围，运行中不能原地冻结 |
+
+## 独立旅行服务
+
+1. **提交与接收**　`ui/CloudRevision.kt` 的 `cloudBasis` 生成授权范围内的改程基线。`CloudProtocol.kt` 的 `freezeSubmission` 固定请求号、正文和版本。`CloudVault.stage` 在发送前保存加密请求及基线。`CloudSync.access` 经 `Store.enroll/identify` 登记并核对安装身份，`CloudHttps.request` 发送。`travel/api.py` 的 `Service.dispatch`、`input.py` 的 `validate_request/selected_notes/decode_images` 检查身份、资料和附件。`store.py` 的 `Store.new` 在同一事务保存任务及附件，按归属、幂等键和正文指纹返回原任务或拒绝冲突。`CloudSync.sync` 通过 `advanceCloud`、`CloudVault.acknowledge` 持久化回执。回包丢失仍以原键和原文核对。
+2. **计划与提示词**　`travel/service.py` 启动工作进程。`workflow.py` 的 `Planner.claim/step → Step.run` 按检查点推进。`start` 准备输入，`turn` 通过 `design.py` 的 `make_request` 组装提示。截图提取用 `READER`，成稿用 `ROLE`，按权限、需求和基线加入 `FIELD`、`RESEARCH`、`FOCUS`、`OVERNIGHT`、无搜索说明、改程约束及 `compact` 压缩的原稿。局部修复用 `FIXER` 和输出格式。`choose` 在自动模式按任务选择 Astra 6.3、Sol 6.2 或 Sol 6.1 和推理强度。截图提取固定使用 Sol 6.1 low。
+3. **模型与工具**　`executor.py` 的 `Executor.claim/step` 执行单轮，`gateway.py` 的 `Gateway.invoke`、`events/assemble` 读取 Responses 事件、文字、工具、出处和用量。`ledger.py` 分别核算已确认及可能发生的消耗。原生 `web_search` 遵守搜索授权。`design.FUNCTIONS` 只注册 `place`、`route`、`inside`。`Step.begin_tools/tool/cached` 与 `design.check_call/resolve` 校验、执行、复用并回送工具结果。`Step.enrich` 另行调用 `atlas/__init__.py` 的 `Atlas.place/route/inside/facts/photos` 核对地点、接驳、景区、资料和许可图。`retry_picture` 处理缺图。
+4. **成稿**　`Step.receive` 调用 `travel/plan.py` 的 `parse_reply/project/protect/pool_moves` 处理正文、日程、保护项及待安排，`source_list/bind_sources` 绑定来源。缺条件可进入等待补充，冲突进入修复，重复无改善保留可读进度。`Step.finish` 通过 `inspect`、正文和非空日期检查后，`Step.save` 按版本和租约发布持久结果，`Store.publish` 记录事件。阶段稿和最终完成分别确认。
+5. **重试、暂停与停止**　`Executor.step` 只对明确未发送或限流的模型请求自动退避重试，最多三次。已发送而终态不明时保留未知状态，提交存储失败只重试本地写入。`Executor.recover`、`Planner.recover`、`Store.recover_prose` 分别处理未确认调用、规划检查点和已留下的可读内容。`ui/CloudUI.kt` 的 `CloudControls` 和 `CloudDetail.kt` 的 `CloudProgressPane` 汇入 `CloudPlan.command → withAction → CloudSync.sync`，先保存独立操作键，再交 `Store.command`。普通暂停阻止新步骤并等待在途请求，立即中断可能使续做重复计费。停止使迟到写入失效。补充、撤回与恢复按任务版本处理。`CloudPlan.forget` 与 `Store.delete` 负责删除，`Store.cleanup` 处理过期。
+6. **重开、通知与退出**　`ui/AppUi.kt` 的 `TripExecutorRoot` 按前台生命周期运行 `CloudPlan.observe`。`load` 先读本机，`discover/refresh/syncNow` 经 `Store.read` 按身份分页发现、按事件游标补拉。`CloudTransport.kt` 的 `disconnected` 退避，恢复联网后再核对。`CloudHistory/CloudDetail` 打开用户记录与成稿。`CloudJob.trace` 和 `CloudProgressPane` 对照进程代号、提交次数、事件序号、操作时间与失败原因。退后台本身不足以判定进程被杀。`CloudReminder.kt` 的 `CloudCompletionWorker.doWork` 只查状态，`MainActivity.handleShare → OpenCloudNotice` 按当前授权和任务版本匹配通知。`credentialsChanged`、`privateMode`、`revoke` 停止本机读取并隔离身份。离开页面不会给独立服务发送取消。
+7. **写回与撤销**　`CloudResults.kt` 的 `decodeResult/checkedDraft` 验证版本、摘要并转为可编辑日程。`CloudVault.stageResult` 缓存成稿，`CloudResources.accept` 载入地图和图片。`CloudDelivery.kt` 的 `preview/keepDraft` 进入 `Start.kt` 的 `Draft`。新建或追加走 `MainViewModel.adopt → data/TravelRepository.kt` 的 `importItinerary`。`CloudRevision.kt` 的 `revision` 检查保护项和版本冲突。允许自动执行的普通可撤销变更走 `applyWhenSafe → PlanStore.commit`，其余需要确认的改动走 `previewRevision → MainViewModel.applyReview`。`markAdoption/markRevision` 与业务写入同一事务，`restoredMarker` 防止重启重复采纳。`data/PlanStore.kt` 的 `commit/undo` 与 `CloudPlan.undoChange` 管理本地版本，独立于撤回云端补充要求。
+
+本文记录当前仓库的代码路径。共享网关内部调度、第三方登录和未取得的笔记正文不在此服务内。路由存在不代表已通过关机、通知送达或旧版升级验收，实测结论须结合对应构建的验证记录。

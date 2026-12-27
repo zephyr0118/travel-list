@@ -3,6 +3,7 @@ package com.example.tripexecutor.provider
 import android.content.Context
 import com.example.tripexecutor.data.ItemEntity
 import com.example.tripexecutor.data.ItemType
+import com.example.tripexecutor.data.cloudAreaMarker
 import com.example.tripexecutor.domain.str
 import kotlinx.serialization.json.*
 import kotlin.math.*
@@ -67,7 +68,7 @@ internal fun roadKey(from: ItemEntity, to: ItemEntity, a: GeoPoint?, b: GeoPoint
 /** A district, hiking area or named street is useful context but never a
  * precise entrance. A confirmed user-selected gate can supersede it. */
 internal suspend fun ItemEntity.isAreaMarker(context: Context, cityHint: String?, sheets: List<CitySheet> = emptyList()): Boolean {
-    if (latitude != null || longitude != null) return false
+    if (latitude != null || longitude != null) return cloudAreaMarker()
     val choice = PublicData.choice(context, this, cityHint)
     if (choice != null) return choice.kind in streetKinds || choice.role in setOf(PlaceRole.AREA, PlaceRole.STREET, PlaceRole.PEAK)
     val town = city?.ifBlank { null } ?: cityHint

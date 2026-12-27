@@ -16,7 +16,7 @@ import javax.net.ssl.HttpsURLConnection
 /** Requires a real signed test manifest and its matching rehearsal APK in
  * cache/fixture.json and cache/fixture.apk. Never contacts a public endpoint. */
 class UpgradeRehearsalTest {
-    private val expected = 15
+    private val expected = 17
     private fun disposable():Context {
         val ins=InstrumentationRegistry.getInstrumentation()
         val ctx=ins.targetContext
@@ -46,7 +46,7 @@ class UpgradeRehearsalTest {
         override fun getResponseCode()=if(start==0L)200 else 206
         override fun getContentLengthLong()=file.length()-start
         override fun getHeaderField(name:String?)=when(name){
-            "ETag" -> if(mode==Mode.WRONG_TAG)"\"other\"" else "\"test-15\""
+            "ETag" -> if(mode==Mode.WRONG_TAG)"\"other\"" else "\"test-17\""
             "Content-Range" -> "bytes $start-${file.length()-1}/${file.length()}"
             else -> null
         }
@@ -58,7 +58,7 @@ class UpgradeRehearsalTest {
                 obj.put("signature",(if(original[0]=='A')"B" else "A")+original.drop(1))
                 return obj.toString().byteInputStream()
             }
-            if(start!=0L)check(getRequestProperty("If-Range")=="\"test-15\"")
+            if(start!=0L)check(getRequestProperty("If-Range")=="\"test-17\"")
             offsets.add(start)
             val stream=file.inputStream().apply { channel.position(start) }
             return object:FilterInputStream(stream) {
@@ -110,6 +110,14 @@ class UpgradeRehearsalTest {
         restored.download()
         restored.waitDone()
         check(host.offsets.last()==partial && restored.ready && apk.isFile && !part.exists())
+        // Simulate being killed after writing the last byte, before rename.
+        check(apk.renameTo(part))
+        val offline=Updater(ctx,this){error("Complete part must not be fetched again")}
+        offline.resume()
+        check(offline.offer?.versionCode==expected && !offline.ready)
+        offline.download()
+        offline.waitDone()
+        check(offline.ready && apk.isFile && !part.exists())
         RandomAccessFile(apk,"rw").use { val b=it.read();it.seek(0);it.write(b xor 1) }
         restored.install()
         restored.waitDone()

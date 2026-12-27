@@ -48,12 +48,33 @@ internal fun Book.moneyChanges(revised:Book):List<String>{
     }
 }
 
+internal fun Book.transferChange(revised:Book,change:Delta):String?{
+    if(!change.clearsLeg())return null
+    val original=stop(change.id) ?: return null
+    val updated=revised.stop(change.id) ?: return null
+    if(updated.status==ItemStatus.SKIPPED)return "此站已跳过，原接驳不再适用。恢复时请核对前一站和路程。"
+    if(updated.dayId==null)return "移到待安排后，原站间接驳不再适用。重新排入时请核对路程。"
+    fun Book.prior(row:ItemEntity)=on(row.dayId).takeWhile{it.id!=row.id}
+        .lastOrNull{it.needsPin() && it.status!=ItemStatus.SKIPPED}
+    val next=revised.prior(updated)
+    val old=prior(original)
+    val time=original.approach?.let{"原估算 "+it+" 分钟"} ?: "原接驳"
+    return when{
+        next==null->"已是当天首站，"+time+"不再适用。请预留从住处出发的时间。"
+        next.id!=old?.id->"现在从「"+next.title+"」出发，"+time+"不再适用。新路程待核对，请预留交通时间。"
+        else->"起点或终点有变化，"+time+"不再适用。新路程待核对，请预留交通时间。"
+    }
+}
+
 @Composable fun Diff(vm:MainViewModel) {
     val r=vm.review ?: return
     val selected=remember(r){mutableStateListOf<String>().apply { addAll(r.changes.map {it.id}) }}
     val chosen=remember(r,selected.toList()){r.changes.filter{it.id in selected}}
     val revised=remember(r,chosen){r.book.withChanges(chosen)}
     val issues=remember(r,revised){revised.issues()-r.book.issues().toSet()}
+    val overview=remember(r,chosen,vm.cloud.reviewJob?.key){
+        if(r.ai && vm.cloud.reviewJob!=null)r.book.reviewGroups(chosen) else emptyList()
+    }
     val protection=remember(r,chosen){
         if(!r.ai || chosen.isEmpty())null else
             try{r.book.requirePlannerSafe(chosen);null}
@@ -61,11 +82,27 @@ internal fun Book.moneyChanges(revised:Book):List<String>{
             catch(_:IllegalStateException){"这组改动涉及受保护的安排"}
     }
     Column {
-        LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(18.dp)) {
+        LazyColumn(Modifier.weight(1f).testTag("cloud:diff"),contentPadding=PaddingValues(18.dp)) {
             item {
                 if(r.changes.size>1)Head(if(r.coupled)"核对关联调整" else "选择想保留的改动",21)
-                if(r.changes.size>1)Caption(if(r.coupled) "关联的日期或时段需要一起采纳" else "还未写入 · 取消勾选即可保留原安排")
-                if(r.note.isNotBlank()) Caption(r.note)
+                if(overview.isNotEmpty()){
+                    Gap(10)
+                    Column(Modifier.fillMaxWidth().clip(Curve).background(Tint).padding(horizontal=12.dp,vertical=10.dp)
+                        .testTag("cloud:review-groups"),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                        overview.forEach{(kind,names)->
+                            Row(Modifier.fillMaxWidth()){
+                                Box(Modifier.widthIn(min=89.dp)){Caption(kind,if(kind=="删除")C.error else Blue)}
+                                Box(Modifier.weight(1f)){Caption(names,Ink)}
+                            }
+                        }
+                    }
+                    Gap(8)
+                }
+                if(r.ai && r.changes.any(Delta::movesToPool))Caption("待安排里的站点仍保留照片和备注。关联调整需一起确认，之后可撤销。")
+                else if(r.changes.size>1)Caption(if(r.coupled) "关联的日期或时段需要一起采纳" else "还未写入 · 取消勾选即可保留原安排")
+                val reminders=r.note.lineSequence().filter{it.isNotBlank() && it !in issues && it!=protection}
+                    .distinct().joinToString("\n")
+                if(reminders.isNotBlank())Caption(reminders)
                 issues.forEach { Caption(it,C.error) }
                 if(protection!=null)Caption(protection,C.error)
                 if(issues.isNotEmpty() && r.ai && protection==null && !r.readOnly){
@@ -77,7 +114,8 @@ internal fun Book.moneyChanges(revised:Book):List<String>{
                     }
                 }
                 val money=remember(r.book,revised){r.book.moneyChanges(revised)}
-                val minutes=revised.items.sumOf{it.durationMinutes ?: 0}-r.book.items.sumOf{it.durationMinutes ?: 0}
+                fun Book.activeMinutes()=route.sumOf{if(it.status==ItemStatus.SKIPPED)0 else it.durationMinutes ?: 0}
+                val minutes=revised.activeMinutes()-r.book.activeMinutes()
                 Caption("停留变化 ${if(minutes>0)"+" else ""}$minutes 分钟"+if(money.isNotEmpty())
                     " · 费用变化 "+money.joinToString("，") else "",Blue)
                 r.book.items.filter{it.fixedLevel==FixedLevel.HARD && it.id !in selected}.take(4).forEach{Caption("保留 ${it.startLocalTime} ${it.title}")}
@@ -87,14 +125,15 @@ internal fun Book.moneyChanges(revised:Book):List<String>{
                     val train=r.book.on(affected.first()).firstOrNull {s->s.type==ItemType.TRANSIT && r.changes.none {it.id==s.id} && s.sortOrder>=(r.changes.mapNotNull {r.book.stop(it.id)?.sortOrder}.minOrNull() ?: 0)}
                     if(train!=null) {
                         val before=revised.on(train.dayId).lastOrNull {it.sortOrder<train.sortOrder && it.status!=ItemStatus.SKIPPED}
-                        val slack=before?.let {revised.gapTo(it,train)}?.let {if(train.gate!=null && train.approach!=null)it-train.gate-train.approach-(train.extraMinutes ?: 0) else null}
+                        val approach=revised.plannedApproach(train)
+                        val slack=before?.let {revised.gapTo(it,train)}?.let {if(train.gate!=null && approach!=null)it-train.gate-approach-(train.extraMinutes ?: 0) else null}
                         Gap();Band(Icons.Rounded.Lock,"保留 ${train.startLocalTime.orEmpty()} ${train.service ?: train.title}",revised.connectionTo(train,Instant.now())?.let {"最晚 ${it.leave.toLocalTime()} 出发"+(slack?.let{m->if(m>=0)" · 原估算余 "+humanMinutes(m) else " · 缺 ${-m} 分"} ?: "")} ?: "出发时间或接驳待核实")
                     }
                 }
                 Gap()
             }
             items(r.changes,key={it.id}) { d ->
-                Row(Modifier.fillMaxWidth().clickable(enabled=r.changes.size>1) {if(r.coupled) { if(selected.isEmpty()) selected.addAll(r.changes.map { it.id }) else selected.clear() } else if(d.id in selected) selected.remove(d.id) else selected.add(d.id)}.padding(vertical=15.dp)) {
+                Row(Modifier.fillMaxWidth().testTag("cloud:change:"+d.id).clickable(enabled=r.changes.size>1) {if(r.coupled) { if(selected.isEmpty()) selected.addAll(r.changes.map { it.id }) else selected.clear() } else if(d.id in selected) selected.remove(d.id) else selected.add(d.id)}.padding(vertical=15.dp)) {
                     if(r.changes.size>1) Checkbox(d.id in selected,null,Modifier.padding(end=12.dp))
                     Column(Modifier.weight(1f)) {
                         if(r.book.stop(d.id)?.let{it.protected() || it.actualCostMinor!=null}==true) Caption("涉及保护项",C.error)
@@ -102,9 +141,12 @@ internal fun Book.moneyChanges(revised:Book):List<String>{
                         val new=r.book.withChanges(listOf(d)).stop(d.id)
                         if(d.kind=="stop") {
                             if(old!=null && new!=null && old.title==new.title && old.type==new.type) {
+                                if(d.movesToPool())Badge("移到待安排")
                                 Head(old.title,17)
-                                Gap(8)
-                                Row(verticalAlignment=Alignment.CenterVertically){
+                                if(old.status!=new.status && ItemStatus.SKIPPED in listOf(old.status,new.status))
+                                    Caption(if(new.status==ItemStatus.SKIPPED)"保留记录，跳过此站" else "恢复到行程",Blue)
+                                if(old.startLocalTime!=new.startLocalTime || old.durationMinutes!=new.durationMinutes ||
+                                    d.movesToPool())Row(Modifier.padding(top=8.dp),verticalAlignment=Alignment.CenterVertically){
                                     listOf(old,new).forEachIndexed { i,x->
                                         if(i>0) Icon(Icons.Rounded.East,null,Modifier.padding(horizontal=10.dp),Sub)
                                         Column(Modifier.weight(1f)){
@@ -113,7 +155,7 @@ internal fun Book.moneyChanges(revised:Book):List<String>{
                                                 Head(x.durationMinutes?.let{"$it 分"} ?: "待定",21,if(i==0)Ink else Blue)
                                                 runCatching{x.startLocalTime!!.plusMinutesSafe(x.durationMinutes!!)}.getOrNull()?.let{Caption("$it 结束")}
                                             } else {
-                                                Head(x.startLocalTime ?: "未排",21,if(i==0)Ink else Blue)
+                                                Head(x.startLocalTime ?: if(i==1 && d.movesToPool())"待安排" else "未排",21,if(i==0)Ink else Blue)
                                                 x.durationMinutes?.let{Caption("停留 $it 分")}
                                             }
                                         }
@@ -143,10 +185,19 @@ internal fun Book.moneyChanges(revised:Book):List<String>{
                                 if(dt!=0 && old.durationMinutes!=null && new.durationMinutes!=null) Badge(if(dt>0)"延长 $dt 分钟" else "缩短 ${-dt} 分钟")
                             }
                         }
-                        val lines=d.describe(r.book).substringAfter("\n").lines()
+                        val routeChange=remember(r,d,revised){
+                            r.book.transferChange(if(d.id in selected)revised else r.book.withChanges(r.changes),d)
+                        }
+                        val lines=d.describe(r.book).substringAfter("\n").lines().filterNot{
+                            routeChange!=null && (it.startsWith("预计路上分钟") || it.startsWith("来源 ")) ||
+                                d.movesToPool() && (it.startsWith("日期 ") || it.startsWith("开始 ")) ||
+                                d.kind=="stop" && old!=null && new!=null && old.title==new.title &&
+                                old.startLocalTime!=new.startLocalTime && it.startsWith("开始 ")
+                        }
+                        if(routeChange!=null)Caption(routeChange,Blue)
                         if(d.kind!="stop") Caption(d.describe(r.book),Ink)
                         else {
-                            if(old!=null && new!=null && old.sortOrder!=new.sortOrder){
+                            if(old!=null && new!=null && !d.movesToPool() && old.sortOrder!=new.sortOrder){
                                 val from=r.book.on(old.dayId).indexOfFirst{it.id==old.id}+1
                                 val to=revised.on(new.dayId).indexOfFirst{it.id==new.id}+1
                                 if(from>0 && to>0 && from!=to)Caption("第 $from 站 → 第 $to 站",Blue)

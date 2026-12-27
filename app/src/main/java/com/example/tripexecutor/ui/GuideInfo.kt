@@ -32,83 +32,310 @@ import com.example.tripexecutor.provider.*
 import java.time.*
 import kotlinx.coroutines.*
 
-@Composable internal fun GuideLead(s:ItemEntity,city:String?,lead:String?) {
-    val model=remember(s){s.stationView(null)}
-    val tags=listOfNotNull(model.category,city?.takeIf(String::isNotBlank),
-        model.status, s.priceNote, s.durationMinutes?.let { shortMinutes(it.toLong()) },
-        "AI 建议".takeIf{s.isAiSuggestion()}).distinct()
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start=4.dp,end=4.dp,top=2.dp,bottom=4.dp),
-        horizontalArrangement=Arrangement.spacedBy(4.dp)){
-        tags.forEachIndexed { index,label ->
-            val highlight=index==0 && paper==Color.White
-            Text(label,Modifier.widthIn(max=224.dp).background(if(highlight)Color(0xfffff7ea) else if(paper==Color.White)Color(0xfff5f5f5) else Tint,
-                RoundedCornerShape(4.dp)).padding(horizontal=6.dp,vertical=3.dp),
-                color=if(highlight)Color(0xffc77507) else Sub,fontSize=10.sp,lineHeight=14.sp,fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis)
-        }
+@Composable internal fun GuideSubhead(title: String, extra: String? = null, separate: Boolean = true) {
+    Gap(if (separate) 21 else 13)
+    if (separate) {
+        HorizontalDivider(color = hairline, thickness = .75.dp)
+        Gap(17)
     }
-    if(!lead.isNullOrBlank()){
-        var expanded by rememberSaveable(s.id){mutableStateOf(false)}
-        var clipped by remember(lead){mutableStateOf(false)}
-        Text(lead,Modifier.fillMaxWidth().padding(start=4.dp,end=4.dp,top=9.dp),
-            color=Ink,fontSize=14.sp,lineHeight=24.sp,maxLines=if(expanded)Int.MAX_VALUE else 4,
-            overflow=TextOverflow.Ellipsis,onTextLayout={if(!expanded)clipped=it.hasVisualOverflow})
-        if(clipped)Text(if(expanded)"收起介绍" else "展开介绍",Modifier.clickable{expanded=!expanded}
-            .padding(horizontal=4.dp,vertical=8.dp),color=Blue,fontSize=13.sp)
+    val large = LocalDensity.current.fontScale > 1.3f || journeyWidth() < 335.dp
+    val heading = Modifier.fillMaxWidth().semantics { heading() }
+    if (large && !extra.isNullOrBlank()) {
+        Column(heading) {
+            Text(title, color = coal, fontWeight = FontWeight.Bold, fontSize = 18.sp, lineHeight = 26.sp)
+            Text(extra, color = journeyBlue, fontSize = 13.sp, lineHeight = 19.sp)
+        }
+    } else Row(heading, verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f), color = coal, fontWeight = FontWeight.Bold,
+            fontSize = 18.sp, lineHeight = 26.sp)
+        if (!extra.isNullOrBlank()) Text(extra, color = journeyBlue, fontSize = 13.sp, lineHeight = 19.sp)
+    }
+    Gap(8)
+}
+
+@Composable internal fun ArticleParagraph(body: String, key: String, lines: Int = 5) {
+    if (body.isBlank()) return
+    var expanded by rememberSaveable(key, body) { mutableStateOf(false) }
+    var clipped by remember(body) { mutableStateOf(false) }
+    Text(body, Modifier.fillMaxWidth(), color = if (paper == Color.White) Color(0xff304353) else Ink,
+        fontSize = 15.sp, lineHeight = 25.sp, maxLines = if (expanded) Int.MAX_VALUE else lines,
+        overflow = TextOverflow.Ellipsis, onTextLayout = { if (!expanded) clipped = it.hasVisualOverflow })
+    if (clipped || expanded) {
+        TextButton(onClick = { expanded = !expanded },
+            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp)) {
+            Text(if (expanded) "收起" else "展开全文", color = journeyBlue, fontSize = 14.sp)
+            Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null,
+                Modifier.size(17.dp), tint = journeyBlue)
+        }
     }
 }
 
-@Composable internal fun Practical(vm:MainViewModel,b:Book,s:ItemEntity) {
-    val model=remember(s,b){s.stationView(null,day=b.day(s.dayId),defaultZoneId=b.trip.defaultTimezoneId)}
-    val connection=b.connectionTo(s,vm.journeyClock.instant())
-    val clock by produceState(vm.journeyClock.instant(),s.id) {
-        while(true){delay(30000);value=vm.journeyClock.instant()}
+@OptIn(ExperimentalLayoutApi::class)
+@Composable internal fun GuideLead(
+    vm: MainViewModel, b: Book, s: ItemEntity, city: String?, lead: String?, showMap: () -> Unit,
+) {
+    val day = b.day(s.dayId)
+    val model = remember(s, day, b.trip.defaultTimezoneId) {
+        s.stationView(null, day = day, defaultZoneId = b.trip.defaultTimezoneId)
     }
-    val facts=buildList<Pair<String,String>> {
-        val zone=s.timezoneId ?: b.day(s.dayId)?.timezoneId
-        val date=b.day(s.dayId)?.tabName()
-        listOfNotNull(date,model.clock,zone?.takeUnless{it==b.trip.defaultTimezoneId})
-            .joinToString("  ").takeIf(String::isNotBlank)?.let{add("计划" to it)}
-        if(model.face==StopFace.TICKET) {
-            model.origin?.let{add("出发" to it)}
-            model.destination?.let{add("抵达" to it)}
-            s.service?.let{add("班次" to it+if(s.purchased==true)" · 已购" else " · 以实际票面为准")}
-            connection?.let{add("最晚动身" to "${it.leave.toLocalTime()}  路上 ${s.approach} 分，进站 ${s.gate} 分，缓冲 ${s.extraMinutes ?: 0} 分")}
+    val zone = s.clockZones(day, b.trip.defaultTimezoneId)
+        ?: (s.timezoneId ?: day?.timezoneId)?.takeUnless { it == b.trip.defaultTimezoneId }
+    val ticket = model.face == StopFace.TICKET
+    if (ticket) {
+        val status = when {
+            s.purchased == true -> "已购"
+            s.startLocalTime == null -> "班次待核"
+            s.fixedLevel == FixedLevel.HARD -> "时刻已锁定"
+            else -> "计划班次"
         }
-        s.boardingLabel(b.day(s.dayId))?.let{add("选班" to it)}
-        s.address?.takeIf{it.isNotBlank() && it!=s.title}?.let{add("地址" to it)}
-        s.entranceNote?.let { add("入口" to it) }
-        s.openingHoursRaw?.let { add("开放" to it) }
-        s.bookingNote?.let { add("预约" to it) }
-        model.limit?.let{add("时限" to it)}
-        s.priceNote?.let{add("费用" to it)}
-        if(s.type==ItemType.HOTEL)s.nights?.takeIf{it>0}?.let{add("住宿" to "计划 $it 晚")}
-        s.departureTask()?.let {add("离开前" to it.time+"  "+it.action)}
+        val line = listOfNotNull(s.service ?: model.category, status).joinToString(" · ")
+        Text(line, color = model.tint(), fontSize = 14.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium)
+        val points = listOfNotNull(model.origin, model.destination).joinToString(" → ")
+        if (points.isNotEmpty() && points != s.title)
+            Text(points, color = coal, fontSize = 15.sp, lineHeight = 23.sp)
+        Gap(5)
     }
-    Column(Modifier.fillMaxWidth().border(.75.dp,C.outlineVariant,RoundedCornerShape(28.dp))
-        .padding(horizontal=20.dp,vertical=14.dp)) {
-        Row(verticalAlignment=Alignment.CenterVertically) {
-            Text("实用信息",Modifier.weight(1f),fontSize=18.sp,lineHeight=24.sp,fontWeight=FontWeight.Medium,color=coal)
-            IconButton(onClick={vm.edit("stop",s.id)}) {Icon(Icons.Outlined.Edit,"调整时间和资料",Modifier.size(18.dp),Sub)}
+    val time = model.clock
+    val duration = s.durationMinutes?.takeIf { it > 0 && model.start != null && model.end != null }
+        ?.let { shortMinutes(it.toLong()) }
+    val whenWhere = listOfNotNull(day?.tabName(), zone, model.status.takeUnless { ticket }, if (s.isAiSuggestion()) "AI 建议" else null)
+        .distinct().joinToString(" · ")
+    if (time != null) {
+        FlowRow(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.Center,
+            horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            Text(time, Modifier.alignByBaseline(), style = numberStyle, color = journeyBlue,
+                fontSize = 17.sp, fontWeight = FontWeight.Bold, lineHeight = 24.sp)
+            if (duration != null) Text(duration, Modifier.alignByBaseline(), color = muted, fontSize = 13.sp, lineHeight = 20.sp)
         }
-        facts.forEach{(label,value)->
-            Row(Modifier.padding(vertical=4.dp)) {
-                Text(label,Modifier.width(65.dp),fontSize=13.sp,color=Sub,lineHeight=21.sp)
-                Text(value,Modifier.weight(1f),fontSize=14.sp,color=Ink,lineHeight=21.sp)
+    }
+    val location = city?.takeIf(String::isNotBlank) ?: s.address?.takeIf { it.isNotBlank() && it != s.title }
+    val where = listOfNotNull(whenWhere.takeIf { it.isNotBlank() }, location).joinToString("   ·   ")
+    if (where.isNotEmpty()) {
+        val map = if (model.face == StopFace.NOTE) Modifier else Modifier.clickable(
+            role = Role.Button, onClickLabel = "在地图查看此站", onClick = showMap)
+        Row(Modifier.fillMaxWidth().then(map).heightIn(min = 44.dp).padding(vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            if (model.face != StopFace.NOTE) {
+                Icon(Icons.Outlined.Place, null, Modifier.size(16.dp), tint = muted)
+                Space(5)
+            }
+            Text(where, Modifier.weight(1f, fill = false), color = muted,
+                fontSize = 13.sp, lineHeight = 20.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            if (model.face != StopFace.NOTE) Icon(Icons.Outlined.ChevronRight, null,
+                Modifier.size(17.dp), tint = muted)
+        }
+    }
+    remember(s) { s.cloudAnchorNote() }?.let { note ->
+        Text(note, Modifier.fillMaxWidth().testTag("guide-anchor").padding(bottom = 6.dp),
+            fontSize = 14.sp, lineHeight = 21.sp, color = journeyBlue,
+            fontWeight = FontWeight.Medium)
+    }
+    val booking = s.boardingLabel(day)
+    val limit = when {
+        booking != null -> booking
+        ticket -> {
+            val previous = b.on(s.dayId).takeWhile { it.id != s.id }.lastOrNull()
+            val timing = previous?.let { b.legTiming(it, s) }
+            val moving = timing?.latestStart?.takeUnless { timing.includesApproach }?.let { "最迟 $it 动身" }
+            val action = when (model.kind) {
+                StopLayout.AIR -> "到机场"
+                StopLayout.FERRY -> "到码头"
+                else -> "进站"
+            }
+            val advance = s.gate?.takeIf { it > 0 }?.let { "提前 $it 分钟" + action }
+            listOfNotNull(moving, advance).joinToString(" · ").ifBlank { model.limit }
+        }
+        else -> model.limit ?: s.bookingNote?.takeIf { it.length <= 30 && !lead.orEmpty().contains(it) }
+    }
+    if (limit != null) {
+        val risk = s.lastEntry?.let { t -> s.startLocalTime?.let { it >= t } } == true
+        Text(limit, Modifier.fillMaxWidth().padding(bottom = 6.dp), fontSize = 14.sp, lineHeight = 21.sp,
+            color = if (risk) C.error else journeyBlue, fontWeight = FontWeight.Medium)
+        InlineEvidence(vm, b, s, limit)
+    }
+    if (!lead.isNullOrBlank()) {
+        Gap(3)
+        ArticleParagraph(lead, "lead-" + s.id, 3)
+    }
+    val start = b.at(s)
+    if (start != null && s.durationMinutes != null && s.status !in setOf(ItemStatus.SKIPPED, ItemStatus.COMPLETED)) {
+        val now by produceState(vm.journeyClock.instant(), s.id) {
+            while (true) {
+                delay(30000)
+                value = vm.journeyClock.instant()
             }
         }
-        val start=b.at(s)
-        if(start!=null && s.durationMinutes!=null && start.toInstant()<=clock) {
-            val left=Duration.between(clock,start.plusMinutes(s.durationMinutes.toLong()).toInstant()).toMinutes()
-            if(left>=0)Caption("距计划离开还有 $left 分钟",Blue)
-        }
-        if(facts.isEmpty())Caption("暂未安排具体时间或地址")
-        if(s.priceNote!=null || s.openingHoursRaw!=null || s.lastEntry!=null || s.closingTime!=null || s.bookingNote!=null || s.entranceNote!=null) {
-            Gap(6)
-            Caption("以上为行程记录，请以出行日公告为准")
-        }
-        if(s.editedSteps!=null && s.isAiSuggestion())Caption("分时步骤为 AI 建议",Blue)
-        SourceSheet(b,s,clock.toEpochMilli())
+        val left = Duration.between(now, start.plusMinutes(s.durationMinutes.toLong()).toInstant()).toMinutes()
+        if (start.toInstant() <= now && left >= 0)
+            Caption("距计划离开还有 $left 分钟", journeyBlue)
     }
+}
+
+@Composable internal fun GuidePhotoCaption(photos: List<Photo>) {
+    // Keep labels attached to the exact image and in the viewer's sort order.
+    if (photos.size !in 1..3 || photos.any { !it.uri.startsWith("asset://journey70/") }) return
+    val names = photos.map { it.label.substringBefore(" · ©") }
+    if (names.any { it.length !in 1..19 }) return
+    Gap(6)
+    Text(names.joinToString("    /    "), fontSize = 12.sp, lineHeight = 18.sp, color = muted)
+}
+
+@Composable internal fun GuideAside(why: String, id: String) {
+    Gap(14)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+        Icon(Icons.Outlined.Visibility, null, Modifier.padding(top = 4.dp).size(18.dp), tint = journeyBlue)
+        Space(9)
+        Column(Modifier.weight(1f)) { ArticleParagraph(why, "why-$id", lines = 3) }
+    }
+}
+
+/** Preserve a supplied order without inferring distances, gates or times. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable internal fun GuideTrail(s: ItemEntity, stops: List<String>) {
+    val title = when (s.pattern()) {
+        StopPattern.TABLE, StopPattern.MARKET, StopPattern.BITE -> "沿路尝尝"
+        StopPattern.GALLERY -> "参观顺序"
+        StopPattern.CAMERA -> "取景顺序"
+        else -> "步行顺序"
+    }
+    GuideSubhead(title, if (s.isAiSuggestion()) "AI 建议" else "行程记录")
+    FlowRow(Modifier.fillMaxWidth().testTag("guide-trail"), verticalArrangement = Arrangement.spacedBy(9.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        stops.forEachIndexed { i, label ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.background(chalk, CircleShape).padding(horizontal = 7.dp, vertical = 3.dp),
+                    contentAlignment = Alignment.Center) {
+                    Text((i + 1).toString(), color = journeyBlue, fontSize = 13.sp, lineHeight = 18.sp, style = numberStyle)
+                }
+                Space(5)
+                Text(label, color = coal, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, lineHeight = 23.sp)
+            }
+        }
+    }
+    Gap(10)
+}
+
+@Composable private fun GuideArrival(
+    vm: MainViewModel, b: Book, s: ItemEntity, gate: String?, address: String?, named: String?, showMap: () -> Unit,
+) {
+    if (gate == null && address == null && named == null) return
+    val action = if (named != null) "按门名在地图中搜索" else "在地图核对地点与入口"
+    Row(Modifier.fillMaxWidth().testTag("guide-entrance").clickable(role = Role.Button, onClickLabel = action) {
+        if (named == null) showMap() else {
+            // A search by gate name must never inherit the place's centroid.
+            vm.navigate(s.copy(title = named, address = named, latitude = null, longitude = null,
+                datum = "示意", boarding = null, dropoff = null), true)
+        }
+    }.heightIn(min = 52.dp).padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Outlined.Place, null, Modifier.size(20.dp), tint = journeyBlue)
+        Space(10)
+        Column(Modifier.weight(1f)) {
+            if (gate != null) Text(gate, color = coal, fontSize = 15.sp, lineHeight = 24.sp)
+            if (address != null && address != gate) Text(address, color = Ink, fontSize = 14.sp, lineHeight = 22.sp)
+            if (named != null) {
+                Text(named.removePrefix("北京"), color = coal, fontSize = 15.sp, lineHeight = 23.sp,
+                    fontWeight = FontWeight.SemiBold)
+                Text("按门名在地图中搜索", color = muted, fontSize = 13.sp, lineHeight = 20.sp)
+            }
+        }
+        Space(9)
+        Icon(Icons.Outlined.Map, null, Modifier.size(20.dp), tint = journeyBlue)
+    }
+    InlineEvidence(vm, b, s, gate ?: address.orEmpty())
+}
+
+@Composable private fun InlineEvidence(vm: MainViewModel, b: Book, s: ItemEntity, copy: String) {
+    if (s.travelEvidence == null || copy.isBlank()) return
+    val sources = remember(s.travelEvidence) { s.stationSources() } ?: return
+    // Only show a publisher beside the exact fact it supports. A shared
+    // topic alone is not enough evidence for e.g. an entrance or a price.
+    val entry = sources.entries.firstOrNull { it.fact.trim() == copy.trim() } ?: return
+    val host = publicSourceHost(entry.url) ?: return
+    val reason = remember(b, s, entry) {
+        EvidenceReview(b, s, sources, vm.journeyClock.instant().toEpochMilli()).reason(entry)
+    }
+    Text(listOfNotNull(host, reason?.label ?: entry.checked).joinToString(" · "),
+        Modifier.clickable(role = Role.Button, onClickLabel = "核对这条资料的原文") {
+            vm.context.openSource(entry.url)
+        }.heightIn(min = 44.dp).padding(vertical = 12.dp), color = journeyBlue, fontSize = 13.sp, lineHeight = 19.sp)
+}
+
+@Composable internal fun GuideReminders(
+    vm: MainViewModel, b: Book, s: ItemEntity, guide: VisitSource?, showMap: () -> Unit,
+) {
+    val entry = guide?.entryReference()
+    val window = guide?.bookingWindow(s, b.day(s.dayId))
+    val gate = remember(s) {
+        val note = s.entranceNote?.trim()
+        val anchor = s.cloudAnchorNote()
+        (if (anchor != null) note?.removePrefix(anchor)?.trimStart('。', ' ') else note)
+            ?.takeIf(String::isNotBlank)
+    }
+    val address = s.address?.takeIf { it.isNotBlank() && it != s.title }
+    val named = if (address == null && gate == null) guide?.entranceByName() else null
+    val arrival = (gate != null || address != null || named != null) && s.face() != StopFace.NOTE
+    val facts = remember(s) {
+        listOfNotNull(
+            s.bookingNote?.takeUnless { it.length <= 30 && s.lastEntry == null && s.closingTime == null &&
+                s.gate == null && s.face() != StopFace.TICKET }?.let { "预约" to it },
+            s.openingHoursRaw?.let { "开放" to it },
+            s.priceNote?.let { "费用" to it },
+            s.nights?.takeIf { it > 0 && s.type == ItemType.HOTEL }?.let { "住宿" to "计划入住 $it 晚" },
+            s.departureTask()?.let { "离开前" to it.time + "  " + it.action }
+        ).filter { it.second.isNotBlank() }.distinctBy { it.second }
+    }
+    val showSources = remember(s.travelEvidence) {
+        s.travelEvidence != null && s.stationSources()?.entries?.isEmpty() != true
+    }
+    if (facts.isEmpty() && entry == null && window == null && !showSources && !arrival) return
+    if (facts.isNotEmpty() || entry != null || window != null || arrival) {
+        val heading = when {
+            s.type == ItemType.FOOD -> "到店前"
+            s.type == ItemType.HOTEL -> "入住与离开"
+            arrival && facts.isEmpty() && entry == null && window == null -> "怎么到这里"
+            else -> "出发前留意"
+        }
+        GuideSubhead(heading)
+    }
+    if (arrival) GuideArrival(vm, b, s, gate, address, named, showMap)
+    facts.forEach { (name, body) ->
+        val icon = when (name) {
+            "预约" -> Icons.Outlined.ConfirmationNumber
+            "开放" -> Icons.Outlined.Schedule
+            "费用" -> Icons.Outlined.AccountBalanceWallet
+            "住宿" -> Icons.Outlined.Bed
+            else -> Icons.Outlined.DirectionsWalk
+        }
+        Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.Top) {
+            Icon(icon, null, Modifier.padding(top = 3.dp).size(20.dp), tint = muted)
+            Space(10)
+            Column(Modifier.weight(1f)) {
+                Text(name, fontSize = 13.sp, lineHeight = 20.sp, color = muted)
+                Text(body, color = coal, fontSize = 15.sp, lineHeight = 24.sp,
+                    fontWeight = if (name == "费用" || name == "开放") FontWeight.SemiBold else FontWeight.Normal)
+                InlineEvidence(vm, b, s, body)
+            }
+        }
+    }
+    if (window != null) BookingDetails(vm, window, s)
+    if (entry != null) {
+        if (facts.isNotEmpty()) Gap(12)
+        ArticleParagraph(entry.summary, "hours-" + s.id)
+        Caption(entry.checked)
+        val arrival = s.startLocalTime?.let { runCatching { LocalTime.parse(it) }.getOrNull() }
+        if (arrival != null && arrival >= LocalTime.parse(entry.last))
+            Caption("计划到达已到或晚于常规截止时间，请核对预约", C.error)
+        TextButton(onClick = { vm.context.openSource(entry.url) },
+            contentPadding = PaddingValues(0.dp)) {
+            Text("查看官网须知", color = journeyBlue)
+            Space(5)
+            Icon(Icons.Outlined.OpenInNew, null, Modifier.size(15.dp), tint = journeyBlue)
+        }
+    } else if (facts.isNotEmpty() && !showSources) {
+        Gap(8)
+        Caption("按行程记录整理，出行前再看当日公告")
+    }
+    if (showSources) SourceSheet(b, s, vm.journeyClock.instant().toEpochMilli())
 }
 
 @Composable internal fun PlaceEvidence(vm:MainViewModel,b:Book,s:ItemEntity,city:String?,key:String?,
@@ -125,7 +352,6 @@ import kotlinx.coroutines.*
     val enabled=ctx.publicInfoEnabled()
     val options=facts?.candidates.orEmpty()
     var expanded by rememberSaveable(s.id){mutableStateOf(false)}
-    val evidence=remember(key,revision){PublicData.cached(ctx,key)}
     val action=rememberCoroutineScope()
     var saving by remember{mutableStateOf(false)}
     fun select(option:PlaceOption?) {
@@ -144,15 +370,33 @@ import kotlinx.coroutines.*
         options.size>1 -> "有 ${options.size} 个候选地点"
         facts!=null -> facts.summary()
         options.size==1 -> options.first().name+" · "+options.first().source
-        evidence!=null -> "已取得地点资料"
-        key==null -> "查看地址和定位方式"
-        !enabled -> "公开资料检索已关闭"
-        else -> PublicData.status(ctx,key) ?: "暂无核实资料"
+        else -> "正在读取本地信息"
     }
     val compare=options.size>1
-    Menu(when {expanded->"收起地点依据";compare->"比较位置与前后站";else->"查看地点依据"},
-        caption,Icons.Outlined.Place){expanded=!expanded}
+    Row(Modifier.fillMaxWidth().testTag("guide-evidence").clickable(role = Role.Button) { expanded = !expanded }
+        .heightIn(min = 55.dp).padding(vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            val title = when {
+                expanded -> "收起地点资料"
+                compare -> "比较位置与前后站"
+                s.unconfirmedCloudPlace() -> "核对同名地点"
+                photos > 0 -> "位置与图片来源"
+                else -> "核对位置"
+            }
+            Text(title, color = if (compare) journeyBlue else muted, fontWeight = FontWeight.SemiBold,
+                fontSize = 14.sp, lineHeight = 21.sp)
+            Text(caption, fontSize = 12.sp, lineHeight = 18.sp, color = muted)
+        }
+        Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, Modifier.size(19.dp), tint = muted)
+    }
     if(!expanded)return
+    // The diagnostics above already cover the collapsed row. Resolving
+    // source URLs may inspect the media directory and validate aliases.
+    val evidence = key(key) {
+        produceState<OpenEvidence?>(null, key, revision) {
+            value = withContext(Dispatchers.IO) { PublicData.cached(ctx, key) }
+        }.value
+    }
     val distances=key(b,s,options,locationTick,indexed){
         produceState<Map<String,ConnectionHint>>(emptyMap()){
             if(compare && indexed)value=try{
@@ -187,7 +431,8 @@ import kotlinx.coroutines.*
             PlaceRole.STREET->"街道"
             else->"地点中心"
         }
-        Column(Modifier.fillMaxWidth().padding(top=10.dp).background(chalk,RoundedCornerShape(16.dp)).padding(14.dp)){
+        HorizontalDivider(color = hairline, thickness = .75.dp)
+        Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)){
             Text(opt.name,fontWeight=FontWeight.Medium,fontSize=15.sp,color=coal)
             Caption(listOf(opt.area,role,opt.source).filter{it.isNotBlank()}.joinToString(" · "))
             distances[opt.id]?.let { hint->

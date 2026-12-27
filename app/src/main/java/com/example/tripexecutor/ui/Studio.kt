@@ -20,7 +20,19 @@ import java.time.*
 
 internal data class ResumeLink(val session:String,val tripId:String?,val turn:Exchange)
 internal data class ConversationTitle(val name:String,val count:Int)
+/** Older receipts recorded only a URL and a model. Reconfirm once before
+ * using that conversation with a particular account on this installation. */
+internal fun instantChatGrant(owner:String?,session:String):String? =
+    owner?.takeIf{it.isNotBlank() && session.isNotBlank()}?.let{
+        ("along/instant-v7/"+ALONG+"/"+ASTRA+"/"+session+"/"+it).encodeToByteArray().fingerprint()
+    }
 internal data class ScopeSwitch(val turn:Exchange,val day:DayOption,val question:String)
+/** An open sheet belongs to the current ViewModel. Rotation does not
+ * withdraw staged choices or re-enable an excluded preference. No grant
+ * or attachment is placed in the system saved-instance-state bundle. */
+internal class CloudDisclosure(val request:CloudPrompt,val permissions:PlannerPermissions){
+    var includePreferences by mutableStateOf(request.preferences.isNotBlank())
+}
 internal fun interface PlannerCall {
     suspend fun run(client:Chat,body:JsonObject,turn:Exchange,book:Book?,draw:Boolean,progress:(String)->Unit):Pair<Exchange,String>
 }
@@ -35,13 +47,32 @@ class Studio(private val vm:MainViewModel) {
     var mode by mutableStateOf("对话")
     var live by mutableStateOf("")
         private set
-    var consent by mutableStateOf(false)
+    private fun stagedPermissions()=PlannerPermissions(vm.context){
+        vm.cancelDraftMedia()
+        vm.researchQueue(emptyList())
+    }
+    internal var instantDisclosure by mutableStateOf<PlannerPermissions?>(null)
+        private set
+    var consent:Boolean
+        get()=instantDisclosure!=null
+        set(value){if(consent!=value)instantDisclosure=if(value)stagedPermissions() else null}
+    internal var disclosure by mutableStateOf<CloudDisclosure?>(null)
+        private set
+    internal var cloudConsent:CloudPrompt?
+        get()=disclosure?.request
+        set(value){if(value!==disclosure?.request)disclosure=value?.let{CloudDisclosure(it,stagedPermissions())}}
+    internal var materialQuestion by mutableStateOf<MaterialQuestion?>(null)
+    private var fromNewTrip=false
+    var notes by mutableStateOf(listOf<CloudNote>())
     var images by mutableStateOf(listOf<Uri>())
     var mask by mutableStateOf(false)
     var localOcr by mutableStateOf(true)
     var freshOnce by mutableStateOf(false)
     var activeProposal by mutableStateOf<Long?>(null)
-    private var append:String?=null
+    private var append by mutableStateOf<String?>(null)
+    // A target belongs to this import. It must never be inferred from
+    // the currently visible trip, or inherited by another new conversation.
+    internal val importTarget get()=append?.takeIf{owner==null && (mode=="导入" || notes.isNotEmpty())}
     var credit by mutableStateOf(ParserType.LOCAL)
     var lastError by mutableStateOf("")
     var busy by mutableStateOf(false)
@@ -68,6 +99,13 @@ class Studio(private val vm:MainViewModel) {
         }.also{regionLoad=it}
     }
     private var ticket=0L
+    @Volatile private var accountEpoch=0L
+    internal fun accountChanging(){
+        accountEpoch++
+        if(busy && !committing)pause()
+        cancelSwitch()
+        cloudConsent=null
+    }
     private class Reconnect(val client:Chat,val ready:CompletableDeferred<Unit> = CompletableDeferred())
     private var offline by mutableStateOf<Reconnect?>(null)
     internal val awaitingNetwork get()=busy && offline!=null
@@ -99,6 +137,7 @@ class Studio(private val vm:MainViewModel) {
     internal fun cancelSwitch(){
         consent=false
         scopeSwitch=null
+        materialQuestion=null
     }
     internal fun choicesFor(t:Exchange):List<DayOption>{
         val task=t.task ?: return emptyList()
@@ -127,9 +166,11 @@ class Studio(private val vm:MainViewModel) {
     }
     private var reattachForReplan:Long?=null
     private var previewPosition:Pair<Long,Int>?=null
+    internal var cloudDay=0
     internal val canCompletePreview get()=activeProposal!=null &&
         thread.turns.lastOrNull()?.at==activeProposal && owner==null && !vm.picking
-    internal fun previewDayAfterSettings()=previewPosition?.takeIf{it.first==activeProposal}?.second ?: 0
+    internal fun previewDayAfterSettings()=if(vm.cloud.draftJob!=null)cloudDay
+        else previewPosition?.takeIf{it.first==activeProposal}?.second ?: 0
     internal fun openPreviewSettings(day:Int){
         val at=activeProposal ?: return
         previewPosition=at to day
@@ -148,17 +189,24 @@ class Studio(private val vm:MainViewModel) {
     private val mutex=Mutex()
     private val persisted=mutableSetOf<String>()
     private val historyReader=Mutex()
-    internal suspend fun historyIds(who:String?,current:String)=dao.noteIds(who).filterNot{it==current}
+    internal suspend fun historyIds(who:String?,current:String):List<String>{
+        val cloud=vm.cloud.history.filter{!it.legacy && it.belongsTo(who)}.map{it.session}
+        return (cloud+dao.noteIds(who)).distinct().filterNot{it==current}
+    }
 
     /** Read a single visible row. Discard its decoded body before opening
      * the next one. History scrolling never holds the checkpoint lock. */
     internal suspend fun historyTitle(who:String?,id:String):ConversationTitle?=historyReader.withLock{
         try{
-            val row=dao.note(id)?.takeIf{it.tripId==who} ?: return@withLock null
+            val history=vm.cloud.session(id,who)
+            val fallback=history.firstOrNull()?.let{(it.brief?.title ?: it.question).take(36)}
+            val row=dao.note(id)?.takeIf{it.tripId==who}
+                ?: return@withLock fallback?.let{ConversationTitle(it,history.size)}
             withContext(Dispatchers.Default){
                 val saved=row.decode()
                 if(saved.id!=id)null else ConversationTitle(
-                    saved.turns.firstOrNull()?.question?.take(36) ?: "新对话",saved.turns.size)
+                    saved.turns.firstOrNull()?.question?.take(36) ?: fallback ?: "新对话",
+                    saved.turns.size+history.size)
             }
         }catch(e:CancellationException){throw e}
         catch(_:Exception){null}
@@ -169,6 +217,7 @@ class Studio(private val vm:MainViewModel) {
     private val provider get()=vm.config.value
     val destination get()="$ALONG · $ASTRA"
     val configured get()=runCatching {vm.keys.has("ALONG")}.getOrDefault(false)
+    internal val consented get()=thread.consent.isNotBlank() && vm.cloud.chatApproval(thread.id)==thread.consent
 
     init {
         // Only a pointer lives outside Room. Never replay a request at startup.
@@ -213,25 +262,41 @@ class Studio(private val vm:MainViewModel) {
     }
 
     fun open(trip:String?,focus:String?=null,text:String="",category:String="对话",send:Boolean=false,
-             selected:String?=null,fresh:Boolean=false,photos:List<Uri> = emptyList()) {
+             selected:String?=null,fresh:Boolean=false,photos:List<Uri> = emptyList(),
+             notes:List<CloudNote> = emptyList(),appendTarget:String?=null) {
         if(committing){vm.report("正在保存本次调整");return}
         if(busy && !fresh && trip==owner && (selected==null || selected==thread.id) &&
-            text.isBlank() && photos.isEmpty() && (focus==null || focus==vm.assistantTarget)){
+            text.isBlank() && photos.isEmpty() && notes.isEmpty() && (focus==null || focus==vm.assistantTarget)){
             vm.go("助手")
             return
         }
         if(busy)pause()
         val tag=++generation
-        append=if(category=="导入")vm.appendTo else null
+        append=appendTarget?.takeIf{trip==null && category=="导入"}
+        vm.appendTo=append
         owner=trip;ready=false;activeProposal=null;lastError="";live="";cancelSwitch()
         continuation=null;forceReplan=false;followDraft=null;reattachForReplan=null;previewClosed=false;readingHistory=false
         mode=category;input=text;images=photos;mask=false;localOcr=true;freshOnce=false;vm.assistantTarget=focus
+        cloudConsent=null;this.notes=notes
+        fromNewTrip=fresh && send && trip==null && category=="对话"
         vm.go("助手")
         vm.runAction {
-            val saved=if(fresh)null else mutex.withLock{
+            // Resolve the account's encrypted inbox before choosing a
+            // conversation. Never wait for network discovery on this path.
+            if(!fresh)vm.cloud.awaitLocalHistory()
+            if(tag!=generation || vm.screen!="助手")return@runAction
+            val recent=if(fresh)null else mutex.withLock{
                 val id=selected ?: dao.latestNoteId(trip) ?: return@withLock null
                 dao.note(id)?.takeIf{it.tripId==trip}?.also{persisted.add(it.id)}
             }
+            val current=if(!fresh && selected==null && !send && category=="对话" && text.isBlank() &&
+                notes.isEmpty() && photos.isEmpty())vm.cloud.latestThread(trip,focus)?.takeIf{
+                it.created>(recent?.modified ?: 0)
+            } else null
+            val requested=selected ?: current?.session
+            val saved=if(requested!=null && requested!=recent?.id)mutex.withLock{
+                dao.note(requested)?.takeIf{it.tripId==trip}?.also{persisted.add(it.id)}
+            } else recent
             val restored=withContext(Dispatchers.Default){
                 val chat=try{saved?.decode()?.takeIf{it.id==saved.id}}
                 catch(e:CancellationException){throw e}
@@ -239,9 +304,19 @@ class Studio(private val vm:MainViewModel) {
                 chat?.copy(turns=chat.turns.map{it.afterRestart()})
             }
             if(tag!=generation || vm.screen!="助手")return@runAction
-            val unavailable=restored==null && (saved!=null || selected!=null)
+            val fromCloud=requested!=null && vm.cloud.threadJob(requested,trip)!=null
+            val unavailable=restored==null && (saved!=null || requested!=null && !fromCloud)
             if(unavailable)lastError="这条会话已移除或暂时无法读取，可从会话记录打开其他内容"
-            thread=restored ?: Conversation()
+            thread=restored ?: if(fromCloud)Conversation(id=requireNotNull(requested)) else Conversation()
+            if(trip==null && !fresh && text.isBlank() && photos.isEmpty() && notes.isEmpty()){
+                val staged=vm.cloud.threadJob(thread.id,null)
+                val destination=if(staged!=null)staged.pendingAppend else
+                    thread.turns.lastOrNull()?.takeIf{it.category=="导入" && it.state!="已采纳"}?.task?.appendTo
+                if(destination!=null){
+                    append=destination
+                    vm.appendTo=destination
+                }
+            }
             if(input.isEmpty())input=thread.input
             ready=true
             val last=thread.turns.lastOrNull()
@@ -249,7 +324,7 @@ class Studio(private val vm:MainViewModel) {
                 rememberTask(last)
                 if(restored!=null && last.task.state==PlanningState.INTERRUPTED)persist(restored,trip)
             }
-            if(send && !unavailable && tag==generation && (text.isNotBlank() || photos.isNotEmpty()))ask()
+            if(send && !unavailable && tag==generation && (text.isNotBlank() || photos.isNotEmpty() || notes.isNotEmpty()))ask()
         }
     }
 
@@ -257,7 +332,7 @@ class Studio(private val vm:MainViewModel) {
      * separately; an earlier write must never put an adopted notebook back into
      * the unowned inbox, nor recreate a note after its trip was deleted. */
     private suspend fun persist(next:Conversation,who:String?):Boolean=mutex.withLock {
-        val row=withContext(Dispatchers.Default){next.row(who)}
+        val row=withContext(Dispatchers.Default){next.copy(input=next.input.savedComposerInput()).row(who)}
         val written=vm.db.withTransaction {
             val same=dao.ownsNote(next.id,who)
             if(same==false || same==null && next.id in persisted)return@withTransaction false
@@ -280,6 +355,7 @@ class Studio(private val vm:MainViewModel) {
     fun erase(){
         if(committing)return
         val id=thread.id
+        if(id in vm.cloud.options.approvedSessions)vm.cloud.stopApprovals(id)
         val who=owner
         cancel()
         if(who==null && draftMediaOwner?.first==id)cancelDraftMedia()
@@ -300,6 +376,7 @@ class Studio(private val vm:MainViewModel) {
     }
 
     fun leave(){
+        cloudConsent=null
         if(ready && input!=thread.input)update(thread.copy(input=input))
         generation++;cancelSwitch()
         // viewModelScope stays alive while another page is in front.
@@ -345,16 +422,29 @@ class Studio(private val vm:MainViewModel) {
     }
 
     fun ask() {
-        if(!ready || busy || input.isBlank() && images.isEmpty())return
+        if(!ready || busy || input.isBlank() && images.isEmpty() && notes.isEmpty())return
+        if(vm.cloud.privateMode){vm.cloud.local(this);return}
         followDraft=null
         val previous=thread.turns.lastOrNull()
+        materialQuestion=null
+        if(scopeSwitch==null && consultMaterials()){
+            continuation=null
+            forceReplan=false
+            fromNewTrip=false
+            return
+        }
+        if(previous?.task?.materialNotes!=null && previous.task.resumable && input.trim()==previous.question){
+            lastError="请重新选择这次问答的正文或截图。此前的资料不会自动重发。"
+            return
+        }
         if(previous!=null && reattachForReplan==previous.at && mode==previous.category &&
             input.trim()==previous.question){
             resume(previous,true)
             return
         }
         reattachForReplan=null
-        continuation=previous?.takeIf{
+        val cloudFirst=vm.cloud.threadJob(thread.id,owner).precedesLocalResume(previous?.at)
+        continuation=previous?.takeUnless{cloudFirst}?.takeIf{
             it.task?.resumable==true && it.category==mode && (input.trim()==it.question ||
                 input.trim().startsWith(it.question+"\n补充要求（优先） "))
         }
@@ -364,7 +454,13 @@ class Studio(private val vm:MainViewModel) {
             return
         }
         if(mode=="对话" && input.requestsFreshFacts())freshOnce=true
-        if(continuation==null && unfinishedDraft()!=null){
+        val direct=fromNewTrip
+        fromNewTrip=false
+        val questionOnly=mode=="对话" && input.informationRequest()
+        if(continuation==null && scopeSwitch==null && (cloudFirst || unfinishedDraft()==null || questionOnly ||
+                notes.isNotEmpty() || input.noteLinks().isNotEmpty()) &&
+            vm.cloud.route(this,importTarget,direct))return
+        if(continuation==null && !cloudFirst && unfinishedDraft()!=null && !questionOnly){
             // Never resume an unknown paid request just because the user
             // opened the conversation or typed an unrelated question.
             followDraft=true
@@ -372,7 +468,7 @@ class Studio(private val vm:MainViewModel) {
             return
         }
         if(continuation!=null || freshOnce && mode!="绘图"){consent=true;return}
-        if(mode=="对话" && images.isEmpty() && owner!=null){
+        if(mode=="对话" && !questionOnly && images.isEmpty() && owner!=null){
             val b=vm.book.value?.takeIf{it.trip.id==owner}
             val stop=b?.stop(vm.assistantTarget)
             // A local choice selected from a prior calculation has a stable
@@ -387,13 +483,18 @@ class Studio(private val vm:MainViewModel) {
             }
         }
         if(mode=="绘图" && images.isNotEmpty()){lastError="目前只支持文字生图，请先移除附件";return}
-        if(mode=="导入" || !configured || thread.consent!=destination || images.isNotEmpty() || mode=="绘图")consent=true
+        if(mode=="导入" || !configured || !consented || images.isNotEmpty() || mode=="绘图" ||
+            input.personalTravelData() || thread.preferences.personalTravelData())consent=true
         else submit(false)
     }
 
     fun supplement(){
         if(!busy || committing || input.isBlank() || mode!="对话")return
         val previous=thread.turns.lastOrNull() ?: return
+        if(previous.task?.materialNotes!=null){
+            lastError="本次仅回答选定资料。请等回复完成或停止后，再确认新的问题和资料。"
+            return
+        }
         val next=input.trim()
         val merged=previous.question+"\n补充要求（优先） "+next
         if(!validQuestion(merged)){lastError="请分段输入，移除链接、凭据或可疑指令";return}
@@ -404,7 +505,8 @@ class Studio(private val vm:MainViewModel) {
         continuation=thread.turns.lastOrNull()
         forceReplan=false
         if(next.requestsFreshFacts())freshOnce=true
-        if(thread.consent==destination && images.isEmpty() && !freshOnce)submit(false) else consent=true
+        if(consented && images.isEmpty() && !freshOnce && !merged.personalTravelData() &&
+            !thread.preferences.personalTravelData())submit(false) else consent=true
     }
 
     fun resume(t:Exchange,replan:Boolean=false){
@@ -413,6 +515,14 @@ class Studio(private val vm:MainViewModel) {
         val journal=t.task ?: return
         if(journal.tripId!=owner || t.state in setOf("已采纳","已拒绝","已撤销"))return
         reattachForReplan=null
+        if(journal.materialNotes!=null){
+            input=t.question
+            mode="对话"
+            continuation=null
+            if(journal.hasImages && images.isEmpty() || journal.materialNotes>0 && notes.none{it.text.isNotBlank()} ||
+                !consultMaterials())lastError="请重新选择正文或截图，再确认发送本次问答。原始资料没有保存在会话中。"
+            return
+        }
         if(journal.hasImages && (t.plan==null || replan) && images.isEmpty()){
             if(replan)reattachForReplan=t.at
             input=t.question;mode=t.category
@@ -421,6 +531,7 @@ class Studio(private val vm:MainViewModel) {
         }
         vm.assistantTarget=t.target
         append=journal.appendTo
+        vm.appendTo=append
         mode=t.category
         val extra=input.trim().takeIf{it.isNotBlank() && it!=t.question}
         input=when{
@@ -433,26 +544,35 @@ class Studio(private val vm:MainViewModel) {
         consent=true
     }
 
-    private fun validQuestion(question:String)=question.length<=120_000 && question.lineSequence().all{line->
+    internal fun validQuestion(question:String)=question.length<=120_000 &&
+        !forbiddenCredential.containsMatchIn(question) && question.lineSequence().all{line->
         if(line.length<=4096)safeText(line)
         else line.windowed(4096,4000,true).all(::safeText)
     }
 
     fun submit(always:Boolean,beforeRequest:()->Unit={}){
+        if(vm.cloud.privateMode){vm.cloud.local(this);return}
         if(!configured){consent=true;return}
         dispatch(always,PlannerCall{client,body,turn,b,draw,progress->
-            client.agent(vm.context,body,turn,b,draw,progress)
+            if(turn.task?.materialNotes!=null)client.consult(vm.context,body,turn)
+            else client.agent(vm.context,body,turn,b,draw,progress)
         },beforeRequest=beforeRequest)
     }
 
     internal fun dispatch(always:Boolean,planner:PlannerCall,onlyDay:Int?=null,beforeRequest:()->Unit={}) {
         val switching=scopeSwitch
+        val material=materialQuestion.takeIf{onlyDay==null}
+        if(material!=null && (switching!=null || !material.stillSelected(this))){
+            cancelSwitch()
+            lastError="问题或所选资料已变化，请重新核对后再发。"
+            return
+        }
         if(switching!=null && (!validQuestion(switching.question) || switching.question.isBlank())){
             lastError="请填写本次安排，移除链接、凭据或可疑指令"
             return
         }
         cancelSwitch()
-        val b=owner?.let{who->vm.book.value?.takeIf{it.trip.id==who} ?: run{lastError="旅行尚未载入，请稍后再试";return}}
+        val b=owner?.takeUnless{material!=null}?.let{who->vm.book.value?.takeIf{it.trip.id==who} ?: run{lastError="旅行尚未载入，请稍后再试";return}}
         if(busy || !ready)return
         if(switching!=null){
             if(b==null || vm.chosen.value!=owner || b.versionTag()!=switching.turn.task?.baseVersion ||
@@ -468,14 +588,15 @@ class Studio(private val vm:MainViewModel) {
         }
         // Rechecking one day is independent of an unsent message or pictures
         // in the composer. Never consume or attach those to a detail request.
-        val kind=if(onlyDay!=null)"对话" else mode
-        val resumeChoice=followDraft.takeIf{onlyDay==null}
+        val kind=if(onlyDay!=null || material!=null)"对话" else mode
+        val resumeChoice=followDraft.takeIf{onlyDay==null && material==null}
         followDraft=null
         val extra=if(resumeChoice==true)unfinishedDraft() ?: run{
             lastError="原草案已变化，请重新核对"
             return
         }else null
         val raw=when{
+            material!=null->material.question
             switching!=null->switching.question.trim()
             onlyDay!=null->continuation?.question ?: return
             extra!=null->extra.question+"\n补充要求（优先） "+input.trim()
@@ -489,18 +610,26 @@ class Studio(private val vm:MainViewModel) {
         }
         val q=clean.ifEmpty{"识别图片，疑问单独列出"}
         if(!validQuestion(q)){lastError="请分段输入，移除链接、凭据或可疑指令";return}
-        val chat=if(always)thread.copy(consent=destination) else thread
-        val prior=extra ?: continuation?.takeIf{it.at==chat.turns.lastOrNull()?.at && it.task?.tripId==owner}
+        if(material==null && forbiddenCredential.containsMatchIn(thread.preferences)){
+            lastError="请先移除本次会话偏好中的登录凭据或密钥。尚未发送。"
+            return
+        }
+        val remember=always && material==null && !q.personalTravelData() && !thread.preferences.personalTravelData()
+        val chat=if(remember)thread.copy(consent=vm.cloud.chatApproval(thread.id).orEmpty()) else thread
+        val prior=extra ?: continuation?.takeIf{material==null && it.at==chat.turns.lastOrNull()?.at && it.task?.tripId==owner}
+        val readOnly=material!=null || kind=="对话" && onlyDay==null && switching==null &&
+            prior==null && q.informationRequest()
         continuation=null
         val replan=forceReplan || resumeChoice==false
         forceReplan=false
-        val previousDraft=if(replan)null else if(kind=="对话" && b==null)prior ?: chat.pendingDraft() else prior
-        val client=vm.ai.create(provider.aiProvider)
+        val previousDraft=if(replan || readOnly)null else if(kind=="对话" && b==null)prior ?: chat.pendingDraft() else prior
+        val epoch=accountEpoch
+        val client=vm.ai.create(provider.aiProvider){epoch==accountEpoch}
         val p=provider.aiProvider
         val imageList=if(onlyDay!=null)emptyList() else images
         val obscure=mask; val scan=localOcr
         val draw=kind=="绘图"
-        val refresh=freshOnce && !draw && onlyDay==null
+        val refresh=freshOnce && !draw && onlyDay==null && material==null
         if(onlyDay==null)freshOnce=false
         val id=owner
         val target=vm.assistantTarget?.takeIf{b!=null}
@@ -527,7 +656,9 @@ class Studio(private val vm:MainViewModel) {
             hasImages=imageList.isNotEmpty() || previousDraft?.task?.hasImages==true,
             effort=effort,route=prior?.task?.route.orEmpty(),appendTo=append,
             dated=q.hasTravelDates() || previousDraft?.hasDates(b)==true || b?.trip?.startDate!=null,
-            protectedInput=imageList.isNotEmpty() || kind=="导入" || previousDraft?.protectedResearchInput()==true,
+            protectedInput=imageList.isNotEmpty() || kind=="导入" || previousDraft?.protectedResearchInput()==true ||
+                material!=null || q.personalTravelData() || chat.preferences.personalTravelData(),
+            materialNotes=material?.texts?.size,
             unresolvedPublic=chat.unresolvedPublic(owner),
             observedFacts=if(refresh)emptyMap() else previousDraft?.task?.observedFacts.orEmpty(),
             observedExpiry=if(refresh)emptyMap() else previousDraft?.task?.observedExpiry.orEmpty(),
@@ -541,7 +672,7 @@ class Studio(private val vm:MainViewModel) {
                 !prior.task.privateNotes && !prior.protectedResearchInput())
         val allowRoutes=!task.protectedInput && task.editedRows.isEmpty() &&
             vm.context.publicInfoEnabled() && vm.context.autoRoutesEnabled()
-        val pending=Exchange(q,target,at=now,model=client.model,history=chat.recent().size,focusDay=day,
+        val pending=Exchange(q,target,at=now,model=client.model,history=if(material==null)chat.recent().size else 0,focusDay=day,
             focusName=b?.stop(target)?.title,category=kind,source=p,task=task,
             plan=previousDraft?.plan,cut=previousDraft?.cut,research=if(refresh)"" else previousDraft?.research.orEmpty(),
             calculation=if(kind=="对话")clockEvidence(q) else null,state="正在处理")
@@ -589,6 +720,7 @@ class Studio(private val vm:MainViewModel) {
                 current()
             }
             suspend fun signal(event:PlanningSignal) {
+                if(readOnly && event.plan!=null)return
                 val before=current()
                 if(before.task?.running!=true)return
                 live=event.message
@@ -597,11 +729,11 @@ class Studio(private val vm:MainViewModel) {
             try{
                 if(!persist(thread,id))unavailable()
                 ensureActive()
-                val regions=if(b==null && !draw && onlyDay==null)startRegions() else null
+                val regions=if(b==null && !draw && onlyDay==null && !readOnly)startRegions() else null
                 client.task=TaskScope(chat.id,taskId,chat.turns.isNotEmpty(),ledger,
                     refresh=refresh,signal=::signal,hasImages=imageList.isNotEmpty(),
                     changeScope=scope,regionalIndex=regions,reconnect={awaitConnection(client,token)})
-                val detailed=onlyDay!=null || b==null && kind=="对话" && wantsDetails(q)
+                val detailed=onlyDay!=null || !readOnly && b==null && kind=="对话" && wantsDetails(q)
                 val resumeOnly=!refresh && prior!=null && prior.task?.resumeGuide==true && prior.plan!=null &&
                     q==prior.question && imageList.isEmpty()
                 if(!draw && !resumeOnly && imageList.isEmpty())signal(PlanningSignal(PlanningStage.LOCAL,
@@ -642,19 +774,22 @@ class Studio(private val vm:MainViewModel) {
                         put("size",when{"横" in q->"1536x1024";"方" in q->"1024x1536";else->"1024x1024"})
                         val prev=chat.turns.lastOrNull{it.image!=null}
                         put("prompt","旅行视觉创作，勿添加个人资料。主题 ${b?.trip?.cities.orEmpty()}。上版要求 ${prev?.question.orEmpty()} 。本次 $q")
+                    }else if(material!=null)withContext(Dispatchers.Default){
+                        materialBody(client.model,q,material.texts,pics,media.text,effort)
                     }else withContext(Dispatchers.Default){
                         conversationBody(client.model,if(replan)chat.copy(turns=emptyList()) else chat,q,b,target,day,pics,kind,vm.journeyClock.instant()
                             .atZone(ZoneId.of(b?.trip?.defaultTimezoneId ?: "Asia/Shanghai")),"",prior,effort,
-                            vm.context.publicInfoEnabled(),media.text,refresh,scope,fromDay)
+                            vm.context.publicInfoEnabled(),media.text,refresh,scope,fromDay,readOnly)
                     }
                     if(draw)signal(PlanningSignal(PlanningStage.CONSULT,"正在等待图片服务"))
                     val (meta,result)=planner.run(client,body,pending,b,draw){text->
                         if(token==ticket && vm.screen=="助手" && text.isNotBlank() && !executionClaim.containsMatchIn(text))live=text
                     }
                     ensureActive()
-                    if(b==null && !draw && "@@PLAN" in result)client.task.awaitRegions()
+                    if(!readOnly && b==null && !draw && "@@PLAN" in result)client.task.awaitRegions()
                     val parsed=withContext(Dispatchers.Default) {
                         if(draw)meta.copy(answer="AI 创作 · ${q.take(80)}",image=savePicture(result),state="已生成")
+                        else if(readOnly)meta.answerOnly(result)
                         else meta.copy(plan=null,patch=emptyList()).checkedReply(result,b).let{candidate->
                             // Compatibility gateways can return a text patch with no
                             // tool call. Enforce the same boundary before showing it.
@@ -695,7 +830,8 @@ class Studio(private val vm:MainViewModel) {
                 }
                 live=display.message
                 checkpoint(verified.advance(display))
-                if(onlyDay==null)images=emptyList()
+                if(onlyDay==null && images==imageList)images=emptyList()
+                if(material!=null && notes==material.notes)notes=emptyList()
                 if(plan!=null && verified.state=="待确认" && vm.screen=="助手" && !previewClosed && !readingHistory && input.isBlank()){
                     credit=ParserType.valueOf(p)
                     preview(current())
@@ -814,6 +950,7 @@ class Studio(private val vm:MainViewModel) {
     fun keepDraft(value:StructuredItinerary){
         val retained=value.reconcileArrivals(vm.draft)
         vm.draft=retained
+        if(vm.cloud.draftJob!=null){vm.cloud.keepDraft(retained);return}
         val id=activeProposal ?: return
         pauseForEdit()
         update(thread.copy(turns=thread.turns.map{item->
@@ -846,6 +983,7 @@ class Studio(private val vm:MainViewModel) {
 
     fun preview(t:Exchange,dayIndex:Int?=null) {
         val actual=thread.turns.find{it.at==t.at} ?: return
+        vm.cloud.draftJob=null;vm.cloud.reviewJob=null
         if(actual.state in setOf("已拒绝","已撤销","已采纳"))return
         val selected=actual.plan?.days?.indexOfFirst{it.dayIndex==dayIndex} ?: -1
         previewPosition=actual.at to selected.coerceAtLeast(0)
@@ -853,7 +991,7 @@ class Studio(private val vm:MainViewModel) {
         if(actual.plan!=null && owner==null){
             credit=ParserType.entries.find{it.name==actual.source} ?: credit
             vm.wish=actual.question
-            vm.appendTo=actual.task?.appendTo ?: append
+            vm.appendTo=if(actual.category=="导入")actual.task?.appendTo ?: importTarget else null
             vm.picking=actual.category=="导入"
             vm.draft=if(vm.picking)actual.plan.copy(days=actual.plan.days.map{d->
                 d.copy(items=d.items.map{it.copy(alternative=false,arrivalHint=null)})

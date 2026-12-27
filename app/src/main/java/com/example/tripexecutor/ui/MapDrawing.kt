@@ -61,6 +61,9 @@ internal fun itineraryLines(
 ): List<MapLine> = buildList {
     var prior = -1
     for ((i, item) in items.withIndex()) {
+        // Preserve the skipped marker and its number for restoration, but
+        // draw no arrival or ride for it. A gap cannot reuse an old road.
+        if (item.status == ItemStatus.SKIPPED) continue
         val end = places[i]
         val depart = departures[i]
         val arrivalPoint = if (item.boarding != null) depart else end

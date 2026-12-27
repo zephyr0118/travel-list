@@ -47,7 +47,10 @@ import kotlinx.serialization.Serializable
     val sourceReceipts:Map<String,String> = emptyMap(),
     // An interrupted editor has a complete, previously checked draft.
     // Only an explicit continuation may re-open this stage.
-    val reviewing:Boolean=false
+    val reviewing:Boolean=false,
+    // Null for ordinary requests, zero for a screenshot-only question.
+    // A resumed one-off answer requires a fresh material selection.
+    val materialNotes:Int?=null
 ) {
     val state get()=events.lastOrNull()?.state ?: PlanningState.RUNNING
     val running get()=state==PlanningState.RUNNING

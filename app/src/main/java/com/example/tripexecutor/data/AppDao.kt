@@ -134,6 +134,7 @@ interface AppDao {
           AND i.latitude IS NULL AND i.longitude IS NULL
           AND COALESCE(NULLIF(TRIM(i.city),''),d.primaryCity,'')!=''
           AND COALESCE(i.sourceType,'') NOT LIKE '手动落点%'
+          AND INSTR(COALESCE(i.travelEvidence,''),'"pendingName"')=0
         ORDER BY d.dayIndex,i.sortOrder,i.id""")
     fun watchHighlights(tripId:String):Flow<List<TripHighlight>>
 

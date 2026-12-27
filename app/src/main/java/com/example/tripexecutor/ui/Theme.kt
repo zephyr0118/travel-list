@@ -43,9 +43,11 @@ val Tint @Composable get()=C.surfaceVariant
 val Curve=RoundedCornerShape(14.dp)
 
 @Composable fun TripExecutorTheme(darkTheme:Boolean=isSystemInDarkTheme(),content:@Composable ()->Unit) {
-    val light=lightColorScheme(primary=Color(0xff007fae),onPrimary=Color.White,primaryContainer=Color(0xffe8f4ff),
-        surfaceContainerHigh=Color.White,surfaceContainer=Color(0xfff6f7f8),secondaryContainer=Color(0xffe8f4ff),surface=Color.White,background=Color.White,onBackground=Color(0xff101010),onSurface=Color(0xff101010),onSurfaceVariant=Color(0xff696969),
-        surfaceVariant=Color(0xfff6f7f8),outlineVariant=Color(0xffeeeeee),error=Color(0xffb3431a))
+    val light=lightColorScheme(primary=Color(0xff006c92),onPrimary=Color.White,primaryContainer=Color(0xffe6f5fc),
+        onPrimaryContainer=Color(0xff003f58),secondary=Color(0xff086762),secondaryContainer=Color(0xffe2f6f2),
+        onSecondaryContainer=Color(0xff074f4d),surfaceContainerHigh=Color.White,surfaceContainer=Color(0xfff4f7f9),
+        surface=Color.White,background=Color.White,onBackground=Color(0xff132632),onSurface=Color(0xff132632),
+        onSurfaceVariant=Color(0xff536471),surfaceVariant=Color(0xfff4f7f9),outlineVariant=Color(0xffe3ebef),error=Color(0xffac391a))
     val dark=darkColorScheme(primary=Color(0xff8dc4ff),onPrimary=Color(0xff072344),primaryContainer=Color(0xff153660),
         surfaceContainerHigh=Color(0xff192b41),surfaceContainer=Color(0xff192b41),secondaryContainer=Color(0xff153660),surface=Color(0xff101b29),background=Color(0xff101b29),onBackground=Color(0xffecf4ff),onSurface=Color(0xffecf4ff),onSurfaceVariant=Color(0xffa8bed6),
         surfaceVariant=Color(0xff1b2b40),outlineVariant=Color(0xff30445c),error=Color(0xffffae89))
@@ -62,7 +64,8 @@ val Curve=RoundedCornerShape(14.dp)
     Surface(onClick=click,enabled=enabled,color=if(filled && enabled) Blue else if(filled) Tint else Color.Transparent,shape=RoundedCornerShape(12.dp)) {
         Row(Modifier.heightIn(min=48.dp).padding(horizontal=if(filled) 13.dp else 8.dp,vertical=7.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center) {
             if(icon!=null){ Icon(icon,null,Modifier.size(18.dp),tint=color); Spacer(Modifier.width(5.dp)) }
-            Text(title,fontWeight=FontWeight.Medium,fontSize=14.sp,color=color,maxLines=1,softWrap=false)
+            Text(title,fontWeight=FontWeight.Medium,fontSize=14.sp,lineHeight=20.sp,color=color,
+                style=LocalTextStyle.current.copy(lineBreak=LineBreak.Heading))
         }
     }
 }

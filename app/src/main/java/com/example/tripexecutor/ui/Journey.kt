@@ -87,7 +87,7 @@ import java.io.File
             }
             if(follow && d!=null)DepartureWeather(vm,b,d.id)
             if(follow && s==b.current){
-                next?.let{Caption("下一站  "+it.title+"  "+(it.approach?.let{m->"预计路程 $m 分"} ?: "路程待核"))}
+                next?.let{Caption("下一站  "+it.title+"  "+(b.plannedApproach(it)?.let{m->"预计路程 $m 分"} ?: "路程待核"))}
                 Strip{
                     Action("晚了30分钟",Icons.Rounded.Schedule,true){vm.delayNow(b,s,30)}
                     Action("告诉 AI 有变化",Icons.Rounded.AutoAwesome){vm.openAssistant(null,"当天")}
@@ -111,8 +111,10 @@ import java.io.File
                     Gap(14)
                 }
                 Strip{
-                    if(i>0)Action("上一站"){vm.locate(b.route[i-1],"跟走")}
-                    b.route.getOrNull(i+1)?.let{z->Action("预览下一站"){vm.locate(z,"跟走")}}
+                    b.route.take(i.coerceAtLeast(0)).lastOrNull { it.status != ItemStatus.SKIPPED }
+                        ?.let { z -> Action("上一站") { vm.locate(z, "跟走") } }
+                    b.route.drop(i+1).firstOrNull { it.status != ItemStatus.SKIPPED }
+                        ?.let { z -> Action("预览下一站") { vm.locate(z, "跟走") } }
                 }
             }
             if(follow && ticket!=null){
@@ -138,7 +140,7 @@ import java.io.File
                         }
                     }
                     Gap(7);Head(ticket.destination(),16)
-                    Caption(listOfNotNull(ticket.approach?.let{"路上约 $it 分"},ticket.gate?.let{"提前 $it 分进站"}).joinToString("  ·  "))
+                    Caption(listOfNotNull(b.plannedApproach(ticket)?.let{"路上约 $it 分"},ticket.gate?.let{"提前 $it 分进站"}).joinToString("  ·  "))
                     if(margin!=null && (live || guide.via!=null)){
                         Gap(11);Line();Gap(9)
                         val base=if(live)"现在直达" else "按计划 ${guide.clock(margin.arrival.minusMinutes(ticket.approach!!.toLong()))} 离开"
@@ -149,7 +151,8 @@ import java.io.File
                             else->if(live)"可用 ${margin.slack} 分钟" else "计划余量 "+if(margin.slack>=60)"${margin.slack/60} 小时 ${margin.slack%60} 分" else "${margin.slack} 分钟"
                         },17,if(danger)accent else Ink)
                         if(danger)Action("直接导航到站",Icons.Rounded.NearMe){vm.navigate(ticket)}
-                    } else if(margin==null) Caption("日期、路耗或进站时间待核实")
+                    } else if (b.skippedOrigin(ticket)) Caption("中途有站已跳过，请重新核对进站路程")
+                    else if(margin==null) Caption("日期、路耗或进站时间待核实")
                 }
             }
             if(follow && next!=null)Row(Modifier.fillMaxWidth().clickable{vm.locate(next,"详情")}.padding(vertical=7.dp),verticalAlignment=Alignment.CenterVertically){

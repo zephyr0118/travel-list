@@ -6,6 +6,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import com.example.tripexecutor.data.ItemEntity
 import com.example.tripexecutor.data.ItemType
+import com.example.tripexecutor.data.cloudBoardingPoint
 import com.example.tripexecutor.domain.StopLayout
 import com.example.tripexecutor.domain.layout
 import com.example.tripexecutor.domain.needsPin
@@ -48,6 +49,7 @@ internal fun ItemEntity.ticketCity(name: String?, fallback: String?): String? {
 /** The incoming road to a ticket is to the departure, never to its drop-off. */
 internal fun ItemEntity.boardingPoint(hint: String?, loaded: List<CitySheet> = emptyList()): GeoPoint? {
     val name = boarding?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    cloudBoardingPoint()?.let { return GeoPoint(it.latitude, it.longitude) }
     val kind = layout()
     if (kind == StopLayout.RAIL || kind == StopLayout.METRO) {
         return CityAtlas.namedPassengerStation(city?.ifBlank { null } ?: hint, name, loaded, metro = kind == StopLayout.METRO)
@@ -110,8 +112,9 @@ internal fun Flow<Map<RoadKey, RouteResult>>.legSummaries(road: RoadKey): Flow<L
     mapNotNull { routes -> routes[road]?.summaryFor(road) }.distinctUntilChanged()
 
 private const val ROAD_DAY = 86_400_000L
+internal fun String.isRemoteRoad() = this == "OSRM" || this == "云端 OSM"
 private fun LegEvidence.available(now: Long) = isNetworkRoute &&
-    (source != "OSRM" || now - checkedAt in 0L until ROAD_DAY)
+    (!source.isRemoteRoad() || now - checkedAt in 0L until ROAD_DAY)
 
 internal data class RoadSnapshot(
     val geometry: Map<RoadKey, RouteResult>,
@@ -135,7 +138,7 @@ internal fun roadSnapshot(
         if (!summary.available(now) || summary.mode != road.mode) continue
         if (result != null) geometry[road] = result
         evidence[road] = summary
-        if (summary.source == "OSRM") earliest = minOf(earliest ?: Long.MAX_VALUE, summary.checkedAt + ROAD_DAY)
+        if (summary.source.isRemoteRoad()) earliest = minOf(earliest ?: Long.MAX_VALUE, summary.checkedAt + ROAD_DAY)
     }
     return RoadSnapshot(geometry, evidence, earliest)
 }
@@ -292,7 +295,7 @@ internal fun rememberLeg(
         remember { vm.openAtlas.roads.legSummaries(road) }.collectAsState(initial = null)
     }
     val result = route ?: return null
-    if (result.source != "OSRM") return result
+    if (!result.source.isRemoteRoad()) return result
     val live by key(road, result.checkedAt) {
         produceState(result.available(System.currentTimeMillis())) {
             if (value) {

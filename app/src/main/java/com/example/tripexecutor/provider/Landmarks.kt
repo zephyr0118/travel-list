@@ -1,6 +1,7 @@
 package com.example.tripexecutor.provider
 
 import com.example.tripexecutor.data.ItemEntity
+import com.example.tripexecutor.data.unconfirmedCloudPlace
 import com.example.tripexecutor.domain.StopLayout
 
 // Wikidata P625, CC0. Indicative landmark centroids, never a confirmed entrance.
@@ -54,6 +55,7 @@ fun ItemEntity.landmark(cityHint:String?=null):Landmark? {
     }
 }
 fun ItemEntity.worldPoint(cityHint:String?=null):GeoPoint? {
+    if(unconfirmedCloudPlace())return null
     if(latitude!=null || longitude!=null)return if(datum=="WGS84" && latitude!=null && longitude!=null &&
         latitude in -90.0..90.0 && longitude in -180.0..180.0)GeoPoint(latitude,longitude) else null
     val here=city?.ifBlank{null} ?: cityHint

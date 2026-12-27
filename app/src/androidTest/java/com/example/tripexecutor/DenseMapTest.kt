@@ -52,13 +52,28 @@ class DenseMapTest {
                 }
             }
             rule.waitUntil(20000){rule.onAllNodesWithText("7处").fetchSemanticsNodes().isNotEmpty()}
-            rule.onNodeWithText("7/10 站",substring=true).assertExists()
+            // A progress caption can also say 7/10. Only the settled
+            // caption separates AMap from the two unlocated entries.
+            rule.waitUntil(20_000) {
+                rule.onAllNodesWithText("图上 7/10 站 · 高德 1站", substring = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            rule.onNodeWithText("7/10 站",substring=true).assertIsDisplayed()
+            rule.onNodeWithText("2站待定位").assertIsDisplayed()
             assertEquals(7,stops.count{CityAtlas.point(it,"太原")!=null})
+            assertEquals(listOf("dense9"),stops.filter { it.amapOnly() }.map { it.id })
+            assertTrue(stops.take(7).all { CityAtlas.point(it, "太原") != null })
+            assertTrue(stops.drop(7).all { CityAtlas.point(it, "太原") == null })
             shot("pins")
             for(i in 1..7) {
                 rule.onNodeWithText("7处").performClick()
-                if(i==1)shot("chooser")
-                rule.onNodeWithText("$i  测试点$i").performClick()
+                if(i==1) {
+                    for (excluded in 8..10) {
+                        rule.onNodeWithText("测试点$excluded",substring=true).assertDoesNotExist()
+                    }
+                    shot("chooser")
+                }
+                rule.onNodeWithText("$i  测试点$i").performScrollTo().assertIsDisplayed().performClick()
                 rule.waitForIdle()
                 assertEquals("dense$i",chosen.last())
             }

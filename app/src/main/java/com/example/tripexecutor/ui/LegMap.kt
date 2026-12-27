@@ -43,7 +43,7 @@ internal fun legDistanceText(metres: Int): String =
     val key = RoadKey(origin, destination, if (mode == "打车") "驾车" else mode)
     val roads by vm.openAtlas.roads.collectAsState()
     val route = roads[key] ?: return
-    if (route.source == "OSRM" && System.currentTimeMillis() - route.checkedAt !in 0L until 86_400_000L) return
+    if (route.source.isRemoteRoad() && System.currentTimeMillis() - route.checkedAt !in 0L until 86_400_000L) return
     var fullscreen by rememberSaveable(key) { mutableStateOf(false) }
     val elements = remember(key, route) { listOf(MapLine("leg", origin, destination, key)) }
     val name = "$mode ${legDistanceText(route.distanceMeters)}，约 ${route.durationMinutes} 分钟"

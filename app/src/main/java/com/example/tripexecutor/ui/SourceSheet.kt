@@ -35,6 +35,8 @@ private data class Claim(val topic:String,val text:String,val origin:String?,val
         Caption("参考资料无法读取，请重新核对",C.error)
         return
     }
+    // A cloud stop may carry only a geographic scope. It has no articles.
+    if (sources.entries.isEmpty()) return
     val claims=remember(sources){sources.entries.groupBy{Claim(it.topic,it.fact,it.fromPlace,it.toPlace)}}
     val review=remember(book,item,now){EvidenceReview(book,item,sources,now)}
     val flags=remember(review){sources.entries.mapNotNull{review.reason(it)}.distinct().sorted()}
@@ -45,12 +47,12 @@ private data class Claim(val topic:String,val text:String,val origin:String?,val
         .clickable(role=Role.Button){open=true}.heightIn(min=54.dp).padding(top=10.dp,bottom=2.dp),
         verticalAlignment=Alignment.CenterVertically){
         Column(Modifier.weight(1f)){
-            Text("参考资料 · ${claims.size} 条",color=Blue,fontSize=14.sp,fontWeight=FontWeight.Medium)
+            Text("参考资料 · ${claims.size} 条",color=journeyBlue,fontSize=14.sp,fontWeight=FontWeight.Medium)
             val warning=flags.firstOrNull()
             if(warning==null)Caption("查看检索日期和原文")
             else Caption(warning.label+if(flags.size>1)"等 · 点开核对" else " · 点开核对",C.error)
         }
-        Icon(Icons.Outlined.KeyboardArrowRight,null,Modifier.size(20.dp),tint=Sub)
+        Icon(Icons.Outlined.KeyboardArrowRight,null,Modifier.size(20.dp),tint=muted)
     }
     if(!open)return
     val state=rememberModalBottomSheetState(skipPartiallyExpanded=true)
@@ -59,7 +61,7 @@ private data class Claim(val topic:String,val text:String,val origin:String?,val
             Row(Modifier.padding(start=20.dp,end=8.dp,bottom=8.dp),verticalAlignment=Alignment.CenterVertically){
                 Column(Modifier.weight(1f)) {
                     Head("参考资料",19)
-                    Text(item.title,fontSize=13.sp,color=Sub,maxLines=2,overflow=TextOverflow.Ellipsis)
+                    Text(item.title,fontSize=13.sp,color=muted,maxLines=2,overflow=TextOverflow.Ellipsis)
                 }
                 IconButton(onClick={open=false}){Icon(Icons.Outlined.Close,"关闭参考资料",tint=Ink)}
             }
@@ -95,7 +97,7 @@ private data class Claim(val topic:String,val text:String,val origin:String?,val
     Row(Modifier.fillMaxWidth().clickable(role=Role.Button,onClickLabel="在浏览器查看原文"){
         ctx.openSource(page.url)
     }.heightIn(min=48.dp).padding(vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
-        Text(host,color=Blue,fontSize=14.sp,lineHeight=20.sp,modifier=Modifier.weight(1f,fill=false))
+        Text(host,color=journeyBlue,fontSize=14.sp,lineHeight=20.sp,modifier=Modifier.weight(1f,fill=false))
         Spacer(Modifier.width(5.dp))
         Icon(Icons.Outlined.OpenInNew,null,Modifier.size(15.dp),tint=Blue)
     }

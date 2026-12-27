@@ -31,24 +31,46 @@ import com.example.tripexecutor.domain.*
 import com.example.tripexecutor.provider.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.serialization.json.*
 import java.time.*
 import java.io.File
 
 @Composable fun TripExecutorRoot(vm:MainViewModel) {
+    OpenCloudNotice(vm)
+    val lifecycle=androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(vm,lifecycle){
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED){vm.cloud.observe()}
+    }
     val trips by vm.trips.collectAsState()
     val book by vm.book.collectAsState()
     val id by vm.chosen.collectAsState()
     val b=book?.takeIf { it.trip.id==id }
+    LaunchedEffect(id,vm.cloud.ready){
+        if(vm.cloud.ready)vm.cloud.resources.resume(id)
+    }
     val page=vm.screen
     val rootTab=vm.atHomeTab
     val snack=remember { SnackbarHostState() }
+    LaunchedEffect(vm,lifecycle){
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED){
+            vm.cloud.completions.collectLatest{key->
+                if(vm.cloud.get(key)?.unread!=true)return@collectLatest
+                val action=snack.showSnackbar("云端规划已取回",actionLabel="查看",duration=SnackbarDuration.Short)
+                if(action==SnackbarResult.ActionPerformed)
+                    vm.cloud.get(key)?.takeIf{vm.cloud.canSync}?.let{vm.cloud.open(it)}
+            }
+        }
+    }
     val state=rememberSaveableStateHolder()
     val ctx=LocalContext.current
     BackHandler(page!="旅行" || vm.busy) { if(vm.busy) vm.cancel() else vm.back() }
     LaunchedEffect(vm,id) {
-        vm.messages.collectLatest { text ->
-            if(snack.showSnackbar(text,actionLabel=if("可撤销" in text) "撤销" else null,duration=SnackbarDuration.Short)==SnackbarResult.ActionPerformed && vm.chosen.value==id) vm.undo()
+        vm.messages.collectLatest { notice ->
+            val text=notice.text
+            if(snack.showSnackbar(text,actionLabel=if("可撤销" in text) "撤销" else null,
+                    duration=SnackbarDuration.Short)==SnackbarResult.ActionPerformed && vm.chosen.value==id)
+                vm.undo(aiOnly=notice.revision!=null,expectedSeq=notice.revision)
         }
     }
     vm.deletion?.let { removed ->
@@ -80,6 +102,8 @@ import java.io.File
         "助手" -> if(vm.studio.owner==null)"沿途 AI" else b?.trip?.name ?: "沿途 AI"
         "导入预览" -> if(vm.picking)"想去哪些地方？" else "旅行草案"
         "变更预览" -> "看看有什么变化"
+        "规划进度" -> vm.cloud.selectedJob?.takeIf{it.resultVersion!=null && it.status=="completed"}
+            ?.let{"旅行攻略 · 第 "+it.resultVersion+" 版"} ?: "规划进度"
         "总览" -> "全程"
         "编辑" -> when(vm.editor.kind) { "day"->"安排日期";"trip"->"旅行资料";"place"->"收藏地点";"check"->"清单";else->if(vm.editor.id.isEmpty())"添加地点" else "编辑地点" }
         "待安排" -> "稍后安排"
@@ -125,13 +149,19 @@ import java.io.File
             val saved=page in listOf("旅行","日程","总览","收藏","票宿","待安排")
             val content:@Composable ()->Unit = {
                 when(page) {
-                    "旅行" -> Library(vm,trips,b)
+                    "旅行" -> Column(Modifier.fillMaxSize()){
+                        CloudLanding(vm)
+                        Box(Modifier.fillMaxWidth().weight(1f)){Library(vm,trips,b)}
+                    }
+                    "规划进度" -> CloudDetail(vm)
+                    "规划记录" -> CloudHistory(vm)
                     "出发灵感" -> Create(vm)
                     "看看示例" -> Samples(vm)
                     "示例预览" -> SamplePreview(vm)
                     "自己安排" -> Manual(vm)
                     "我的" -> Sheet {
                         UpdatePanel(vm.updates)
+                        Menu("规划记录","云端进度、成稿与已保存方案",Icons.Rounded.History){vm.go("规划记录")}
                         if(b!=null){
                             Menu("旅行回顾",b.trip.name,Icons.Rounded.History){vm.go("回顾")}
                             Menu("旅行费用","预算、实付和汇率",Icons.Rounded.AccountBalanceWallet){vm.go("花费")}
@@ -228,75 +258,43 @@ import java.io.File
         vm.select(d.id,vm.focus.takeIf {b.stop(it)?.dayId==d.id})
         vm.anchor++;vm.toDay()
     }
-    LazyColumn(contentPadding=PaddingValues(horizontal=17.dp,vertical=6.dp)) {
-        item {
-            val pending=b.route.count {it.type==ItemType.TRANSIT && it.purchased!=true}
-            val names=b.days.flatMap { it.primaryCity.orEmpty().split("、","→") }.map {it.trim()}.filter {it.isNotBlank()}.fold(listOf<String>()){a,n->if(a.lastOrNull()==n)a else a+n}
+    val names=remember(b){b.days.flatMap { it.primaryCity.orEmpty().split("、","→") }.map {it.trim()}
+        .filter {it.isNotBlank()}.fold(listOf<String>()){a,n->if(a.lastOrNull()==n)a else a+n}}
+    val tickets=remember(b){b.route.filter{it.nextTicket()}}
+    val pending=tickets.count {it.purchased!=true}
+    LazyColumn(contentPadding=PaddingValues(horizontal=20.dp,vertical=10.dp)) {
+        item("overview-intro"){
+            Head(t.name,23)
             Gap(6)
-            Caption((if(t.theme=="虚构演练") "示例   /   " else "")+"${t.span()}    /    ${b.days.size} 天  ${t.people ?: 1} 人")
-            Gap(7)
-            Head(names.joinToString(" → ").ifBlank {t.cities.ifBlank {t.name}},23)
-            Gap(14)
-            val next=b.route.firstOrNull { it.type==ItemType.TRANSIT && it.status in listOf(ItemStatus.PLANNED,ItemStatus.ACTIVE) }
-            if(next!=null) {
-                Row(Modifier.fillMaxWidth().background(Tint,Curve).clickable {vm.locate(next,"票宿")}.padding(14.dp),verticalAlignment=Alignment.CenterVertically) {
-                    Column {
-                        val day=b.day(next.dayId)
-                        val date=b.at(next)?.toLocalDate()
-                        Caption(if(date!=null)"${date.monthValue}月${date.dayOfMonth}日"
-                            else "第${day?.dayIndex}天"+next.dayLabel().trimEnd())
-                        Head(next.startLocalTime ?: "待定",22,Blue)
+            Caption(listOfNotNull(t.span(),b.days.size.toString()+" 天",t.people?.let{it.toString()+" 人"},
+                if(t.theme=="虚构演练")"本地示例" else null).joinToString("  ·  "))
+            if(names.isNotEmpty() && names.joinToString(" → ")!=t.name){
+                Gap(9);Track(names,Blue)
+            }
+            Gap(17)
+            tickets.firstOrNull()?.let { next->
+                DepartureSlip(b,next){vm.locate(next,"票宿")}
+                Gap(6)
+            }
+            if(pending>0 || issues.isNotEmpty()){
+                val risk=issues.isNotEmpty()
+                Row(Modifier.fillMaxWidth().clickable {vm.go(if(risk)"冲突" else "票宿")}
+                    .heightIn(min=48.dp).padding(vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
+                    Icon(if(risk)Icons.Rounded.Schedule else Icons.Rounded.ConfirmationNumber,
+                        null,Modifier.size(19.dp),if(risk)C.error else Sub)
+                    Space(9)
+                    Box(Modifier.weight(1f)){
+                        Caption(if(risk)issues.first() else "有 "+pending+" 段出行待核票",if(risk)C.error else Ink)
                     }
-                    Space(14)
-                    Column(Modifier.weight(1f)){
-                        Head(next.service ?: next.title,16)
-                        Caption(listOfNotNull(next.boarding ?: next.title,next.dropoff).joinToString(" → "),Ink)
-                    }
-                    Icon(Icons.Rounded.ChevronRight,null,tint=Sub)
+                    Icon(Icons.Rounded.ChevronRight,null,Modifier.size(18.dp),Sub)
                 }
             }
-            if(pending>0 || issues.isNotEmpty()) Row(Modifier.clickable {vm.go(if(issues.isEmpty())"票宿" else "冲突")}.heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {
-                Icon(Icons.Rounded.Info,null,Modifier.size(17.dp),C.error);Space()
-                Caption(listOfNotNull(if(pending>0)"$pending 张票待核" else null,if(issues.isEmpty()) null else "${issues.size} 处冲突").joinToString("    "),C.error)
-            }
-            Gap(6)
-            Row(verticalAlignment=Alignment.CenterVertically) {
-                Head("每日路线",19);Spacer(Modifier.weight(1f))
+            Row(verticalAlignment=Alignment.CenterVertically){
+                Box(Modifier.weight(1f)){Head("每日路线",19)}
                 Action("加一天",Icons.Rounded.Add){vm.edit("day")}
             }
         }
-        itemsIndexed(b.days,key={_,d->d.id}) { i,d ->
-            val entries=groups[d.id].orEmpty().sortedBy{it.sortOrder}
-            val hotel=entries.firstOrNull { it.type==ItemType.HOTEL }
-            val tickets=entries.filter { it.type==ItemType.TRANSIT }
-            val title=d.title?.takeIf {it.isNotBlank()} ?: d.primaryCity?.takeIf {it.isNotBlank()} ?: "第 ${i+1} 天"
-            Row(Modifier.fillMaxWidth().clickable {day(d)}.padding(vertical=9.dp),verticalAlignment=Alignment.CenterVertically) {
-                Box(Modifier.size(96.dp,108.dp).clip(Curve)) {
-                    val g=remember(t){t.guide()}
-                    val key=g?.headers?.getOrNull(i)?.getOrNull(3)
-                    val cover=entries.firstOrNull{it.photoUri!=null}?.photoUri ?: g?.assets?.get(key)?.let{vm.context.photoLink(it)}
-                    if(cover!=null)RealImage(cover,title,Modifier.matchParentSize())
-                    else Box(Modifier.matchParentSize().background(C.primaryContainer),contentAlignment=Alignment.TopCenter) {
-                        TravelRibbon(Modifier.padding(top=8.dp).size(80.dp,68.dp))
-                    }
-                    DarkFoot()
-                    Row(Modifier.align(Alignment.BottomStart).padding(9.dp),verticalAlignment=Alignment.CenterVertically) {
-                        Head("第${i+1}天",16,Color.White)
-                    }
-                }
-                Space(14)
-                Column(Modifier.weight(1f)) {
-                    Caption(listOfNotNull(d.date?.takeLast(5)?.replace("-","/"),d.primaryCity?.takeUnless {it==title}).joinToString("    ").ifBlank {"第 ${i+1} 天"})
-                    Head(title,17)
-                    if(entries.isEmpty()) Caption("安排第一站",Blue)
-                    tickets.firstOrNull()?.let { z->
-                        Gap(5)
-                        Row {Icon(if(z.art(t)==Scene.FERRY)Icons.Rounded.DirectionsBoat else Icons.Rounded.Train,null,Modifier.size(17.dp),Sub);Space(5);Caption(listOfNotNull(z.startLocalTime,z.service ?: z.title).joinToString("  "))}
-                    }
-                    if(hotel!=null){Gap(4);Row{Icon(Icons.Rounded.Bed,null,Modifier.size(17.dp),Sub);Space(5);Caption(hotel.title,Ink)}}
-                }
-            }
-        }
+        items(b.days,key={it.id}){d-> DayPreview(b,d){day(d)} }
         item {
             Menu("迟到与临时调整","检查下一程的余量、闭馆与备选",Icons.Rounded.Schedule){vm.go("改计划")}
             Menu("从攻略添加地点",icon=Icons.Rounded.PlaylistAdd){vm.newWish(true,true)}

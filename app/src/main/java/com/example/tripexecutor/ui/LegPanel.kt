@@ -42,38 +42,19 @@ internal fun legIcon(name:String?):ImageVector = when(name){
     else->Icons.Outlined.Schedule
 }
 
-@Composable private fun rememberedDirection(vm:MainViewModel,from:ItemEntity,to:ItemEntity,day:DayEntity?):String? {
-    if(to.arrivalHint==null)return null
-    val changed by PublicData.choiceRevisionTick.collectAsState()
-    return remember(from,to,day,changed){
-        val directions=to.arrivalGuideFrom(from,day)
-        if(directions==null || PublicData.choice(vm.context,from,from.city ?: day?.primaryCity)!=null ||
-            PublicData.choice(vm.context,to,to.city ?: day?.primaryCity)!=null)null else directions
-    }
-}
-
 @Composable internal fun LegRow(vm:MainViewModel,b:Book,d:DayEntity,from:ItemEntity,to:ItemEntity,
     edit:Boolean,open:()->Unit){
-    val route=rememberLeg(vm,from,to,from.city ?: d.primaryCity,to.city ?: d.primaryCity)?.takeIf{it.isNetworkRoute}
-    val view=remember(from,to,d,route,b.trip.defaultTimezoneId) {
-        b.connectionView(from,to,route?.mode,route?.distanceMeters,route?.durationMinutes)
+    val recheck = b.skippedOrigin(to)
+    val route = if (recheck) null else rememberLeg(vm, from, to, from.city ?: d.primaryCity,
+        to.city ?: d.primaryCity)?.takeIf { it.isNetworkRoute }
+    val view = remember(from, to, d, route, b.trip.defaultTimezoneId, recheck) {
+        b.connectionView(from, to, route?.mode, route?.distanceMeters, route?.durationMinutes)
     }
-    val directions=if(edit)null else rememberedDirection(vm,from,to,d)
-    val tint=if(view.conflict)C.error else if(paper==Color.White)Color(0xffb6b6b6) else Sub
-    Row(Modifier.fillMaxWidth().testTag("leg:${to.id}").heightIn(min=if(edit)48.dp else 52.dp)
-        .clickable(onClickLabel="${from.title}到${to.title}的交通信息",onClick=open)
-        .padding(start=if(edit)44.dp else 74.dp,end=6.dp,top=5.dp,bottom=6.dp),
-        verticalAlignment=Alignment.CenterVertically){
-        Icon(legIcon(view.mode),view.mode,Modifier.size(14.dp),tint);Space(5)
-        if(directions==null){
-            Text(view.caption,Modifier.weight(1f,fill=false),color=tint,fontSize=12.sp,lineHeight=16.sp)
-        } else Column(Modifier.weight(1f,fill=false)){
-            Text(listOfNotNull(view.mode,view.caption).joinToString(" · "),
-                color=if(view.conflict)tint else Sub,fontSize=12.sp,lineHeight=16.sp)
-            Text("建议 · "+directions,color=Sub,fontSize=12.sp,lineHeight=17.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
-        }
-        Icon(Icons.Outlined.ChevronRight,null,Modifier.size(13.dp),tint)
+    val directions = if (edit || recheck) null else rememberPassage(vm, from, to, d)?.title
+    val timing = remember(from, to, d, route, b.trip.defaultTimezoneId, recheck) {
+        b.legTiming(from, to, route?.durationMinutes ?: b.plannedApproach(to))
     }
+    LegConnection(from, to, timing, view, route != null, directions, edit, open, recheck)
 }
 
 private val legModes = listOf("步行","骑行","打车","驾车","公交")
@@ -83,9 +64,20 @@ internal fun initialLegSelection(initialMode:String?,saved:String?):String? =
 
 @Composable internal fun LegPanel(vm:MainViewModel,b:Book,from:ItemEntity,to:ItemEntity,
     initialMode:String?=null,close:()->Unit){
+    val skipped = b.skippedOrigin(to)
+    val compareOnly = skipped || (initialMode != null && b.departureFor(to)?.id != from.id)
+    val target = remember(to, compareOnly) { if (compareOnly) to.withoutIncomingLeg() else to }
+    // Dispose any in-progress edit for a previous pair before reusing a sheet.
+    key(from.id, to.id, compareOnly) {
+        LegPanelBody(vm, b, from, target, initialMode, skipped, compareOnly, close)
+    }
+}
+
+@Composable private fun LegPanelBody(vm: MainViewModel, b: Book, from: ItemEntity, to: ItemEntity,
+    initialMode: String?, skipped: Boolean, compareOnly: Boolean, close: () -> Unit) {
     val cityFrom=from.city ?: b.day(from.dayId)?.primaryCity
     val cityTo=to.city ?: b.day(to.dayId)?.primaryCity
-    val route=rememberLeg(vm,from,to,cityFrom,cityTo)?.takeIf{it.isNetworkRoute}
+    val route=if (compareOnly) null else rememberLeg(vm,from,to,cityFrom,cityTo)?.takeIf{it.isNetworkRoute}
     val revision=rememberLegRevision(from,to,cityFrom,cityTo)
     val indexed by CityAtlas.indexed.collectAsState()
     val points by key(from,to,cityFrom,cityTo,revision){produceState(LegOrigins(),indexed) {
@@ -116,12 +108,13 @@ internal fun initialLegSelection(initialMode:String?,saved:String?):String? =
         else -> null
     }
     val scope=rememberCoroutineScope()
-    val wideText=LocalDensity.current.fontScale>1.3f || LocalConfiguration.current.screenWidthDp<312
+    val wideText=LocalDensity.current.fontScale>1.3f || journeyWidth() < 312.dp
     val modes=legModes
     val saved=to.arrival().substringBefore(" ").takeIf{it in modes}
     var selected by rememberSaveable(from.id,to.id,initialMode){mutableStateOf(initialLegSelection(initialMode,saved))}
     val mode=selected ?: route?.mode ?: "步行"
     val profile=if(mode=="打车")"驾车" else mode
+    var late by rememberSaveable(from.id,to.id){mutableIntStateOf(0)}
     var edit by rememberSaveable{mutableStateOf(false)}
     var expanded by rememberSaveable{mutableStateOf(false)}
     var disclosure by remember(a,z,profile){mutableStateOf(false)}
@@ -142,18 +135,35 @@ internal fun initialLegSelection(initialMode:String?,saved:String?):String? =
     LaunchedEffect(a,z,validPoint) {
         if(validPoint)for(p in profiles)vm.openAtlas.suggest(RoadKey(a!!,z!!,p),false,false)
     }
-    val known=remember(roads,a,z,validPoint){
+    var expiry by remember { mutableLongStateOf(0L) }
+    val known=remember(roads,a,z,validPoint,expiry){
         if(!validPoint)emptyMap() else profiles.mapNotNull{p->
-            roads[RoadKey(a!!,z!!,p)]?.takeIf{it.source!="OSRM" ||
+            roads[RoadKey(a!!,z!!,p)]?.takeIf{!it.source.isRemoteRoad() ||
                 System.currentTimeMillis()-it.checkedAt in 0L until 86_400_000L}?.let{p to it}
         }.toMap()
     }
+    val nextExpiry = known.values.filter { it.source.isRemoteRoad() }.minOfOrNull { it.checkedAt + 86_400_000L }
+    LaunchedEffect(nextExpiry) {
+        if (nextExpiry != null) {
+            delay((nextExpiry - System.currentTimeMillis()).coerceAtLeast(1L))
+            expiry++
+        }
+    }
     val active=known[profile]
-    val gap=b.gapTo(from,to)
-    val travel=active?.durationMinutes ?: to.approach?.takeIf{saved==mode && !alternative}
-    val spare=if(gap!=null && travel!=null)gap-travel-(to.gate ?: 0)-(to.extraMinutes ?: 0) else null
-    val conflict=(spare ?: gap ?: 0)<0
+    // Keep a planner's mode-neutral estimate until a particular route is selected.
+    // Opening the sheet alone must not reinterpret it as a walking estimate.
+    val usePlan = selected == null && route == null && !alternative && to.approach != null
+    val travel = if (usePlan) to.approach else active?.durationMinutes
+        ?: to.approach?.takeIf { saved == mode && !alternative }
     val canQuery=validPoint && profile in profiles
+    val chosenPassage = if (compareOnly || edit || alternative || disclosure) null else rememberPassage(vm, from, to, b.day(to.dayId))
+    val loaded = points.startName != null || points.endName != null
+    val straight = remember(a, z, validPoint) {
+        if (validPoint) a!!.distanceTo(z!!).toInt().takeIf { it > 0 }?.let { legDistanceText(it) } else null
+    }
+    val timeline = remember(b, from, to, travel, late, alternative) {
+        b.legTiming(from, to, travel, late, alternative)
+    }
     val previous:(()->Unit)?=when {
         disclosure -> { {disclosure=false} }
         edit -> { {edit=false} }
@@ -162,17 +172,18 @@ internal fun initialLegSelection(initialMode:String?,saved:String?):String? =
     }
     Panel(close,leg=true,previous=previous){
         Row(Modifier.heightIn(min=40.dp),verticalAlignment=Alignment.CenterVertically){
-            Text("交通信息",Modifier.weight(1f,fill=false).offset(y=(-1).dp),color=coal,fontWeight=FontWeight.Bold,fontSize=24.sp,lineHeight=28.sp)
+            Text("交通信息", Modifier.weight(1f), color = coal, fontWeight = FontWeight.Bold,
+                fontSize = if (wideText) 19.sp else 23.sp, lineHeight = 28.sp)
             Space(12)
-            TripCapsule(if(edit)"返回" else "偏好",Icons.Outlined.Tune,height=34){
+            if (!compareOnly) TripCapsule(if(edit)"返回" else "偏好", if(wideText) null else Icons.Outlined.Tune,height=44){
                 if(!querying){
-                    if(!edit)manual=active?.durationMinutes?.toString() ?: to.approach?.takeIf{!alternative && (saved==null || mode==saved)}?.toString().orEmpty()
+                    if (!edit) manual = travel?.toString().orEmpty()
                     edit=!edit
                     disclosure=false
                 }
             }
-            Spacer(Modifier.weight(1f))
-            Box(Modifier.size(32.dp).background(if(paper==Color.White)Color(0xffeeeeee) else Tint,CircleShape)
+            Space(8)
+            Box(Modifier.size(48.dp).background(chalk,CircleShape)
                 .clickable(role=Role.Button,onClick=close),contentAlignment=Alignment.Center){
                 Icon(Icons.Outlined.Check,"关闭交通信息",Modifier.size(19.dp),tint=coal)
             }
@@ -196,7 +207,7 @@ internal fun initialLegSelection(initialMode:String?,saved:String?):String? =
                     Row(Modifier.testTag(if(leaving)"leg-start-access" else "leg-end-access")
                         .clickable(enabled=!querying,role=Role.Button,onClickLabel=action){
                             expanded=true;picker.value=leaving
-                        }.padding(horizontal=4.dp),
+                        }.heightIn(min = 44.dp).padding(horizontal=4.dp),
                         verticalAlignment=Alignment.CenterVertically){
                         Text(action,color=Blue,fontSize=13.sp,lineHeight=19.sp)
                         Icon(Icons.Outlined.ChevronRight,null,Modifier.size(14.dp),tint=Blue)
@@ -204,57 +215,85 @@ internal fun initialLegSelection(initialMode:String?,saved:String?):String? =
                 }
             }
         }
-        if(!edit && !alternative)rememberedDirection(vm,from,to,b.day(to.dayId))?.let { hint->
-            Gap(8)
-            Column(Modifier.fillMaxWidth().background(chalk,RoundedCornerShape(14.dp)).padding(12.dp)){
-                Caption("建议走法 · 实际用时以路线为准",Blue)
-                Gap(4)
-                Text(hint,fontSize=14.sp,lineHeight=21.sp,color=Ink)
+        if (compareOnly) {
+            Gap(6)
+            Caption(if (skipped) "中途有站已跳过，按当前两站重新查路，不改原安排" else
+                "按选定的起点查路，不改原安排", journeyBlue)
+        }
+        if (chosenPassage != null && (chosenPassage.destinationName == null || mode == "步行")) {
+            PassageNote(vm, chosenPassage) { gate ->
+                // A name search in a map chooser. Never manufacture coordinates,
+                // change the trip, or treat an area centroid as a real entrance.
+                close()
+                val start = chosenPassage.originName?.let { name ->
+                    from.copy(title = name, address = null, boarding = null, dropoff = null)
+                } ?: from
+                vm.compareRoute(start, to.copy(title = gate, address = null, boarding = null), "步行", null, null)
             }
         }
-        if(edit || expanded || conflict) {
-        Gap(10)
-        Caption(listOfNotNull(gap?.let{if(it>=0)"可用间隔 "+shortMinutes(it) else "时间重叠 "+shortMinutes(-it)},
-            if(spare!=null)if(spare<0)"缺 "+shortMinutes(-spare) else "余 "+shortMinutes(spare)
-            else if(active!=null) "路网估算 "+legDistanceText(active.distanceMeters)+" · "+shortMinutes(active.durationMinutes.toLong())
-            else if(to.approach==null || alternative)"路程尚未确定" else "计划用时 "+shortMinutes(to.approach.toLong())).joinToString(" · "),
-            if((spare ?: gap ?: 0)<0)C.error else Sub)
+        if (!edit && !disclosure && chooseAccess != null && chosenPassage == null) {
+            Caption(if (chooseAccess) "先选离开的位置，再查到下一站的路线" else "先选抵达的位置，再查到入口的路线", journeyBlue)
         }
-        Gap(17)
+        val previewMinutes = if (edit) manual.toIntOrNull()?.takeIf { it in 0..10080 } else travel
+        val source = when {
+            edit -> "试算路程 "
+            usePlan -> "计划路程 "
+            active != null -> mode + " · 路网约 "
+            else -> mode + " · 计划 "
+        }
+        TimingPreview(vm, b, from, to, previewMinutes, alternative, source, mode, late, { late = it }, close)
+        if (!edit && !disclosure && straight != null && known.isEmpty() && travel == null) {
+            Text("两点直线约 " + straight + "，实际路程待查", color = muted, fontSize = 13.sp, lineHeight = 19.sp,
+                modifier = Modifier.padding(bottom = 9.dp))
+        }
         if(!edit) {
             modes.forEachIndexed { index,name->
-                if(index>0)Gap(10)
-                val isOn=mode==name
-                Row(Modifier.fillMaxWidth().heightIn(min=64.dp).clip(RoundedCornerShape(20.dp))
-                    .background(if(isOn)chalk else paper).border(if(isOn)2.dp else 1.dp,if(isOn)coal else Tint,RoundedCornerShape(20.dp))
+                if (index > 0) HorizontalDivider(color = hairline, thickness = .6.dp)
+                val isOn = mode == name && !usePlan
+                Row(Modifier.fillMaxWidth().testTag("leg-mode-" + name).heightIn(min = 52.dp)
+                    .background(if (isOn) chalk else paper)
                     .selectable(selected=isOn,enabled=!querying,role=Role.RadioButton) {
                         selected=name;error="";expanded=false;disclosure=false
-                    }.padding(horizontal=20.dp,vertical=8.dp),
+                    }.padding(horizontal=10.dp,vertical=8.dp),
                     verticalAlignment=Alignment.CenterVertically){
-                    Icon(legIcon(name),null,Modifier.size(21.dp),coal)
+                    Icon(legIcon(name),null,Modifier.size(21.dp),if(isOn) journeyBlue else muted)
                     Space(10)
                     val title=if(name=="公交")"公共交通" else name
                     val result=known[if(name=="打车")"驾车" else name]
                     val status=when {
-                        points.startName==null && points.endName==null -> if(isOn)"正在读取地图" else null
-                        chooseAccess!=null -> if(!isOn)null else if(chooseAccess)"起点只确定到区域" else "终点只确定到区域"
-                        !validPoint -> if(!isOn)null else if(a!=null && a==z)"两地定位重合" else "请核对两端位置"
-                        name=="公交" -> "查线路与班次"
-                        name=="打车" -> "可查驾车路程"
-                        else -> "可查路网"
+                        isOn && !loaded -> "正在核对两端位置"
+                        isOn && chooseAccess == false && name == "步行" &&
+                            chosenPassage?.destinationName != null -> "按门名查步行路线"
+                        isOn && chooseAccess != null -> if(chooseAccess)"起点只确定到区域" else "终点只确定到区域"
+                        isOn && a != null && a == z -> "两地定位重合"
+                        else -> legModeHint(name, loaded, chooseAccess != null, validPoint)
                     }
                     val outcome:@Composable ()->Unit = {
                         when {
                             result!=null -> {
-                                val length=legDistanceText(result.distanceMeters)
-                                Text(buildAnnotatedString{
-                                    withStyle(SpanStyle(color=muted)){append(length+"·")}
-                                    withStyle(SpanStyle(fontWeight=FontWeight.Bold)){append(shortMinutes(result.durationMinutes.toLong()))}
-                                },Modifier.widthIn(max=166.dp),color=coal,fontSize=16.sp,lineHeight=20.sp)
+                                val length = legDistanceText(result.distanceMeters)
+                                val eta = shortMinutes(result.durationMinutes.toLong())
+                                val room = timeline.travelBudget?.minus(result.durationMinutes)
+                                Column(Modifier.widthIn(max = if (wideText) 280.dp else 178.dp),
+                                    horizontalAlignment = if (wideText) Alignment.Start else Alignment.End) {
+                                    Text("$length · 约 $eta", color = coal, style = numberStyle, fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold, lineHeight = 20.sp)
+                                    val side = listOfNotNull(
+                                        when {
+                                            room == null -> null
+                                            room < 0L -> "缺 " + shortMinutes(-room)
+                                            room == 0L -> "没有余量"
+                                            else -> "余 " + shortMinutes(room)
+                                        }, if (name == "打车") "不含等车" else null,
+                                        if (name == "驾车") "不含停车" else null
+                                    ).joinToString(" · ")
+                                    if (side.isNotEmpty()) Text(side, fontSize = 12.sp, lineHeight = 18.sp,
+                                        color = if (room != null && room < 0L) C.error else muted)
+                                }
                             }
                             name==saved && to.approach!=null && !alternative -> Caption("计划 "+shortMinutes(to.approach.toLong()),coal)
-                            status!=null -> Caption(status)
-                            else -> Unit
+                            else -> Text(status, color = muted, fontSize = 13.sp, lineHeight = 19.sp,
+                                modifier = Modifier.widthIn(max = if (wideText) 280.dp else 170.dp))
                         }
                     }
                     if(wideText)Column(Modifier.weight(1f)) {
@@ -265,11 +304,15 @@ internal fun initialLegSelection(initialMode:String?,saved:String?):String? =
                         Space();Spacer(Modifier.weight(1f))
                         outcome()
                     }
+                    if (isOn) {
+                        Space(6)
+                        Icon(Icons.Outlined.Check, null, Modifier.size(18.dp), tint = journeyBlue)
+                    }
                 }
             }
         }else{
-            Strip{modes.forEach{ m->DayTab(m,mode==m){if(!querying){
-                selected=m
+            Strip{modes.forEach{ m->DayTab(m,mode==m && !usePlan){if(!querying){
+                selected=m; error=""
                 manual=known[if(m=="打车")"驾车" else m]?.durationMinutes?.toString().orEmpty()
             }}}}
             Field(manual,"预计路程（分钟）",numeric=true){manual=it}
@@ -287,8 +330,12 @@ internal fun initialLegSelection(initialMode:String?,saved:String?):String? =
                 Gap(8)
                 LegMap(vm,a,z,mode,startAccess?.name ?: from.dropoff ?: from.title,
                     endAccess?.name ?: to.boarding ?: to.title)
-            }else if(chooseAccess!=null)Caption(if(chooseAccess)"起点只确定到区域。请选出发位置，再查询路网。"
-                else "终点只确定到区域。请选抵达位置，再查询路网。")
+            }else if(chooseAccess!=null) {
+                Caption("可选附近的门、车站或停车场。换位置查路不会修改行程。")
+                TextButton({ compare() }, enabled = !querying, contentPadding = PaddingValues(0.dp)) {
+                    Text("按名称找终点", color = journeyBlue)
+                }
+            }
             else if(!validPoint)Caption("请先确认两端的位置和出入口，可在地图中按名称查找。")
             else if(mode=="公交")Caption("请在地图中核对具体线路、发车时间及换乘。")
             else if(error.isEmpty())Caption("尚未取得可验证的路网结果。")
@@ -315,18 +362,20 @@ internal fun initialLegSelection(initialMode:String?,saved:String?):String? =
                     .clickable(role=Role.Button,onClickLabel="路线和时间明细"){expanded=!expanded},
                     horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
                     Text(if(expanded)"收起" else if(active!=null)"看路线" else "看明细",color=Sub,fontSize=12.sp,lineHeight=15.sp)
-                    Text(b.ticketArrive(from) ?: if(gap==null)"路线" else "余量",color=muted,fontSize=12.sp,lineHeight=15.sp)
+
                 }
                 Space(12)
             }
             TripCapsule(when{
                 querying->"正在查询"
                 edit->"预览调整"
-                !expanded && chooseAccess!=null->"选出入口"
-                !validPoint->"按名称查看路线"
-                canQuery && active==null->if(disclosure)"同意并查询" else "查询${profile}路网"
-                else->"在地图中查看"
-            },JourneyIcons.navigation,black=true,modifier=Modifier.weight(1f)){
+                chooseAccess!=null->"选出入口"
+                usePlan -> if (wideText) "修改路程" else "修改计划路程"
+                !validPoint->if (wideText) "找终点" else "按名称找终点"
+                canQuery && active==null->if(disclosure)"同意并查询" else if(wideText)"查$profile" else "查询${profile}路网"
+                else->if(wideText)"地图查看" else "在地图中查看"
+            },when { wideText -> null; usePlan || edit -> JourneyIcons.note; else -> JourneyIcons.navigation },
+                black=true,modifier=Modifier.weight(1f)){
                 if(!querying)when {
                     edit->{
                         if(manual.isNotEmpty() && manual.toIntOrNull() !in 0..10080)error="请输入有效分钟数"
@@ -335,14 +384,16 @@ internal fun initialLegSelection(initialMode:String?,saved:String?):String? =
                             val proof=verified?.let{" ${it.source} · ${it.distanceMeters} 米，约 ${it.durationMinutes} 分钟"}.orEmpty()
                             val access=if(verified!=null && alternative)
                                 "（"+(startAccess?.name ?: "原起点")+" → "+(endAccess?.name ?: "原终点")+"）" else ""
-                            val source=to.sourceType.orEmpty().substringBefore("｜抵达")+"｜抵达"+mode+proof+access
+                            val source = to.sourceType.orEmpty().substringBefore("｜抵达") +
+                                if (usePlan) "" else "｜抵达" + mode + proof + access
                             close();vm.change(b,listOf(Op("stop",to.id,mapOf("approach" to manual,"sourceType" to source))),true)
                         }
                     }
-                    !expanded && chooseAccess!=null->{
+                    chooseAccess!=null->{
                         expanded=true
                         picker.value=chooseAccess
                     }
+                    usePlan -> { manual = to.approach?.toString().orEmpty(); edit = true; error = "" }
                     canQuery && active==null && !disclosure->disclosure=true
                     canQuery && active==null->{
                         querying=true;error=""

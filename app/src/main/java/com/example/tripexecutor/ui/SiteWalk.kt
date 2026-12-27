@@ -3,6 +3,16 @@ package com.example.tripexecutor.ui
 import android.content.Intent
 import androidx.core.net.toUri
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Map
+import androidx.compose.ui.platform.testTag
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.TextButton
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -118,8 +128,19 @@ internal fun siteArea(graph: WalkGraph, origin: GeoPoint, name: String, city: St
     }
     val data = area ?: return
     val owned = data.owned.isNotEmpty()
-    Menu(if (owned) "景区内与周边步道" else "周边步道与设施",
-        data.sights.map { it.kind.title }.distinct().take(4).joinToString(" · ")) { expanded = !expanded }
+    Row(Modifier.fillMaxWidth().testTag("inside-walks")
+        .clickable(onClickLabel = if (expanded) "收起步道" else "查看步道", role = Role.Button) { expanded = !expanded }
+        .heightIn(min = 60.dp).padding(vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Outlined.Map, null, Modifier.size(21.dp), tint = journeyBlue)
+        Space(11)
+        Column(Modifier.weight(1f)) {
+            Text(if (owned) "景区内与周边步道" else "周边步道与设施", color = coal, fontSize = 16.sp,
+                lineHeight = 23.sp, fontWeight = FontWeight.SemiBold)
+            val highlights = data.sights.map { it.kind.title }.distinct().take(3).joinToString(" · ")
+            Text(highlights + "  等 " + data.sights.size + " 处", color = muted, fontSize = 13.sp, lineHeight = 20.sp)
+        }
+        Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, Modifier.size(21.dp), tint = muted)
+    }
     var startId by rememberSaveable(s.id, data.origin) { mutableStateOf<Long?>(null) }
     var endId by rememberSaveable(s.id, data.origin) { mutableStateOf<Long?>(null) }
     var skipSteps by rememberSaveable(s.id) { mutableStateOf(false) }
@@ -168,39 +189,66 @@ internal fun siteArea(graph: WalkGraph, origin: GeoPoint, name: String, city: St
             Action("重选步道") { trace = longArrayOf(); startId = null; endId = null }
         }
     }
-    Caption("从${originName}出发")
-    if (start != null && trace.isEmpty()) Action("改从当前地标出发") { startId = null }
+    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("从 " + originName + " 出发", Modifier.weight(1f), color = coal, fontSize = 15.sp,
+            fontWeight = FontWeight.Medium, lineHeight = 22.sp)
+        if (start != null && trace.isEmpty()) TextButton(onClick = { startId = null }) { Text("从地标出发") }
+    }
     Strip {
-        Action("全部", filled = category == null) { category = null; endId = null }
-        data.sights.map { it.kind }.distinct().forEach { kind ->
-            Action(kind.title, filled = category == kind.name) { category = kind.name; endId = null }
+        val kinds = remember(data.sights) { listOf(null) + data.sights.map { it.kind }.distinct() }
+        kinds.forEach { kind ->
+            val selected = category == kind?.name
+            Column(Modifier.selectable(selected, role = Role.Tab) { category = kind?.name; endId = null }
+                .heightIn(min = 48.dp).padding(horizontal = 7.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                Text(kind?.title ?: "全部", color = if (selected) journeyBlue else muted, fontSize = 14.sp,
+                    lineHeight = 22.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
+                Gap(4)
+                Box(Modifier.size(20.dp, 2.dp).background(if (selected) journeyBlue else Color.Transparent, CircleShape))
+            }
         }
     }
     if (data.sights.size > 12 || query.isNotEmpty()) {
         Field(query,"在 ${data.sights.size} 处看点和设施中查找") { query = it; endId = null }
     }
-    var shown by remember(category, data, query) { mutableIntStateOf(4) }
+    var shown by remember(category, data, query) { mutableIntStateOf(3) }
     val visiblePoints = if (target != null && target !in candidates.take(shown))
         listOf(target) + candidates.take(shown - 1) else candidates.take(shown)
     visiblePoints.forEach { point ->
+        val selected = point == target
         val location = if (point.ref in data.owned) "范围内" else "周边"
-        Menu((if (point == target) "✓  " else "") + point.label,
-            "$location · 直线约 ${legDistanceText(point.point.metres(origin).roundToInt())}") { endId = point.ref }
+        val distance = legDistanceText(point.point.metres(origin).roundToInt())
+        Row(Modifier.fillMaxWidth().selectable(selected, role = Role.RadioButton) { endId = point.ref }
+            .heightIn(min = 50.dp).padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text((if (selected) "✓  " else "") + point.label,
+                Modifier.weight(1f), fontSize = 15.sp, lineHeight = 22.sp, color = if (selected) journeyBlue else coal,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
+            Space(9)
+            Text("$location · 直线约 $distance", Modifier.widthIn(max = 156.dp), color = muted,
+                fontSize = 12.sp, lineHeight = 18.sp)
+        }
+        HorizontalDivider(color = hairline, thickness = .65.dp)
     }
-    if (shown < candidates.size) Action("查看更多") { shown += 6 }
+    if (shown < candidates.size) TextButton(onClick = { shown += 6 }) { Text("查看更多", color = journeyBlue) }
     if (candidates.isEmpty()) Caption(if (query.isNotBlank()) "没有符合名称和分类的点位" else "当前分类没有其他点位")
     if (query.isNotEmpty()) Action("清空检索") { query = "" }
     if (target != null) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) { Caption("绕开已标记的台阶") }
-            Switch(checked = skipSteps, onCheckedChange = { skipSteps = it })
+        Row(Modifier.fillMaxWidth().toggleable(value = skipSteps, role = Role.Switch,
+            onValueChange = { skipSteps = it }).heightIn(min = 54.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text("绕开已标记的台阶", Modifier.weight(1f), color = coal, fontSize = 14.sp, lineHeight = 21.sp)
+            Switch(checked = skipSteps, onCheckedChange = null)
         }
         WalkDrawing(data, origin, originName, target, route, earlier, result.first) { chosen ->
             endId = chosen.ref
             category = null
             query = ""
         }
-        Caption("蓝点为起点，橙点为终点。© OpenStreetMap contributors · ODbL 1.0")
+        Gap(5)
+        Text("蓝点起步，橙点结束 · © OpenStreetMap contributors · ODbL 1.0",
+            color = muted, fontSize = 12.sp, lineHeight = 18.sp)
+        Gap(10)
         if (route != null) {
             Head("${route.metres} 米 · 步行约 ${route.minutes} 分钟", 16)
             val hazards = listOfNotNull("有台阶".takeIf { route.stairs }, "有坡道".takeIf { route.slopes })
@@ -236,7 +284,7 @@ internal fun siteArea(graph: WalkGraph, origin: GeoPoint, name: String, city: St
         Caption("开放状态、通行限制和无障碍条件请以现场为准。")
         Strip {
             if (route != null && earlier != null) Action("选这段，继续走", filled = true) {
-                trace += target.ref
+                if (trace.lastOrNull() != target.ref) trace += target.ref
                 query = ""
                 endId = null
                 category = null

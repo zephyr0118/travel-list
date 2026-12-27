@@ -1,0 +1,232 @@
+"""Attributed public photographs. Never look up an arbitrary URL or a trip label."""
+from __future__ import annotations
+
+import csv
+from datetime import datetime
+from functools import lru_cache
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+import time
+from urllib.parse import urlsplit, parse_qsl
+
+from .common import coords, key, locality, metres, SOURCE_COMMIT
+from .places import by_id, canonical, point
+
+_ATTRS = {"title", "author", "license", "licenseUrl", "sourceUrl", "modifications", "source",
+          "width", "height", "sha256", "year", "sourceId", "originalSha1", "focus", "evidence", "subjectReviewed"}
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+
+
+def valid_base(url):
+    if (not isinstance(url, str) or len(url) > 2048 or
+            re.search(r"[\s\\\x00-\x1f\x7f]|(?:^|/)\.\.(?:/|$)", url)):
+        return False
+    try:
+        parsed = urlsplit(url)
+        return bool(parsed.scheme == "https" and parsed.hostname and parsed.port != 0 and
+                    "@" not in parsed.netloc and not parsed.query and not parsed.fragment)
+    except ValueError:
+        return False
+
+
+def https(url, domains):
+    if not isinstance(url, str) or len(url) > 2048:
+        return False
+    return valid_base(url) and urlsplit(url).netloc in domains
+
+
+def valid_thumbnail(url):
+    if not isinstance(url, str) or len(url) > 2048:
+        return False
+    try:
+        parts = urlsplit(url)
+        fields = parse_qsl(parts.query, keep_blank_values=True, strict_parsing=True, max_num_fields=3)
+    except ValueError:
+        return False
+    if (parts.netloc not in {"upload.wikimedia.org", "thumb.wikimedia.org"} or parts.scheme != "https" or
+            parts.fragment or not parts.path.startswith("/wikipedia/commons/thumb/") or
+            not parts.path.lower().endswith((".jpg", ".jpeg")) or re.search(r"\s|\.\.|\\|[\x00-\x1f]", url)):
+        return False
+    allowed = {"utm_source": "commons.wikimedia.org", "utm_campaign": "imageinfo", "utm_content": "thumbnail"}
+    return not parts.query or dict(fields) == allowed
+
+
+def blocked(cache: Path | None, fingerprint: str):
+    """Deployment-local revocation marker independent of immutable source updates."""
+    return not _DIGEST.fullmatch(fingerprint) or bool(cache and (cache / "blocked" / fingerprint).exists())
+
+
+def publish(cache: Path, data: bytes, fingerprint: str):
+    if blocked(cache, fingerprint) or sha256(data).hexdigest() != fingerprint:
+        raise ValueError("Invalid picture fingerprint")
+    directory = cache / "media"
+    directory.mkdir(parents=True, exist_ok=True, mode=0o755)
+    file = directory / (fingerprint + ".jpg")
+    if file.exists() and file.stat().st_size == len(data) and sha256(file.read_bytes()).hexdigest() == fingerprint:
+        return
+    # Several workers may request the same picture. A reader sees an intact
+    # old image or the new bytes, never a partly written JPEG or a user path.
+    with tempfile.NamedTemporaryFile(dir=directory, prefix=".partial-", delete=False) as f:
+        f.write(data)
+        temporary = Path(f.name)
+    try:
+        temporary.chmod(0o644)
+        try:
+            # Atomic create-if-absent. Avoid replacing a healthy file while
+            # another request has it open (especially on Windows).
+            os.link(temporary, file)
+        except FileExistsError:
+            if file.stat().st_size != len(data) or sha256(file.read_bytes()).hexdigest() != fingerprint:
+                os.replace(temporary, file)
+        except OSError:
+            # Some shared filesystems do not support hard links.
+            os.replace(temporary, file)
+        if blocked(cache, fingerprint):
+            file.unlink(missing_ok=True)
+            raise ValueError("Picture was withdrawn during publication")
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+@lru_cache(maxsize=4)
+def exclusions(file):
+    blocked = set()
+    with file.open(encoding="utf8") as fh:
+        for row in csv.DictReader(fh, delimiter="\t"):
+            for k in ("source_id", "original_sha1", "thumbnail_sha256"):
+                if row[k]:
+                    blocked.add((row["subject"], row[k]))
+    return blocked
+
+
+def rejected(root, entity, item):
+    blocked = exclusions(root / "photo61.tsv")
+    return any((scope, item.get(field)) in blocked for scope in ("*", entity)
+               for field in ("sourceId", "originalSha1", "sha256"))
+
+
+def linked(db, known, ident, entity):
+    if ident == known["id"]:
+        return True
+    if not entity or known.get("entity") != entity or known.get("parentId"):
+        return False
+    if known["role"] in {"ENTRANCE", "EXIT", "VISITOR", "PARKING", "PICKUP", "TICKET", "BRANCH", "GATE"}:
+        return False
+    row = by_id(db, ident)
+    if not row:
+        return False
+    target = point(row)
+    if locality(target["city"]) != locality(known["city"]):
+        return False
+    if known["role"] == "STATION" and key(known["name"]) != key(target["name"]):
+        return False
+    return metres(coords(target), coords(known)) < (300 if known["role"] == "STATION" else 1500)
+
+
+def detail_record(cache, item):
+    """Accept only a pre-verified second size of the same immutable photograph."""
+    if not cache:
+        return None
+    parent = item["sha256"]
+    if blocked(cache, parent):
+        return None
+    try:
+        file = cache/"details"/(parent+".json")
+        if not file.is_file() or file.stat().st_size > 16_384:
+            return None
+        row = json.loads(file.read_text(encoding="utf8"))
+        fingerprint = row["sha256"]
+        if (row["parent"] != parent or fingerprint == parent or blocked(cache, fingerprint)
+                or not 0 <= time.time()-row["checkedAt"] < 30*86400
+                or not all(item.get(k) and row[k] == item[k] for k in
+                           ("originalSha1", "sourceId", "title", "license", "author", "sourceUrl"))
+                or not (1280 <= row["width"] <= 1400 and 720 <= row["height"] <= 1400)
+                or row["width"] <= item["width"] or row["height"] <= item["height"]):
+            return None
+        asset = cache/"media"/(fingerprint+".jpg")
+        if not 0 < asset.stat().st_size <= 2_000_000 or sha256(asset.read_bytes()).hexdigest() != fingerprint:
+            return None
+        return row
+    except (OSError, KeyError, TypeError, ValueError):
+        return None
+
+
+def display(item, data, cache, base):
+    finger = item["sha256"]
+    if (blocked(cache, finger) or not data or len(data) > 3_000_000 or not data.startswith(b"\xff\xd8") or
+            sha256(data).hexdigest() != finger):
+        raise ValueError("Invalid local photograph")
+    url = item["remote"]
+    if (not (valid_thumbnail(url) or https(url, {"raw.githubusercontent.com"})) or
+            not https(item["sourceUrl"], {"commons.wikimedia.org"}) or
+            not item["sourceUrl"].startswith("https://commons.wikimedia.org/wiki/File:")):
+        raise ValueError("Unexpected public photo host")
+    if item.get("license") != "Public domain" and not https(item.get("licenseUrl"), {"creativecommons.org"}):
+        raise ValueError("Missing image licence")
+    if url.startswith("https://raw.githubusercontent.com/") and not url.startswith(
+            f"https://raw.githubusercontent.com/zephyr0118/travel-list/{SOURCE_COMMIT}/app/src/main/assets/landmarks/"):
+        raise ValueError("Unexpected public photo path")
+    if base and cache:
+        publish(cache, data, finger)
+        url = base.rstrip("/") + "/" + finger + ".jpg"
+    out = {k: v for k, v in item.items() if k in _ATTRS}
+    if not out.get("licenseUrl") and out.get("license") == "Public domain":
+        out["licenseUrl"] = out["sourceUrl"]
+    out.update(url=url, thumbnail=url, checkedAt=int(time.time()))
+    if base and cache and (detail := detail_record(cache, item)):
+        out.update(thumbnailSha256=finger, thumbnailWidth=item["width"], thumbnailHeight=item["height"],
+                   url=base.rstrip("/") + "/" + detail["sha256"] + ".jpg",
+                   sha256=detail["sha256"], width=detail["width"], height=detail["height"],
+                   detailCheckedAt=detail["checkedAt"])
+        if detail.get("focus"):
+            out["focus"] = detail["focus"]
+    original = item.get("checkedAt")
+    if original:
+        out["sourceCheckedAt"] = (int(datetime.fromisoformat(original.replace("Z", "+00:00")).timestamp())
+                                  if isinstance(original, str) else int(original))
+    return out
+
+
+def missing(reason="缺少可核实的同一地点实景，保留无图版式", code="no_evidence"):
+    return dict(status="missing", photos=[], reason=reason, code=code, source="Wikimedia Commons",
+                checkedAt=int(time.time()))
+
+
+def photos(db, root, cache, base, online, supplied, limit):
+    known = canonical(db, supplied)
+    if not known or type(limit) is not int or limit < 1:
+        return missing("需要已核对的公共地点和数量", "unverified")
+    limit = min(5, limit)
+    matched = []
+    entity = known.get("entity") or ""
+    rows = db.execute("select * from photo where place_id=? or (q=? and q!='') limit 12", (known["id"], entity))
+    for ident, q, raw in rows:
+        if not linked(db, known, ident, q):
+            continue
+        item = json.loads(raw)
+        finger = item["sha256"]
+        if blocked(cache, finger) or rejected(root, q, item):
+            continue
+        try:
+            record = display(item, (root / "pictures" / (finger + ".jpg")).read_bytes(), cache, base)
+        except (ValueError, OSError):
+            continue
+        if not any(record["sha256"] == p["sha256"] for p in matched):
+            matched.append(record)
+        if len(matched) >= limit:
+            break
+    code = "commons"
+    if not matched and cache and base:
+        from .commons import fetch
+        matched, code = fetch(root, cache, base, known, online=online, limit=limit)
+    if matched:
+        return dict(status="matched", photos=matched, code=code, source="Wikimedia Commons",
+                    reason="同一公共地点的署名实景，拍摄年份和当前情况可能不同", checkedAt=int(time.time()))
+    if code in {"network", "unavailable", "timeout", "upstream", "api_error", "busy", "cooldown", "throttled"}:
+        return missing("图片来源暂不可用，保留其他资料，稍后可单独重试实景", code)
+    return missing()
+

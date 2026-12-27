@@ -15,6 +15,8 @@ import com.example.tripexecutor.platform.BackupManager
 import com.example.tripexecutor.platform.SettingsStore
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -74,6 +76,22 @@ class AcceptanceRepositoryTest {
         assertEquals(PoolState.TRIP_POOL, poolItem.poolState)
         assertEquals("博物馆", poolItem.title)
         assertEquals("博物馆新名", database.dao().getPlace(placeId)!!.name)
+    }
+
+    @Test fun rapidTapsAndOldSnapshotsDoNotBlockReaddingFavourite() = runBlocking {
+        val tripId=repository.createTrip("收藏并发检查")
+        val trip=checkNotNull(database.dao().getTrip(tripId))
+        val id=repository.newPlace("小馆","CN","北京",address="东门",notes="试吃菜单",suggestedDuration=35)
+        val saved=checkNotNull(database.dao().getPlace(id))
+        val first=(1..6).map{async{repository.copyFavourite(saved,trip)}}.awaitAll().filterNotNull().single()
+        assertEquals(true,repository.isPlaceInTrip(id,tripId))
+        repository.deleteItem(first)
+        assertEquals(false,repository.isPlaceInTrip(id,tripId))
+        val again=checkNotNull(repository.copyFavourite(saved,trip))
+        assertEquals(35,database.dao().getItem(again)?.durationMinutes)
+        repository.savePlace(saved.copy(address="西门"))
+        assertEquals(true,runCatching{repository.copyFavourite(saved,trip)}.isFailure)
+        assertEquals("东门",database.dao().getItem(again)?.address)
     }
 
     @Test fun hard_fixed_and_priority_are_independent_fields() = runBlocking {

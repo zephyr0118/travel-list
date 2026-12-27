@@ -18,9 +18,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.*
@@ -53,29 +53,117 @@ import kotlinx.coroutines.*
     }
 }
 
-@Composable internal fun GalleryRail(photos:List<Photo>,open:(Photo)->Unit) {
-    if(photos.isEmpty())return
-    val multiple=photos.size>1
-    // The surrounding page has 20dp side insets. Keep the first photo
-    // aligned with the text, let the next photo peek through to the edge.
-    val edge=if(!multiple)Modifier else Modifier.layout { measurable,c ->
-        val extra=20.dp.roundToPx()
-        val width=c.maxWidth+extra
-        val child=measurable.measure(c.copy(minWidth=width,maxWidth=width))
-        layout(c.maxWidth,child.height){child.placeRelative(0,0)}
+/** Check the previews on a worker. An unreadable file never reserves a
+ * banner. Compare actual pixels when two different URLs carry the same art. */
+internal suspend fun readablePhotos(context: android.content.Context, input: List<Photo>): List<Photo> =
+    withContext(Dispatchers.Default) {
+        val result = mutableListOf<Photo>()
+        val candidates = mutableMapOf<Pair<Int, Int>, MutableList<String>>()
+        for (photo in input.distinctBy { it.uri }) {
+            ensureActive()
+            val preview = Album.load(context, Scene.BAY, false, photo.uri) ?: continue
+            val dimensions = preview.width to preview.height
+            val sameSize = candidates.getOrPut(dimensions) { mutableListOf() }
+            if (sameSize.any { alias ->
+                val earlier = Album.peek("$alias-false") ?: return@any false
+                earlier.sameAs(preview)
+            }) continue
+            sameSize += photo.uri
+            result += if (photo.width > 0 && photo.height > 0) photo
+                else photo.copy(width = preview.width, height = preview.height)
+        }
+        result
     }
-    LazyRow(Modifier.fillMaxWidth().then(edge).testTag("guide-photos"),
-        contentPadding=PaddingValues(end=if(multiple)20.dp else 0.dp),
-        horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-        items(photos,key={it.uri}) { photo ->
-            var ratio by remember(photo.uri,photo.width,photo.height) {
-                mutableFloatStateOf(photo.ratioOrNull() ?: 1.30f)
+
+internal enum class PhotoGrid { NONE, SINGLE, PAIR, PORTRAITS, TRIO, STRIP }
+
+internal fun List<Photo>.grid() = when (size) {
+    0 -> PhotoGrid.NONE
+    1 -> PhotoGrid.SINGLE
+    2 -> PhotoGrid.PAIR
+    3 -> if (all { it.width < it.height }) PhotoGrid.PORTRAITS else PhotoGrid.TRIO
+    else -> PhotoGrid.STRIP
+}
+
+@Composable internal fun GalleryRail(
+    photos: List<Photo>, focus: String? = null, compact: Boolean = false, open: (Photo) -> Unit,
+) {
+    if (photos.isEmpty()) return
+    val style = photos.grid()
+    val gap = 5.dp
+    val radius = if (photos.size == 1) 16.dp else 12.dp
+    val ratios = remember(photos) { photos.map { (it.ratioOrNull() ?: 1.35f).coerceIn(.30f, 4f) } }
+    val group = if (compact) "note" else "guide"
+    BoxWithConstraints(Modifier.fillMaxWidth().testTag("$group-photos"), contentAlignment = if (compact) Alignment.CenterStart else Alignment.Center) {
+        val room = maxWidth.value
+        val maxHeight = if (compact) 120f else if (room > 480f) 288f else 258f
+        @Composable fun frame(index: Int, modifier: Modifier) {
+            val photo = photos[index]
+            Box(modifier.testTag("$group-photo-$index")
+                .clip(RoundedCornerShape(radius))
+                .clickable(role = androidx.compose.ui.semantics.Role.Button,
+                    onClickLabel = "全屏查看第 " + (index + 1) + " 张，共 " + photos.size + " 张") { open(photo) },
+                contentAlignment = Alignment.Center) {
+                RealImage(photo.uri, photo.label, Modifier.matchParentSize(), large = !compact, scale = ContentScale.Fit)
             }
-            val width=if(multiple)Modifier.width((144*ratio).coerceIn(96f,240f).dp)
-                else Modifier.fillParentMaxWidth()
-            RealImage(photo.uri,photo.label,width.height(144.dp).clip(RoundedCornerShape(18.dp))
-                .clickable(onClickLabel="全屏查看"){open(photo)},large=true,
-                onRatio=if(multiple && photo.ratioOrNull()==null) { actual->ratio=actual } else null)
+        }
+        when (style) {
+            PhotoGrid.NONE -> Unit
+            PhotoGrid.SINGLE -> {
+                val ratio = ratios.first()
+                val lowRes = maxOf(photos.first().width, photos.first().height) < 180
+                val height = (room / ratio).coerceAtMost(if (lowRes) minOf(maxHeight, 112f) else maxHeight)
+                frame(0, Modifier.size((height * ratio).dp, height.dp))
+            }
+            PhotoGrid.PAIR, PhotoGrid.PORTRAITS -> {
+                val usable = room - gap.value * (photos.size - 1)
+                val height = (usable / ratios.sum()).coerceAtMost(maxHeight)
+                Row(horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.CenterVertically) {
+                    photos.indices.forEach { i -> frame(i, Modifier.size((ratios[i] * height).dp, height.dp)) }
+                }
+            }
+            PhotoGrid.TRIO -> {
+                // Solve for a shared height with uncut, correctly proportioned side images.
+                val side = 1f / (1f / ratios[1] + 1f / ratios[2])
+                val height = ((room - gap.value + gap.value * side) / (ratios[0] + side)).coerceAtMost(maxHeight)
+                val right = (height - gap.value) * side
+                Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    frame(0, Modifier.size((height * ratios[0]).dp, height.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+                        frame(1, Modifier.size(right.dp, (right / ratios[1]).dp))
+                        frame(2, Modifier.size(right.dp, (right / ratios[2]).dp))
+                    }
+                }
+            }
+            PhotoGrid.STRIP -> {
+                val strip = rememberLazyListState()
+                LaunchedEffect(focus, photos) {
+                    val position = photos.indexOfFirst { it.uri == focus }
+                    if (position >= 0 && strip.layoutInfo.visibleItemsInfo.none {
+                        it.index == position && it.offset >= 0 && it.offset + it.size <= strip.layoutInfo.viewportEndOffset
+                    }) strip.scrollToItem(position)
+                }
+                val height = if (compact) 110f else (room * .56f).coerceIn(150f, 222f)
+                LazyRow(Modifier.fillMaxWidth(), state = strip,
+                    horizontalArrangement = Arrangement.spacedBy(gap),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    itemsIndexed(photos, key = { _, image -> image.uri }) { index, _ ->
+                        val ratio = ratios[index]
+                        val width = (height * ratio).coerceAtMost(room * .84f)
+                        frame(index, Modifier.size(width.dp, (width / ratio).dp))
+                    }
+                }
+                // Keep the count with the strip. It remains visible after
+                // paging in the viewer and never intercepts a photo tap.
+                Row(Modifier.align(Alignment.BottomStart).padding(7.dp)
+                    .background(Color.Black.copy(.72f), CircleShape)
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text("共 " + photos.size + " 张", fontSize = 12.sp, lineHeight = 16.sp,
+                        color = Color.White)
+                    Icon(Icons.Outlined.ChevronRight, "左右滑动", Modifier.size(14.dp), tint = Color.White)
+                }
+            }
         }
     }
 }
@@ -99,15 +187,17 @@ internal fun android.content.Context.openSource(link:String) {
 }
 
 @Composable internal fun PhotoViewer(photos:List<Photo>,initial:Int,selected:String?=null,
-    pin:((String?)->Unit)?=null, close:()->Unit) {
+    pin:((String?)->Unit)?=null, onPage: ((Photo) -> Unit)? = null, close:()->Unit) {
     if(photos.isEmpty()) { LaunchedEffect(Unit){close()};return }
     val ctx=LocalContext.current
     val pager=rememberPagerState(initial.coerceIn(0,photos.lastIndex)){photos.size}
     val photo=photos[pager.currentPage.coerceIn(0,photos.lastIndex)]
+    LaunchedEffect(photo.uri) { onPage?.invoke(photo) }
     var controls by remember{mutableStateOf(true)}
     var expanded by remember(photo.uri){mutableStateOf(false)}
     Dialog(close,DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
+        BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
+            val creditHeight = maxHeight * .55f
             HorizontalPager(pager,Modifier.fillMaxSize(),key={photos[it].uri}) { n ->
                 val item=photos[n]
                 var zoom by remember(item.uri){mutableFloatStateOf(1f)}
@@ -123,6 +213,21 @@ internal fun android.content.Context.openSource(link:String) {
                         zoom=next
                     }
                     RealImage(item.uri,item.label,Modifier.fillMaxSize().testTag("viewer-photo-$n")
+                        .semantics {
+                            stateDescription = "第 " + (n + 1) + " 张，共 " + photos.size + " 张" +
+                                if (zoom > 1.01f) " · 已放大 " + (zoom * 100).toInt() + "%" else ""
+                            customActions = listOf(
+                                CustomAccessibilityAction(if (zoom > 1f) "恢复原大小" else "放大照片") {
+                                    pan = Offset.Zero
+                                    zoom = if (zoom > 1f) 1f else 2.5f
+                                    true
+                                },
+                                CustomAccessibilityAction(if (controls) "隐藏操作" else "显示操作") {
+                                    controls = !controls
+                                    true
+                                }
+                            )
+                        }
                         .transformable(state=transform,canPan={zoom>1.01f})
                         .pointerInput(item.uri,w,h){detectTapGestures(onTap={controls=!controls},onDoubleTap={
                             if(zoom>1f){pan=Offset.Zero;zoom=1f}
@@ -137,15 +242,27 @@ internal fun android.content.Context.openSource(link:String) {
             if(controls){
                 Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal=8.dp),
                     verticalAlignment=Alignment.CenterVertically){
-                    IconButton(onClick=close){Icon(Icons.Outlined.Close,"关闭图片",tint=Color.White)}
+                    // A portrait may fill the display with pale sky or snow.
+                    // Keep the controls legible over every pixel, including a
+                    // zoomed photo without black letterboxing.
+                    IconButton(onClick=close) {
+                        Box(Modifier.size(36.dp).background(Color.Black.copy(.66f),CircleShape),
+                            contentAlignment = Alignment.Center) {
+                            Icon(Icons.Outlined.Close, "关闭图片", tint = Color.White)
+                        }
+                    }
                     Spacer(Modifier.weight(1f))
-                    Text("${pager.currentPage+1}/${photos.size}",Modifier.background(Color.White.copy(.16f),CircleShape)
+                    Text("${pager.currentPage+1}/${photos.size}",Modifier.background(Color.Black.copy(.66f),CircleShape)
                         .padding(horizontal=12.dp,vertical=6.dp),color=Color.White,fontSize=12.sp)
                 }
                 Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp)
-                    .clip(RoundedCornerShape(16.dp)).background(Color.Black.copy(.7f)).clickable{expanded=!expanded}
-                    .padding(horizontal=14.dp,vertical=9.dp),horizontalAlignment=Alignment.CenterHorizontally) {
-                    Text(photo.label, color=Color.White,maxLines=if(expanded)8 else 1,fontSize=12.sp,overflow=TextOverflow.Ellipsis)
+                    .clip(RoundedCornerShape(16.dp)).background(Color.Black.copy(.7f))
+                    .clickable(role=Role.Button, onClickLabel=if(expanded) "收起图源" else "展开图源与许可") { expanded=!expanded }
+                    .heightIn(min = 48.dp, max = maxOf(48.dp, creditHeight)).verticalScroll(rememberScrollState())
+                    .padding(horizontal=14.dp,vertical=9.dp), horizontalAlignment=Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center) {
+                    Text(photo.label, color=Color.White,maxLines=if(expanded)Int.MAX_VALUE else 1,
+                        fontSize=12.sp,lineHeight=18.sp,overflow=TextOverflow.Ellipsis)
                     if(expanded)Strip {
                         photo.source?.takeIf{it.isNotBlank()}?.let{url-> TextButton({ctx.openSource(url)}){Text("原图来源",color=Color.White)}}
                         photo.licenseUrl?.takeIf{it.isNotBlank()}?.let{url->TextButton({ctx.openSource(url)}){Text("许可说明",color=Color.White)}}

@@ -23,6 +23,9 @@ import androidx.compose.ui.draw.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LocalPinnableContainer
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.*
@@ -40,7 +43,7 @@ import kotlinx.coroutines.*
 @Composable internal fun GroupHeading(d:DayEntity?,closed:Boolean,stay:ItemEntity?,toggle:()->Unit,edit:()->Unit,reorder:Boolean=false) {
     Column(Modifier.padding(horizontal=20.dp)) {
         if(reorder)Gap(9)
-        Row(Modifier.fillMaxWidth().heightIn(min=61.dp).clickable(onClickLabel=if(closed)"展开当天" else "收起当天",onClick=toggle)
+        Row(Modifier.fillMaxWidth().heightIn(min=if(reorder)61.dp else 52.dp).clickable(onClickLabel=if(closed)"展开当天" else "收起当天",onClick=toggle)
             .padding(top=if(reorder)12.dp else 8.dp,bottom=if(reorder)4.dp else 8.dp),verticalAlignment=Alignment.CenterVertically) {
             Text(d?.tabName() ?: "待计划",fontSize=20.sp,lineHeight=24.sp,fontWeight=FontWeight.SemiBold,color=coal)
             Space(6)
@@ -51,7 +54,6 @@ import kotlinx.coroutines.*
             else Spacer(Modifier.weight(1f))
             Icon(if(closed) Icons.Outlined.ExpandMore else Icons.Outlined.ExpandLess,null,Modifier.size(23.dp),quiet)
         }
-        if(!reorder && d!=null && d.dayIndex>1)Gap(5)
         if(stay!=null) {
             Row(Modifier.fillMaxWidth().padding(bottom=18.dp),verticalAlignment=Alignment.CenterVertically){
                 Box(Modifier.width(60.dp),contentAlignment=Alignment.Center){Icon(Icons.Outlined.Bed,"上一晚住宿",Modifier.size(18.dp),coal)}
@@ -94,43 +96,169 @@ internal fun shiftStop(vm:MainViewModel,b:Book,s:ItemEntity,dest:Int) {
     vm.change(b,ops,true)
 }
 
-@Composable internal fun OrderRow(vm:MainViewModel,b:Book,s:ItemEntity,n:Int,chosen:Boolean,
-    state:LazyListState,pick:()->Unit){
-    var point by remember(s.id){mutableFloatStateOf(0f)}
-    var dragging by remember(s.id){mutableStateOf(false)}
-    val model=remember(s,n){s.stationView(n.takeIf{it>0})}
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).border(1.dp,if(chosen)coal else Tint,RoundedCornerShape(18.dp))
-        .background(if(dragging)Tint else paper).heightIn(min=50.dp),verticalAlignment=Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).clickable(onClick=pick),verticalAlignment=Alignment.CenterVertically){
-            RadioButton(chosen,onClick=null,modifier=Modifier.padding(horizontal=17.dp).size(20.dp),
-                colors=RadioButtonDefaults.colors(unselectedColor=if(paper==Color.White)Color(0xffe1e1e1) else Sub))
-            StationPhoto(s,b.trip,b.day(s.dayId)?.primaryCity,model,Modifier.size(36.dp),8)
-            Space(6)
-            Column(Modifier.weight(1f).padding(vertical=7.dp)) {
-                Text(model.category,color=model.tint(),fontSize=10.sp,lineHeight=12.sp)
-                Text((model.number?.let{"$it."} ?: "")+s.title,fontSize=14.sp,lineHeight=19.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+/** The list keeps its real measurement during a drag. The floating copy
+ * follows the pointer independently of the row and the traffic underneath. */
+@Stable internal class StopDrag {
+    var source by mutableStateOf<ItemEntity?>(null)
+    var destination by mutableIntStateOf(-1)
+    var y by mutableFloatStateOf(0f)
+    private var indices: Map<String, Int> = emptyMap()
+
+    fun start(item: ItemEntity, rows: List<ItemEntity>, index: Int, center: Float) {
+        indices = rows.mapIndexed { i, row -> "item/" + row.id to i }.toMap()
+        destination = index
+        y = center
+        source = item
+    }
+
+    fun nearest(state: LazyListState, height: Int): Int {
+        val center = y
+        val rows = state.layoutInfo.visibleItemsInfo
+        var closest = destination
+        var distance = Float.POSITIVE_INFINITY
+        for (row in rows) {
+            val key = row.key as? String ?: continue
+            val position = indices[key] ?: continue
+            val gap = kotlin.math.abs(row.offset + minOf(row.size, height) / 2f - center)
+            if (gap < distance) {
+                closest = position
+                distance = gap
             }
         }
-        Icon(JourneyIcons.reorder,"拖动换位",Modifier.size(48.dp).pointerInput(s.id,b) {
-            detectVerticalDragGestures(onDragStart={
-                dragging=true
-                val bounds=state.layoutInfo.visibleItemsInfo.firstOrNull{it.key=="item/${s.id}"}
-                point=bounds?.let{it.offset+it.size/2f} ?: 0f
-            },onDragCancel={dragging=false},onDragEnd={
-                dragging=false
-                val day=b.on(s.dayId)
-                val candidates=state.layoutInfo.visibleItemsInfo.mapNotNull{info->
-                    val idx=day.indexOfFirst{"item/${it.id}"==info.key}
-                    if(idx<0)null else idx to kotlin.math.abs(info.offset+info.size/2-point)
+        return closest
+    }
+
+    fun end() { source = null; destination = -1; indices = emptyMap() }
+}
+
+@Composable internal fun OrderFeedback(gesture: StopDrag, coveredTop: Int) {
+    val item = gesture.source ?: return
+    val pos = gesture.destination
+    if (pos < 0) return
+    var height by remember { mutableIntStateOf(0) }
+    val frame = RoundedCornerShape(15.dp)
+    BoxWithConstraints(Modifier.fillMaxSize()
+        .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
+        .padding(horizontal = 18.dp)) {
+        val edge = constraints.maxHeight
+        Row(Modifier.fillMaxWidth().offset {
+            val last = (edge - height).coerceAtLeast(0)
+            IntOffset(0, (gesture.y - height / 2f).toInt().coerceIn(coveredTop.coerceIn(0, last), last))
+        }.onSizeChanged { height = it.height }.shadow(6.dp, frame).background(paper, frame)
+            .border(1.25.dp, journeyBlue, frame).padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text("第 " + (pos + 1) + " 项", color = journeyBlue, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Space(12)
+            Text(item.title, Modifier.weight(1f), color = coal, fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Icon(JourneyIcons.reorder, null, Modifier.size(22.dp), tint = journeyBlue)
+        }
+    }
+}
+
+@Composable internal fun OrderRow(
+    vm: MainViewModel, b: Book, s: ItemEntity, n: Int, chosen: Boolean,
+    state: LazyListState, gesture: StopDrag, pick: () -> Unit,
+) {
+    val model = remember(s, n) { s.stationView(n.takeIf { it > 0 }) }
+    val day = remember(b, s.dayId) { b.on(s.dayId) }
+    val index = remember(day, s.id) { day.indexOfFirst { it.id == s.id } }
+    val active = gesture.source
+    val hover = active?.id != s.id && active != null && active.dayId == s.dayId && gesture.destination == index
+    val haptic = LocalHapticFeedback.current
+    var height by remember { mutableIntStateOf(0) }
+    val frame = RoundedCornerShape(14.dp)
+    val density = LocalDensity.current
+    val pinned = LocalPinnableContainer.current
+    val dragging = active?.id == s.id
+    fun updateTarget() {
+        val next = gesture.nearest(state, height)
+        if (next != gesture.destination) {
+            gesture.destination = next
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
+    // Keep the originating grip alive for a long drag. Scroll by real time,
+    // including while the finger is held still at either visible edge.
+    if (dragging) {
+        DisposableEffect(pinned) {
+            val handle = pinned?.pin()
+            onDispose { handle?.release() }
+        }
+        val navigation = WindowInsets.navigationBars.getBottom(density)
+        LaunchedEffect(gesture, s.id, state, density, navigation) {
+            val edge = with(density) { 52.dp.toPx() }
+            var prior = withFrameNanos { it }
+            while (gesture.source?.id == s.id) {
+                val now = withFrameNanos { it }
+                val seconds = ((now - prior) / 1_000_000_000f).coerceIn(0f, .05f)
+                prior = now
+                val info = state.layoutInfo
+                val top = info.visibleItemsInfo.firstOrNull { it.key == "dates" }
+                    ?.let { it.offset + it.size } ?: info.viewportStartOffset
+                val bottom = info.viewportEndOffset - navigation
+                val speed = when {
+                    gesture.destination > 0 && gesture.y < top + edge -> (gesture.y - top - edge) / edge
+                    gesture.destination < day.lastIndex && gesture.y > bottom - edge ->
+                        (gesture.y - bottom + edge) / edge
+                    else -> 0f
                 }
-                candidates.minByOrNull{it.second}?.let{shiftStop(vm,b,s,it.first)}
-            }){change,y->
-                change.consume();point+=y
-                val edge=60.dp.toPx()
-                if(point<state.layoutInfo.viewportStartOffset+edge)state.dispatchRawDelta(-edge/4)
-                if(point>state.layoutInfo.viewportEndOffset-edge)state.dispatchRawDelta(edge/4)
+                if (speed != 0f && gesture.source?.id == s.id) {
+                    state.dispatchRawDelta(speed.coerceIn(-1f, 1f) * density.density * 390f * seconds)
+                    updateTarget()
+                }
             }
-        }.padding(12.dp),quiet)
+        }
+    }
+    // A grip leaving composition (for example during a rotation) cannot
+    // leave a floating copy behind or commit a partial drag.
+    DisposableEffect(s.id, b) {
+        onDispose { if (gesture.source?.id == s.id) gesture.end() }
+    }
+    Row(Modifier.fillMaxWidth().onSizeChanged { height = it.height }.clip(frame)
+        .border(if (hover) 1.5.dp else .8.dp, if (chosen || hover) journeyBlue else hairline, frame)
+        .background(if (active?.id == s.id || hover) chalk else paper)
+        .heightIn(min = 54.dp).testTag("order:" + s.id),
+        verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).clickable(role = Role.RadioButton, onClick = pick)
+            .semantics { selected = chosen }.heightIn(min = 52.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            RadioButton(chosen, onClick = null, modifier = Modifier.padding(horizontal = 14.dp).size(20.dp),
+                colors = RadioButtonDefaults.colors(unselectedColor = muted, selectedColor = journeyBlue))
+            StationPhoto(s, b.trip, b.day(s.dayId)?.primaryCity, model, Modifier.size(36.dp), 8)
+            Space(8)
+            Column(Modifier.weight(1f).padding(vertical = 7.dp)) {
+                val label = listOfNotNull(model.category, model.clock).joinToString(" · ")
+                Text(label, color = model.tint(), fontSize = 12.sp, lineHeight = 17.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text((model.number?.let { "$it." } ?: "") + s.title, color = coal, fontWeight = FontWeight.Medium,
+                    fontSize = 15.sp, lineHeight = 21.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Icon(JourneyIcons.reorder, "拖动换位", Modifier.size(48.dp).semantics {
+            customActions = buildList {
+                if (index > 0) add(CustomAccessibilityAction("上移一项") { shiftStop(vm, b, s, index - 1); true })
+                if (index in 0 until day.lastIndex) add(CustomAccessibilityAction("下移一项") { shiftStop(vm, b, s, index + 1); true })
+            }
+        }.pointerInput(s.id, b) {
+            detectVerticalDragGestures(onDragStart = {
+                val bounds = state.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "item/" + s.id }
+                if (bounds != null) {
+                    gesture.start(s, day, index, bounds.offset + height / 2f)
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                }
+            }, onDragCancel = { gesture.end() }, onDragEnd = {
+                val dest = if (gesture.source?.id == s.id) gesture.nearest(state, height) else -1
+                gesture.end()
+                if (dest >= 0 && dest != index) shiftStop(vm, b, s, dest)
+            }) { change, delta ->
+                change.consume()
+                if (gesture.source?.id == s.id) {
+                    gesture.y += delta
+                    updateTarget()
+                }
+            }
+        }.padding(12.dp), muted)
     }
 }
 
@@ -176,16 +304,23 @@ internal fun shiftStop(vm:MainViewModel,b:Book,s:ItemEntity,dest:Int) {
         }
         val dim=if(inset>0).50f else .40f
         Box(Modifier.fillMaxSize().drawBehind{drawRect(Color.Black,alpha=dim*reveal.value)}
-            .clickable(interactionSource=null,indication=null,onClick=::dismiss)
             .statusBarsPadding().windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
             .imePadding(),contentAlignment=Alignment.BottomCenter) {
+            // The dismiss action is a sibling. A clickable parent would merge
+            // the sheet's static text into its own accessibility description.
+            Box(Modifier.matchParentSize()
+                .clickable(interactionSource=null,indication=null,role=Role.Button,
+                    onClickLabel="返回上层",onClick=::dismiss)
+                .semantics { contentDescription="关闭弹层"; traversalIndex=1f })
             val shape=RoundedCornerShape(22.dp,22.dp,if(inset==0)0.dp else 20.dp,if(inset==0)0.dp else 20.dp)
             val margin=if(inset>0)16.dp else 0.dp
             val inner=if(inset>0 || leg)20.dp else 16.dp
             Column(Modifier.widthIn(max=600.dp).fillMaxWidth().padding(horizontal=inset.dp)
                 .graphicsLayer{translationY=(1f-reveal.value)*size.height}
                 .padding(bottom=margin).consumeWindowInsets(PaddingValues(bottom=margin)).clip(shape).background(paper)
-                .clickable(interactionSource=null,indication=null){}
+                // Consume blank-space taps without creating a no-op clickable
+                // semantic node or swallowing text from child controls.
+                .pointerInput(Unit) { detectTapGestures { } }
                 .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom).union(WindowInsets(bottom=inner+margin)))
                 .verticalScroll(rememberScrollState()).padding(start=20.dp,end=20.dp,top=if(leg)16.dp else inner),content=content)
         }
@@ -207,13 +342,57 @@ internal fun shiftStop(vm:MainViewModel,b:Book,s:ItemEntity,dest:Int) {
 }
 
 @Composable internal fun StationTools(vm:MainViewModel,b:Book,s:ItemEntity,close:()->Unit,notes:()->Unit) {
+    var ride by rememberSaveable(s.id) { mutableStateOf(false) }
+    if (ride) {
+        RidePanel(vm, b, s, close)
+        return
+    }
+    val place = s.face() == StopFace.PLACE
+    val pinned = s.face() != StopFace.NOTE
     Panel(close) {
-        Head(s.title,21);Gap(8)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(s.title, Modifier.weight(1f), fontSize = 20.sp, lineHeight = 27.sp, color = coal,
+                fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            IconButton(onClick = close) { Icon(Icons.Outlined.Close, "关闭更多操作", tint = coal) }
+        }
+        Gap(6)
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (pinned) {
+                if (place) TripCapsule("打车", JourneyIcons.taxi, height = 48) { ride = true }
+                SavePlaceAction(vm, b, s)
+            }
+            StationProgress(vm, b, s, close)
+        }
+        Gap(10)
+        HorizontalDivider(color = hairline)
         Menu("编辑地点",icon=Icons.Outlined.Edit){close();vm.edit("stop",s.id)}
         Menu("修改时间和备注",icon=Icons.Outlined.Schedule){close();notes()}
-        Menu("问 AI",icon=Icons.Outlined.AutoAwesome){close();vm.openAssistant(s.id,"此项")}
-        Menu("到达和打卡",icon=Icons.Outlined.Flag){close();vm.locate(s,"跟走")}
-        if(s.status==ItemStatus.PLANNED)Menu("跳过本站",icon=Icons.Outlined.SkipNext){
+        if (pinned) {
+            Menu("问 AI", icon = Icons.Outlined.AutoAwesome) {
+                close()
+                val prompt = when (s.type) {
+                    ItemType.FOOD -> "这家排队太久，比较两家顺路替代，先不要改行程。"
+                    ItemType.TRANSPORT, ItemType.TRANSIT -> "这段换地铁可行吗？比较换乘、出入口和时间余量，先别改行程。"
+                    else -> "时间不够怎么逛？结合下一站，比较 45 分钟和 90 分钟的走法、取舍和雨备，不确定的入口和开放信息请说明核实途径。"
+                }
+                vm.studio.open(b.trip.id, s.id, prompt, "攻略")
+            }
+            if (place) Menu("比较替代地点", icon = Icons.Outlined.SwapHoriz) {
+                close()
+                vm.studio.open(b.trip.id, s.id, "如果不去这里，比较两处顺路替代，先别修改。")
+            }
+            if (s.status != ItemStatus.PLANNED || s.missingStopAction(b.day(s.dayId)?.primaryCity) != null) {
+                Menu("导航", icon = JourneyIcons.navigation) {
+                    close(); vm.navigate(s,true)
+                }
+            }
+            if (vm.screen != "日程") Menu("查看当天路线", icon = Icons.Outlined.Map) {
+                close(); vm.openMap = true; vm.anchor++; vm.toDay()
+            }
+            Menu("到达和打卡",icon=Icons.Outlined.Flag){close();vm.locate(s,"跟走")}
+        }
+        if(s.status==ItemStatus.PLANNED) Menu("跳过本站",icon=Icons.Outlined.SkipNext) {
             close();vm.change(b,listOf(Op("stop",s.id,mapOf("status" to "SKIPPED"))),true)
         }
     }

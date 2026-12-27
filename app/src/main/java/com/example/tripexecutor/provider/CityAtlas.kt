@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Path
 import com.example.tripexecutor.data.ItemEntity
 import com.example.tripexecutor.data.ItemType
+import com.example.tripexecutor.data.unconfirmedCloudPlace
 import com.example.tripexecutor.domain.StopLayout
 import com.example.tripexecutor.domain.layout
 import java.io.DataInputStream
@@ -565,6 +566,7 @@ object CityAtlas {
     }
     fun point(s:ItemEntity,hint:String?,loaded:List<CitySheet> = emptyList()):GeoPoint? {
         if(s.latitude!=null || s.longitude!=null)return s.worldPoint(hint)
+        if(s.unconfirmedCloudPlace())return null
         ticketMatch(s,hint,loaded)?.let { return it.chosen?.point }
         return s.worldPoint(hint) ?: match(s.city?.ifBlank{null} ?: hint,s.dropoff ?: s.title,
             loaded,type=s.type,aliases=s.localAliases()).chosen?.point

@@ -39,7 +39,8 @@ class PlanStore @Inject constructor(private val db: AppDatabase, private val dao
         changes.filter { it.kind=="stop" }.forEach { alarms.cancel(it.id) }
         alarms.restore(dao)
     }
-    suspend fun commit(book: Book, changes: List<Delta>, ai: Boolean) {
+    suspend fun commit(book: Book, changes: List<Delta>, ai: Boolean,
+                       record: (suspend (Long) -> Unit)? = null) {
         require(changes.isNotEmpty())
         db.withTransaction {
             require(book==read(book.trip.id)) { "预览后行程已改动，请重新计算" }
@@ -49,17 +50,22 @@ class PlanStore @Inject constructor(private val db: AppDatabase, private val dao
             if(ai) require((revised.issues()-book.issues().toSet()).isEmpty()) { "新方案产生冲突，请修改后再试" }
             persist(changes)
             dao.saveRevision(Revision(tripId=book.trip.id,assistant=ai,changes=Json.encodeToString(changes)))
+            // The receipt belongs to this revision, even if a second edit
+            // commits immediately after this transaction returns.
+            if(record!=null)record(requireNotNull(dao.revisionHead(book.trip.id,ai)).seq)
             dao.trimHistory(book.trip.id)
         }
         refresh(changes)
     }
-    suspend fun undo(id: String, ai: Boolean=false, target: String?=null) {
+    suspend fun undo(id: String, ai: Boolean=false, target: String?=null, expectedSeq: Long?=null) {
         val reversed=db.withTransaction {
             val rev=dao.lastRevision(id,ai) ?: error("暂无可撤销的改动")
+            require(expectedSeq==null || expectedSeq==rev.seq){"后续已有新改动，请先核对撤销范围"}
             val current=read(id)
             val all=Json.decodeFromString<List<Delta>>(rev.changes)
             val (chosen,keep)=all.partition { target==null || it.id==target }
             require(keep.isEmpty() || all.none(Delta::clearsLeg)) { "站间接驳与这次改动需要一起撤销" }
+            require(keep.isEmpty() || !rev.assistant || all.none(Delta::movesToPool)) { "移入待安排与关联时段需要一起撤销" }
             require(keep.isEmpty() || all.none{it.kind=="trip" && it.before?.str("baseCurrency")!=it.after?.str("baseCurrency")}) {
                 "本位币和原币金额需要一起撤销"
             }

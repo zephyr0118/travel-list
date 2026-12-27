@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
+import android.os.StatFs
 import android.provider.Settings
 import androidx.compose.runtime.*
 import androidx.core.content.FileProvider
@@ -30,6 +31,7 @@ internal class Updater(private val ctx:Context,private val scope:CoroutineScope,
     private val dir=File(ctx.filesDir,"updates")
     private val apk=File(dir,"along.apk")
     private val part=File(dir,"along.part")
+    private class StorageShortage:IOException()
     var offer by mutableStateOf<UpdateManifest?>(null)
         private set
     var status by mutableStateOf(if(BuildConfig.DEBUG)"开发版不接收正式更新" else "当前版本 "+BuildConfig.VERSION_NAME)
@@ -42,6 +44,9 @@ internal class Updater(private val ctx:Context,private val scope:CoroutineScope,
         private set
     var busy by mutableStateOf(false)
         private set
+    var receiving by mutableStateOf(false)
+        private set
+    @Volatile private var downloading:HttpsURLConnection? = null
     private var job:Job?=null
     private var awaiting=false
     private var discard=false
@@ -77,6 +82,7 @@ internal class Updater(private val ctx:Context,private val scope:CoroutineScope,
         job=scope.launch(start=CoroutineStart.UNDISPATCHED){
             try{work()}
             catch(e:CancellationException){status="已暂停";throw e}
+            catch(_:StorageShortage){status="可用空间不足，请腾出空间后继续下载"}
             catch(_:Exception){status=onFailure}
             finally{
                 if(discard){clear();status="已取消"}
@@ -86,6 +92,7 @@ internal class Updater(private val ctx:Context,private val scope:CoroutineScope,
                     ready=apk.isFile && apk.length()==v.sizeBytes
                     progress=((if(ready)apk else part).length().toFloat()/v.sizeBytes).coerceIn(0f,1f)
                 }
+                receiving=false
                 busy=false
             }
         }
@@ -162,7 +169,12 @@ internal class Updater(private val ctx:Context,private val scope:CoroutineScope,
     }
     fun pause(cancel:Boolean=false){
         if(!busy){if(cancel){clear();status="已取消"};return}
-        discard=cancel;job?.cancel()
+        if(!receiving)return
+        discard=discard || cancel
+        job?.cancel()
+        downloading?.let { connection ->
+            scope.launch(Dispatchers.IO){runCatching{connection.disconnect()}}
+        }
     }
     private fun signatures(info:PackageInfo):Set<String>{
         val certs=if(Build.VERSION.SDK_INT>=28)info.signingInfo?.apkContentsSigners else info.signatures
@@ -185,10 +197,23 @@ internal class Updater(private val ctx:Context,private val scope:CoroutineScope,
     }
     private suspend fun transfer(v:UpdateManifest,address:String){
         dir.mkdirs()
+        // A process can die between the final write and publication. Verify all
+        // bytes and the package signature before reusing that complete file.
+        if(part.isFile && part.length()==v.sizeBytes && prefs.getString("artifact",null)==v.sha256){
+            val valid=runCatching{validate(v,part)}.isSuccess
+            currentCoroutineContext().ensureActive()
+            if(valid){
+                check(part.renameTo(apk))
+                return
+            }
+            part.delete()
+        }
         val tag=prefs.getString("tag",null)
         val offset=part.length().takeIf{it in 1 until v.sizeBytes && !tag.isNullOrBlank() && prefs.getString("artifact",null)==v.sha256} ?: 0L
         val c=connect(address,offset,tag)
         try{
+            downloading=c
+            currentCoroutineContext().ensureActive()
             val append=c.responseCode==206
             val newTag=c.getHeaderField("ETag")?.takeUnless{it.startsWith("W/")}
             if(append && (offset==0L || newTag!=tag || c.getHeaderField("Content-Range")!="bytes $offset-${v.sizeBytes-1}/${v.sizeBytes}")){
@@ -197,7 +222,7 @@ internal class Updater(private val ctx:Context,private val scope:CoroutineScope,
             require(append || c.responseCode==200)
             var read=if(append)offset else 0L
             if(!append)part.delete()
-            require(dir.usableSpace>v.sizeBytes-read+8388608L)
+            if(StatFs(dir.absolutePath).availableBytes<=v.sizeBytes-read+8388608L)throw StorageShortage()
             require(c.contentLengthLong<0 || c.contentLengthLong==v.sizeBytes-read)
             require(prefs.edit().putString("tag",newTag).putString("artifact",v.sha256).commit())
             c.inputStream.use{input->part.outputStreamFor(append).use{out->
@@ -214,15 +239,17 @@ internal class Updater(private val ctx:Context,private val scope:CoroutineScope,
             currentCoroutineContext().ensureActive()
             try{validate(v,part)}catch(e:Exception){part.delete();throw e}
             require(part.renameTo(apk))
-        }finally{c.disconnect()}
+        }finally{downloading=null;c.disconnect()}
     }
     private fun File.outputStreamFor(append:Boolean)=FileOutputStream(this,append).buffered()
     fun download(){
         val v=offer ?: return
+        if(ready)return
         runTask("下载或校验失败，请检查网络和空间后重试"){
+            receiving=true
             status="正在下载"
             withContext(Dispatchers.IO){
-                try{transfer(v,v.url)}catch(e:CancellationException){throw e}catch(e:Exception){
+                try{transfer(v,v.url)}catch(e:CancellationException){throw e}catch(e:StorageShortage){throw e}catch(e:Exception){
                     ensureActive()
                     transfer(v,v.fallback ?: throw e)
                 }
@@ -233,9 +260,11 @@ internal class Updater(private val ctx:Context,private val scope:CoroutineScope,
     fun install(){
         val v=offer ?: return
         runTask("未安装，请重试或重新下载"){
+            status="正在核对安装包与签名"
             try{withContext(Dispatchers.IO){validate(v,apk)}}catch(e:CancellationException){throw e}catch(e:Exception){clear();throw e}
             if(!ctx.packageManager.canRequestPackageInstalls()){
                 awaiting=true
+                status="请允许沿途发起安装，返回后继续"
                 ctx.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+ctx.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }else{
                 val uri=FileProvider.getUriForFile(ctx,ctx.packageName+".files",apk)

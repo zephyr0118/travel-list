@@ -143,19 +143,39 @@ fun dayArt(t:TripEntity,d:DayEntity,stops:List<ItemEntity>):Scene {
     }
 }
 
+/** Opt-in timing for the synthetic emulator exercise. No URI or trip data
+ * leaves the composable. Normal builds have no subscriber and collect nothing. */
+internal object JourneyTrace {
+    @Volatile var subscriber: ((String, Long) -> Unit)? = null
+}
+
+@Composable
+@androidx.compose.runtime.NonRestartableComposable
+internal fun TraceJourneyPass(section: String) {
+    val callback = JourneyTrace.subscriber ?: return
+    androidx.compose.runtime.SideEffect { callback(section, 0L) }
+}
+
 internal object Album {
     private val pool=object:LruCache<String,Bitmap>(22*1024*1024) {
         override fun sizeOf(key:String,value:Bitmap)=value.allocationByteCount
     }
     private val work=Dispatchers.IO.limitedParallelism(2)
+    private val bundledImage = Regex("asset://(ways|landmarks|covers61|journey70)/[A-Za-z0-9]+[.]jpg")
     private val names=listOf("coast","city","food","stay","nature","journey")
     fun peek(key:String)=pool.get(key)
     internal fun retainedBytes()=pool.size()
     suspend fun load(ctx:Context,art:Scene,large:Boolean,uri:String?):Bitmap?=withContext(work) {
         val key="${uri?:art.name}-$large"
         if(uri!=null && !uri.startsWith("asset://") && !canRead(ctx,uri)) {pool.remove(key);return@withContext null}
-        pool.get(key) ?: runCatching {
-            if(uri!=null && uri.matches(Regex("asset://(ways|landmarks|covers61)/[A-Za-z0-9]+[.]jpg")))ctx.assets.open(uri.removePrefix("asset://")).use{input->
+        val report = JourneyTrace.subscriber
+        pool.get(key)?.let { cached ->
+            report?.invoke("bitmap-hit", 0L)
+            return@withContext cached
+        }
+        val started = if (report != null) System.nanoTime() else 0L
+        val result = runCatching {
+            if(uri!=null && uri.matches(bundledImage))ctx.assets.open(uri.removePrefix("asset://")).use{input->
                 BitmapFactory.decodeStream(input,null,BitmapFactory.Options().apply{inSampleSize=if(large)1 else 2})
             } else if(uri!=null) personal(ctx,Uri.parse(uri),if(large) 1440 else 356)
             else ctx.assets.open("album/${names[art.ordinal/4]}.jpg").use { input ->
@@ -168,6 +188,9 @@ internal object Album {
                 } finally {decoder.recycle()}
             }
         }.getOrNull()?.also {pool.put(key,it)}
+        report?.invoke(if (result == null) "bitmap-miss" else if (large) "decode-large" else "decode-small",
+            System.nanoTime() - started)
+        result
     }
     private fun canRead(ctx:Context,uri:String)=runCatching {
         val u=Uri.parse(uri)

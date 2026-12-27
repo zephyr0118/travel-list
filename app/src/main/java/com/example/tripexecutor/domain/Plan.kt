@@ -18,6 +18,31 @@ data class Book(val trip: TripEntity, val days: List<DayEntity>, val items: List
     fun on(id: String?) = grouped[id].orEmpty()
     val route by lazy { items.filter { it.dayId != null }.sortedWith(compareBy<ItemEntity> { day(it.dayId)?.dayIndex }.thenBy { it.sortOrder }) }
     val current by lazy { route.firstOrNull { it.status == ItemStatus.ACTIVE } ?: route.firstOrNull { it.status == ItemStatus.PLANNED } }
+    // Older saves and a proposal involving a locked stop may still carry a
+    // duration for a now-skipped origin. Read such a leg as unknown without
+    // changing the stored plan or the undo history. Skipping a note or a
+    // rest does not change the physical origin. Never cross a day boundary.
+    private val interruptedArrivals by lazy {
+        if (items.none { it.status == ItemStatus.SKIPPED }) emptySet<String>()
+        else buildSet {
+            for ((date, rows) in grouped) {
+                if (date == null) continue
+                var skipped = false
+                for (row in rows) {
+                    if (row.type == ItemType.NOTE || row.type == ItemType.BUFFER || row.type == ItemType.FREE_TIME) continue
+                    if (row.status == ItemStatus.SKIPPED) skipped = true
+                    else if (skipped) {
+                        add(row.id)
+                        skipped = false
+                    }
+                }
+            }
+        }
+    }
+    internal fun skippedOrigin(to: ItemEntity) = to.id in interruptedArrivals
+    internal fun plannedApproach(to: ItemEntity) =
+        to.approach?.takeUnless { to.status == ItemStatus.SKIPPED || skippedOrigin(to) }
+
     fun issues(): List<String> = buildList {
         var finish: Instant? = null
         var previous = ""
@@ -33,7 +58,7 @@ data class Book(val trip: TripEntity, val days: List<DayEntity>, val items: List
                     add("${s.title} 到达时间待核，请确认日期、两地时区和实际历时")
                 }
                 val instant=local.toInstant()
-                val need = s.requiredTravel()
+                val need = s.requiredTravel(plannedApproach(s))
                 val window=runCatching { VisitWindow(s.lastEntry?.let(LocalTime::parse),s.closingTime?.let(LocalTime::parse)) }
                 if(window.isFailure)add("${s.title} · 开放时限需确认")
                 window.getOrNull()?.check(local,s.durationMinutes ?: 0)?.let{add("${s.title} · $it")}
@@ -86,7 +111,7 @@ fun Book.connectionTo(s: ItemEntity, now: Instant) = runCatching {
     val local=LocalDate.parse(d.date).plusDays(s.dateShift?.toLong() ?: 0).atTime(LocalTime.parse(s.startLocalTime))
     val zone=ZoneId.of(s.timezoneId ?: d.timezoneId ?: trip.defaultTimezoneId)
     require(zone.rules.getValidOffsets(local).size==1)
-    connection(local.atZone(zone),now,s.approach,s.gate,s.extraMinutes ?: 0)
+    connection(local.atZone(zone),now,plannedApproach(s),s.gate,s.extraMinutes ?: 0)
 }.getOrNull()
 
 @Serializable data class Op(val kind: String, val id: String = "", val set: Map<String,String> = emptyMap(), val delete: Boolean = false)
@@ -125,7 +150,13 @@ fun Book.connectionTo(s: ItemEntity, now: Instant) = runCatching {
         return when {
             after == null -> "删除 · $label"
             before == null -> "添加 · $label  " + listOf("dayId","startLocalTime","durationMinutes").filter { after[it] != JsonNull && it in after }.joinToString(" · ") { value(it,after[it]) }
-            else -> label + "\n" + after.keys.filter { it !in setOf("updatedAt","poolState") && after[it] != before[it] }.joinToString("\n") {
+            else -> label + "\n" + after.keys.filter {
+                // A progress change supplies its own event timestamp. Keep
+                // the readable decision, not three internal ISO fields.
+                val automatic = kind == "stop" && after["status"] != before["status"] &&
+                    it in setOf("skippedAt", "arrivedAt", "actualCompletedAt")
+                !automatic && it != "updatedAt" && it != "poolState" && after[it] != before[it]
+            }.joinToString("\n") {
                 if(it=="editedSteps"){
                     val old=b.stop(id)?.beats().orEmpty()
                     val steps=after[it]?.jsonPrimitive?.contentOrNull?.let{v->Json.decodeFromString<List<Beat>>(v)}.orEmpty()
@@ -187,7 +218,11 @@ internal fun Book.preserveExpenseUnits(ops:List<Op>):List<Op> {
     }+inherited.map{Op("stop",it,pin)}
 }
 
-fun Book.propose(ops: List<Op>, assistant: Boolean, words: String = "", scope: Set<String>? = null): List<Delta> {
+internal fun Delta.movesToPool()=kind=="stop" && before?.str("dayId")!=null &&
+    after?.str("poolState")=="TRIP_POOL" && after.str("dayId")==null
+
+fun Book.propose(ops: List<Op>, assistant: Boolean, words: String = "", scope: Set<String>? = null,
+                 explicitPoolMoves:Set<String> = emptySet()): List<Delta> {
     require(ops.isNotEmpty()) { "没有有效修改" }
     val now = Instant.now().toString()
     val existing = ops.map { it.kind }.distinct().associateWith { rows(it).associateBy { r -> r.str("id") } }
@@ -264,7 +299,11 @@ fun Book.propose(ops: List<Op>, assistant: Boolean, words: String = "", scope: S
         if(op.kind=="stop") {
             val d=JsonObject(m).str("dayId")
             require(d==null || day(d)!=null) { "请选择有效日期" }
-            if(assistant && scope!=null && "dayId" in op.set) require(d in scope) { "移出当前范围需要切换到全程" }
+            if(assistant && scope!=null && "dayId" in op.set) {
+                val poolMove=d==null && id in explicitPoolMoves && id in scope && item?.dayId in scope &&
+                    op.set==mapOf("dayId" to "","startLocalTime" to "")
+                require(d in scope || poolMove) { "移出当前范围需要切换到全程" }
+            }
             if("dayId" in op.set && d!=item?.dayId)m["dateShift"]=JsonNull
             if("dayId" in op.set && d==null) m["startLocalTime"]=JsonNull
             if(listOf("startLocalTime","durationMinutes").any { it in op.set && old?.str(it).orEmpty()!=JsonObject(m).str(it).orEmpty() }) m["endLocalTime"]=JsonNull

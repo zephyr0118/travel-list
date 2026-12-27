@@ -14,7 +14,7 @@ fun Book.repair(changes:List<Delta>):List<Delta> {
         for(s in candidate.on(d).filter{it.status!=ItemStatus.SKIPPED}) {
             if(s.startLocalTime==null) continue
             val gap=previous?.let{candidate.gapTo(it,s)}
-            val needed=s.requiredTravel()
+            val needed=s.requiredTravel(candidate.plannedApproach(s))
             if(gap!=null && gap<needed){
                 require(!s.protected() && s.actualCostMinor==null && s.fixedLevel==FixedLevel.FLEXIBLE){"${s.title} 已保留，先缩短前一站"}
                 val departure=requireNotNull(s.clockStart(candidate.day(s.dayId),candidate.trip.defaultTimezoneId)){"开始时刻待确认"}
@@ -68,4 +68,4 @@ data class VisitWindow(val lastEntry:LocalTime?,val close:LocalTime?) {
 fun Book.money()=items.filter{it.dayId!=null && it.status!=ItemStatus.SKIPPED && (it.currency ?: trip.baseCurrency)==trip.baseCurrency}
     .sumOf{it.actualCostMinor ?: it.expectedCostMinor ?: 0L}
 
-fun ItemEntity.requiredTravel()=(approach ?: 0)+(gate ?: 0)+(extraMinutes ?: 0)
+fun ItemEntity.requiredTravel(minutes:Int?=approach)=(minutes ?: 0)+(gate ?: 0)+(extraMinutes ?: 0)

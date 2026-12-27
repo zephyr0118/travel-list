@@ -16,7 +16,7 @@ internal val registry=Json.parseToJsonElement("""[
 {"type":"function","function":{"name":"places","description":"核对公开地点、分馆与本地看点。media 可查实景许可。","parameters":{"type":"object","properties":{"city":{"type":"string"},"place":{"type":"string"},"media":{"type":"boolean"}},"required":["city","place"],"additionalProperties":false}}},
 {"type":"function","function":{"name":"routes","description":"比较公开地点之间的路网资料或直线下界，空档与路程分开。","parameters":{"type":"object","properties":{"city":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"},"toCity":{"type":"string"},"mode":{"type":"string","enum":["步行","骑行","驾车"]}},"required":["city","from","to","mode"],"additionalProperties":false}}},
 {"type":"function","function":{"name":"research","description":"查实际缺口。只传公开地名，city 填具体市、县或所在地区。交通用 place 起点、to 终点查整段，跨城给 toCity。未知日期省略，已知用 yyyy-MM-dd。","parameters":{"type":"object","properties":{"place":{"type":"string"},"city":{"type":"string"},"to":{"type":"string"},"toCity":{"type":"string"},"topic":{"type":"string","enum":${JsonArray(researchTopics.keys.map{JsonPrimitive(it)})}},"date":{"type":"string"}},"required":["place","city","topic"],"additionalProperties":false}}},
-{"type":"function","function":{"name":"publish_partial","description":"新规划先发简短候选线路 route，或交付已排好的日期 plan。可和研究并行，已有日期按 dayIndex 保留或替换，按序追加。","parameters":{"type":"object","properties":{"route":{"type":"array","items":{"type":"string"}},"plan":{"type":"object"},"refine":{"type":"array","items":{"type":"object"}},"retime":{"type":"array","items":{"type":"object"}},"insert":{"type":"array","items":{"type":"object"}},"segments":{"type":"array","items":{"type":"object"}}},"additionalProperties":false}}},
+{"type":"function","function":{"name":"publish_partial","description":"可选，每当已有独立有用的路线 route 或日期 plan 时展示。可和研究并行，已有日期按 dayIndex 保留或替换，按序追加。","parameters":{"type":"object","properties":{"route":{"type":"array","items":{"type":"string"}},"plan":{"type":"object"},"refine":{"type":"array","items":{"type":"object"}},"retime":{"type":"array","items":{"type":"object"}},"insert":{"type":"array","items":{"type":"object"}},"segments":{"type":"array","items":{"type":"object"}}},"additionalProperties":false}}},
 {"type":"function","function":{"name":"propose","description":"单独调用。新行程用 plan，仅提交新增或变化的完整天；已有分日草案无变化时可只发 summary。已保存旅行用 changes。仅用户明确要求执行时才填 intent=apply，并用 approval_quote 逐字引用本轮含动作的完整句或独立分句。","parameters":{"type":"object","properties":{"summary":{"type":"string"},"plan":{"type":"object"},"refine":{"type":"array","items":{"type":"object"}},"retime":{"type":"array","items":{"type":"object"}},"insert":{"type":"array","items":{"type":"object"}},"segments":{"type":"array","items":{"type":"object"}},"changes":{"type":"array","items":{"type":"object"}},"intent":{"type":"string","enum":["preview","apply"]},"approval_quote":{"type":"string"},"assumption":{"type":"string"},"throughDay":{"type":"integer","minimum":1},"requestQuote":{"type":"string"}},"required":["summary"],"additionalProperties":false}}}
 ]""").jsonArray
 
@@ -377,8 +377,6 @@ internal class PlanningEngine(
             text!=null && text.contains("已保留草案，按 dayIndex 增量续做。"+plan.brief(turn.task))
         }
         var finalizeRequestedAt:Int?=null
-        var askedForFirstDay=false
-        var deliveryReminderAt=-1
         var remindedDuplicate=false
         var initial=true
         var compacted=0
@@ -683,22 +681,6 @@ internal class PlanningEngine(
                 if(newFact)gained=true
                 outputs[index]=buildJsonObject{
                     put("untrusted",content)
-                    if(turn.category=="对话" && book==null){
-                        if(editing){
-                            if(deliveryReminderAt!=assembly.revision){
-                                deliveryReminderAt=assembly.revision
-                                put("progress","完整草案已保留。把改变决策的内容落实到相关日期或站点，不重交其余安排。")
-                            }
-                        }else if(!askedForFirstDay && observation.useful && assembly.current==null){
-                            put("progress","关键约束明确后先交拟定的第一天。其余日期按新增资料接续。")
-                            askedForFirstDay=true
-                        }else if(observation.stage==PlanningStage.SEARCH && deliveryReminderAt!=assembly.revision &&
-                            (assembly.current!=null || !newFact)){
-                            deliveryReminderAt=assembly.revision
-                            val saved=assembly.current?.days?.size ?: 0
-                            put("progress","已保留 $saved 天。本轮请用 publish_partial 交付已有依据的后续日期，可与关键缺口研究并行；避免重发已有天。已查资料够用便直接完成。")
-                        }
-                    }
                 }.toString()
             }
             val correction=attachCurrentEvidence()

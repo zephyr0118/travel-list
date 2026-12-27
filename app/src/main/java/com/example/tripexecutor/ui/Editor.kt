@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -22,6 +23,7 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.*
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.input.*
 import androidx.compose.ui.text.style.*
@@ -248,33 +250,143 @@ import java.io.File
     }
 }
 
+internal fun PlaceEntity.savedStop(day:String):Op {
+    val values=buildMap {
+        put("title",name)
+        put("dayId",day)
+        city?.let { put("city",it) }
+        localName?.let { put("localName",it) }
+        countryCode?.let { put("countryCode",it) }
+        address?.let { put("address",it) }
+        suggestedDurationMinutes?.let { put("durationMinutes",it.toString()) }
+        notes?.let { put("notes",it) }
+        openingHoursRaw?.let { put("openingHoursRaw",it) }
+        priceNote?.let { put("priceNote",it) }
+        sourceType?.let { put("sourceType",it) }
+        sourceText?.let { put("sourceText",it) }
+        if(latitude!=null && longitude!=null){
+            put("latitude",latitude.toString())
+            put("longitude",longitude.toString())
+        }
+    }
+    return Op("stop","",values)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable private fun AddSavedPlace(
+    vm:MainViewModel,place:PlaceEntity,trips:List<TripEntity>,current:String?,dismiss:()->Unit
+){
+    var copying by remember{mutableStateOf(false)}
+    var duplicate by remember(place.id){mutableStateOf<String?>(null)}
+    var query by rememberSaveable(place.id){mutableStateOf("")}
+    val filtered=trips.filter { query.isBlank() || (it.name+" "+it.cities).contains(query.trim(),true) }
+    ModalBottomSheet(onDismissRequest={if(!copying)dismiss()},containerColor=C.surface,
+        sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)){
+        LazyColumn(Modifier.fillMaxWidth().imePadding(),contentPadding=PaddingValues(start=20.dp,end=20.dp,bottom=26.dp)){
+            item {
+                Row(verticalAlignment=Alignment.CenterVertically){
+                    Box(Modifier.weight(1f)){Head("加入哪趟旅行？",21)}
+                    IconButton(enabled=!copying,onClick=dismiss){Icon(Icons.Rounded.Close,"取消添加收藏")}
+                }
+                Caption(place.name+" 将放入待安排，原收藏保持不变。")
+                Gap(15)
+                if(trips.size>5)Field(query,"搜索旅行名或城市"){query=it}
+                duplicate?.let{Caption("已在「$it」中，没有重复添加",Blue)}
+                if(filtered.isEmpty())Caption("没有找到旅行，请试试其他名称")
+            }
+            items(filtered,key={it.id}){trip->
+                Row(Modifier.fillMaxWidth().clickable(enabled=!copying,onClickLabel="加入 "+trip.name){
+                    if(!copying){
+                        copying=true
+                        vm.runAction {
+                            try{
+                                val id=vm.repo.copyFavourite(place,trip)
+                                if(id==null)duplicate=trip.name
+                                else {
+                                    dismiss()
+                                    if(vm.screen=="收藏"){vm.choose(trip.id);vm.go("待安排")}
+                                }
+                            }finally{copying=false}
+                        }
+                    }
+                }.padding(vertical=11.dp),verticalAlignment=Alignment.CenterVertically){
+                    ShelfPicture(vm,trip)
+                    Space(12)
+                    Column(Modifier.weight(1f)){
+                        Head(trip.name,17)
+                        Caption(listOfNotNull("当前旅行".takeIf{current==trip.id},trip.span()).joinToString("  ·  "),
+                            if(current==trip.id)Blue else Sub)
+                    }
+                    Icon(Icons.Rounded.ChevronRight,null,tint=Sub)
+                }
+            }
+        }
+    }
+}
+
 @Composable fun Places(vm:MainViewModel,b:Book?) {
     val places by vm.repo.places.collectAsState(emptyList())
     val trips by vm.trips.collectAsState()
     var q by rememberSaveable {mutableStateOf("")}
-    var item by remember {mutableStateOf<PlaceEntity?>(null)}
+    var expanded by rememberSaveable {mutableStateOf<String?>(null)}
+    var adding by rememberSaveable {mutableStateOf<String?>(null)}
+    var area by rememberSaveable {mutableStateOf<String?>(null)}
     var batch by rememberSaveable{mutableStateOf(false)}
-    var dayMenu by remember{mutableStateOf(false)}
-    var map by remember{mutableStateOf(false)}
-    val chosen=remember{mutableStateListOf<String>()}
-    val candidates=remember(places,q){places.filter{q in it.name+it.city+it.tags}.sortedBy{it.city}}
-    val selection=candidates.filter{it.id in chosen}
+    var dayMenu by rememberSaveable{mutableStateOf(false)}
+    var map by rememberSaveable{mutableStateOf(false)}
+    var chosen by rememberSaveable {mutableStateOf(listOf<String>())}
+    val cities=remember(places){places.mapNotNull{it.city?.trim()?.ifBlank{null}}.groupingBy{it}.eachCount().toSortedMap()}
+    val city=area?.takeIf { it in cities }
+    val candidates=remember(places,q,city){
+        val terms=q.trim().split(Regex("\\s+")).filter(String::isNotEmpty)
+        places.filter{p->
+            val fields=listOfNotNull(p.name,p.city,p.localName,p.address,p.tags)
+            (city==null || p.city?.trim()==city) && terms.all{term->fields.any{it.contains(term,ignoreCase=true)}}
+        }.sortedBy{it.city}
+    }
+    val selection=remember(chosen,places){val byId=places.associateBy{it.id};chosen.mapNotNull(byId::get)}
+    fun stopSelecting(){ batch=false;dayMenu=false;chosen=emptyList() }
+    BackHandler(batch && !dayMenu){stopSelecting()}
+    val active=remember(trips,b?.trip?.id){trips.filterNot{it.archived}.sortedByDescending{it.id==b?.trip?.id}}
+    places.firstOrNull{it.id==adding}?.let{p->
+        AddSavedPlace(vm,p,active,b?.trip?.id){adding=null;expanded=null}
+    }
     if(dayMenu && b!=null)AlertDialog(onDismissRequest={dayMenu=false},title={Head("加入 "+b.trip.name)},text={Column(Modifier.verticalScroll(rememberScrollState())){
      b.days.forEach{d->Menu(dayLabel(d),d.title.orEmpty()){
-      val ops=selection.map{p->Op("stop","",mapOf("title" to p.name,"city" to p.city.orEmpty(),"address" to p.address.orEmpty(),"notes" to p.notes.orEmpty(),"dayId" to d.id,"durationMinutes" to p.suggestedDurationMinutes?.toString().orEmpty()))}
-      dayMenu=false;vm.change(b,ops,true)
+      val ops=selection.filterNot { p->b.on(d.id).any { it.sameSavedPlace(p) } }.map{p->p.savedStop(d.id)}
+      dayMenu=false
+      if(ops.isEmpty())vm.report("这一天已经安排了所选地点")
+      else vm.change(b,ops,true){stopSelecting()}
      }}
     }},confirmButton={Action("关闭"){dayMenu=false}})
 
     LazyColumn(contentPadding=PaddingValues(17.dp)) {
         item {
             Head("想去的地方",24)
-            Caption("按城市或分组找，加入旅行后单独编辑。")
+            Caption(if(places.isEmpty())"按城市或分组找，加入旅行后单独编辑。"
+                else listOfNotNull("${places.size} 处收藏","${cities.size} 座城市".takeIf{cities.isNotEmpty()},
+                    "已选 ${selection.size} 处".takeIf{batch}).joinToString("  ·  "))
             Gap()
             Field(q,"搜地点、城市、分组"){q=it}
+            if(cities.size>1) Strip{
+                val options=listOf(null)+cities.keys
+                options.forEach { name->
+                    val selected=name==city
+                    Column(Modifier.clickable {area=name}.heightIn(min=48.dp)
+                        .padding(horizontal=9.dp),verticalArrangement=Arrangement.Center){
+                        Text(name?.let{"$it  "+cities[it]} ?: "全部城市",color=if(selected)Blue else Sub,
+                            fontWeight=if(selected)FontWeight.SemiBold else FontWeight.Normal,fontSize=15.sp)
+                        Gap(4)
+                        Box(Modifier.size(22.dp,2.dp).background(if(selected)Blue else Color.Transparent))
+                    }
+                }
+            }
             Strip{
                 Action("收藏地点",Icons.Rounded.Add){ vm.edit("place") }
-                if(places.isNotEmpty())Action(if(batch)"取消多选" else "多选"){batch=!batch;chosen.clear()}
+                if(places.isNotEmpty())Action(if(batch)"取消多选" else "多选"){
+                    expanded=null
+                    if(batch)stopSelecting() else batch=true
+                }
                 if(b!=null && candidates.isNotEmpty())Action(if(map)"收起地图" else "地图"){map=!map}
             }
             if(batch && selection.isNotEmpty())Strip{
@@ -282,8 +394,9 @@ import java.io.File
                 Action("从收藏规划"){vm.studio.open(null,text="请用这些候选安排旅行，先核对城市和时间。"+selection.joinToString("、"){it.city.orEmpty()+it.name},fresh=true)}
             }
             if(map && b!=null && candidates.isNotEmpty()){
-                val list=candidates.take(100).map{p->ItemEntity(p.id,b.trip.id,null,PoolState.TRIP_POOL,ItemType.SIGHTSEEING,p.name,city=p.city,address=p.address,sortOrder=0,createdAt="",updatedAt="")}
-                Box(Modifier.height(220.dp)){World(vm,b,list,220){s->item=candidates.find{it.id==s.id};q=s.title;map=false}}
+                val list=candidates.take(100).map{p->ItemEntity(p.id,b.trip.id,null,PoolState.TRIP_POOL,ItemType.SIGHTSEEING,p.name,
+                    city=p.city,address=p.address,latitude=p.latitude,longitude=p.longitude,sortOrder=0,createdAt="",updatedAt="")}
+                Box(Modifier.height(220.dp)){World(vm,b,list,220){s->expanded=s.id;q=s.title;map=false}}
                 if(list.size<candidates.size)Caption("地图显示前 100 个，请搜索城市缩小范围。")
             }
             if(places.isEmpty()){
@@ -291,24 +404,37 @@ import java.io.File
                 Caption("添加地点，或从行程中打开一站，点收藏即可。")
                 Menu("粘贴攻略或识别截图",icon=Icons.Rounded.ContentPaste){vm.newWish(true)}
                 if(b!=null)Menu("从已有旅行挑选",b.trip.name,Icons.Rounded.Map){vm.go("日程")}
-            } else if(places.none {q in it.name+it.city+it.tags}) Caption("没找到，试试只输入城市名。")
+            } else if(candidates.isEmpty()) Menu("没有匹配的收藏","清空搜索，看看其他城市",Icons.Rounded.Close){q="";area=null}
         }
         items(candidates,key={it.id}) { p ->
-            Row(Modifier.fillMaxWidth().clickable {if(batch){if(p.id in chosen)chosen.remove(p.id)else chosen.add(p.id)}else item=if(item==p)null else p}.padding(vertical=9.dp),verticalAlignment=Alignment.CenterVertically) {
-                Stamp(ItemType.SIGHTSEEING,p.name,size=76,city=p.city)
+            val marked=p.id in chosen
+            val open=expanded==p.id && !batch
+            val touch=if(batch) Modifier.toggleable(value=marked,role=Role.Checkbox){
+                chosen=if(marked)chosen-p.id else chosen+p.id
+            }else Modifier.testTag("favorite:"+p.id)
+                .clickable(onClickLabel=if(open)"收起地点" else "展开地点"){expanded=if(open)null else p.id}
+            Row(Modifier.fillMaxWidth().then(touch).padding(vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
+                Stamp(ItemType.SIGHTSEEING,p.name,size=67,city=p.city)
                 Space(14)
-                Column(Modifier.weight(1f)){Head(p.name,17);Caption(listOfNotNull(p.city,p.address,p.tags).joinToString("  "))}
-                if(batch)Checkbox(p.id in chosen,null)else Icon(if(p==item)Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,null,tint=Sub)
+                Column(Modifier.weight(1f)){
+                    Head(p.name,17)
+                    val detail=listOfNotNull(p.city,p.suggestedDurationMinutes?.let{humanMinutes(it.toLong())},p.tags)
+                        .filter(String::isNotBlank).joinToString("  ·  ")
+                    if(detail.isNotBlank())Caption(detail,Blue)
+                    p.address?.takeIf(String::isNotBlank)?.let{Text(it,fontSize=14.sp,color=Sub,maxLines=if(open)6 else 1,overflow=TextOverflow.Ellipsis)}
+                }
+                if(batch)Checkbox(marked,null)else Icon(if(open)Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,null,tint=Sub)
             }
-            if(item==p) {
+            if(open) {
+                listOfNotNull(p.localName,p.openingHoursRaw,p.priceNote,p.notes)
+                    .filter{it.isNotBlank() && it!=p.name}.distinct().forEach{Caption(it,Ink);Gap(5)}
                 Strip {
+                    if(active.isNotEmpty())Action("加入旅行",Icons.Rounded.Add,true){adding=p.id}
                     Action("编辑"){vm.edit("place",p.id)}
                     Action("问 AI"){vm.studio.open(null,text="想去"+p.city.orEmpty()+p.name+"，怎样安排？",fresh=true)}
                 }
-                trips.filterNot { it.archived }.forEach { t -> Menu("加入 ${t.name}","复制到待安排"){vm.runAction {
-                    if(vm.repo.isPlaceInTrip(p.id,t.id)) vm.report("已经在这趟旅行中")
-                    else { vm.repo.addPlaceToTrip(p.id,t.id);vm.choose(t.id);vm.go("待安排") }
-                }} }
+                Gap(10)
+                Line()
             }
         }
     }
@@ -317,7 +443,11 @@ import java.io.File
 @Composable fun Toolkit(vm:MainViewModel,b:Book,page:String) {
     val rates by remember(b.trip.id) { vm.repo.rates(b.trip.id) }.collectAsState(emptyList())
     val t=b.trip
-    var date by rememberSaveable(vm.dayId) { mutableStateOf(vm.dayId?.takeIf {id-> b.on(id).any{it.type in listOf(ItemType.TRANSIT,ItemType.HOTEL)}}) }
+    val ticketDays=remember(b){b.route.filter{it.type==ItemType.TRANSIT || it.type==ItemType.HOTEL || it.isStayTask()}
+        .mapNotNull{it.dayId}.toSet()}
+    var date by rememberSaveable(b.trip.id,vm.dayId,vm.openAllTickets) {
+        mutableStateOf(if(vm.openAllTickets)null else vm.dayId?.takeIf{it in ticketDays})
+    }
     var unpaid by rememberSaveable { mutableStateOf(false) }
     LazyColumn(contentPadding=PaddingValues(17.dp)) {
         when(page) {
@@ -346,7 +476,33 @@ import java.io.File
                 }
             }
             }
-            "冲突" -> items(b.issues()) { Menu(it,"查看相关日程") { b.route.lastOrNull { s -> it.contains(s.title) }?.let { vm.locate(it) } ?: vm.go("花费") } }
+            "冲突" -> {
+                val issues=b.issues()
+                item{
+                    Gap(6)
+                    Head(if(issues.isEmpty())"时间安排没有冲突" else "有 ${issues.size} 处需要确认",23)
+                    Caption(if(issues.isEmpty())"出发前也记得复核当天的班次和开门时间。" else "先看赶车和入场，再调整停留与预算。")
+                    Gap(12)
+                }
+                items(issues){issue->
+                    val overspent=issue.startsWith("已超预算")
+                    val related=if(overspent)null else b.route.filter { it.title in issue }
+                        .maxByOrNull { s -> issue.lastIndexOf(s.title)+s.title.length }
+                    Menu(issue,when{
+                        overspent->"核对预算与已付金额"
+                        related!=null->listOfNotNull(b.day(related.dayId)?.let{dayLabel(it)},related.startLocalTime,"查看这一站").joinToString("  ·  ")
+                        else->"返回日程核对"
+                    },if(overspent)Icons.Rounded.AccountBalanceWallet else Icons.Rounded.Schedule){
+                        when{
+                            overspent->vm.go("花费")
+                            related!=null->vm.locate(related)
+                            else->vm.toDay()
+                        }
+                    }
+                    Line()
+                }
+                item{Gap(14);Action("查看日程",Icons.Rounded.Today,filled=true){vm.toDay()}}
+            }
             "回顾","花费" -> {
                 val summary=SummaryCalculator().calculate(b.items,rates,t.baseCurrency,b.days)
                 item {
@@ -355,7 +511,18 @@ import java.io.File
                         Head("走过 ${summary.completed} 站",25)
                         if(summary.completed==0)Caption("在路上确认完成后，足迹会留在这里。")
                         Caption("${summary.visitedCities} 座城市    /    ${if(summary.unconvertedActual.isEmpty())"实付" else "已折算部分"} ${moneyAmount(summary.actualBaseMinor,t.baseCurrency)} ${t.baseCurrency}")
-                    } else Spending(b,rates,summary)
+                        if(summary.completed==0){
+                            Gap(14)
+                            b.current?.let{next->
+                                Menu(next.title,listOfNotNull(b.day(next.dayId)?.let{dayLabel(it)},next.startLocalTime,
+                                    "查看下一站").joinToString("  ·  "),Icons.Rounded.DirectionsWalk){vm.locate(next,"跟走")}
+                            }
+                            Action("查看日程",Icons.Rounded.Today,filled=b.current==null){vm.toDay()}
+                        }
+                    } else {
+                        Spending(b,rates,summary)
+                        CostActions(vm,b)
+                    }
                     summary.actualByCurrency.forEach { (k,v)->if(k!=t.baseCurrency)Caption("$k  ${moneyAmount(v,k)}"+if(k in summary.unconvertedActual)" · 尚未折算" else " · 已折算") }
                     var open by rememberSaveable {mutableStateOf(false)}
                     if(page=="花费") Menu("汇率快照","${rates.size} 条 · 手动维护",Icons.Rounded.CurrencyExchange){open=!open}
@@ -384,9 +551,9 @@ import java.io.File
                         Strip {
                             if(!unpaid){
                                 DayTab("全程",date==null){date=null}
-                                b.days.filter {d->b.route.any{it.dayId==d.id && it.type in setOf(ItemType.HOTEL,ItemType.TRANSIT)}}.forEach {d->DayTab(dayLabel(d),date==d.id){date=d.id}}
+                                b.days.filter {it.id in ticketDays}.forEach {d->DayTab(dayLabel(d),date==d.id){date=d.id}}
                             }
-                            if(seats.size>1)Action(if(unpaid)"显示全部" else "未核票",Icons.Rounded.FilterList){unpaid=!unpaid}
+                            if(seats.isNotEmpty())Action(if(unpaid)"显示全部" else "未核票",Icons.Rounded.FilterList){unpaid=!unpaid;if(!unpaid)date=null}
                         }
                     }
                     else Strip { Action("添加备选",Icons.Rounded.Add){vm.edit("stop")};Action("从收藏选"){vm.go("收藏")} }
@@ -581,5 +748,6 @@ import java.io.File
         } else if(sum.actualByCurrency.isEmpty())Caption("记下第一笔实付后查看花费分布")
     }
     Gap()
-    Caption("${b.items.count {it.expectedCostMinor!=null && it.actualCostMinor==null}} 笔预计费用待核对 · 无汇率的外币单列")
+    val pending=b.items.count {it.expectedCostMinor!=null && it.actualCostMinor==null}
+    if(pending>0)Caption("还有 $pending 笔预计费用待核对")
 }

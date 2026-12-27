@@ -98,21 +98,54 @@ fun humanMinutes(m:Long):String=if(m<60)"$m 分钟" else "${m/60} 小时"+if(m%6
     }
 }
 
+// Persist indices only. Android does not need note text, images or
+// coordinates to restore a reviewed set of stations after rotation.
+// listSaver uses an empty list to mean no state. A reviewed empty
+// selection must stay empty instead of silently selecting all again.
+private val draftSelectionSaver=listSaver<androidx.compose.runtime.snapshots.SnapshotStateList<Pair<Int,Int>>,Int>(
+    save={selection->selection.flatMap{listOf(it.first,it.second)}.ifEmpty{listOf(-1)}},
+    restore={values->values.chunked(2).mapNotNull{pair->
+        if(pair.size==2 && pair[0]>=0 && pair[1]>=0)pair[0] to pair[1] else null
+    }.toMutableStateList()}
+)
+
 @Composable fun Draft(vm:MainViewModel,b:Book?) {
-    val draft=vm.draft ?: return
+    val draft=vm.draft ?: run{
+        Sheet{Caption("草案已关闭，回到规划记录可重新打开。");Action("返回"){vm.back()}}
+        return
+    }
     PlanningDraftVisible(vm.studio)
     val guide=vm.picking
+    val cloudJob=vm.cloud.draftJob
+    val latest=cloudJob?.let{vm.cloud.get(it.key)}
+    val canSave=cloudJob==null || latest.allowsOpenDraft(cloudJob)
+    val target=if(cloudJob==null)vm.appendTo else cloudJob.pendingAppend
+    val library by vm.trips.collectAsState()
+    val destination=library.firstOrNull{it.id==target}
+    val missing=target!=null && vm.libraryReady && destination==null
+    var asNew by rememberSaveable(target){mutableStateOf(false)}
     val keys=remember(draft) { draft.days.flatMapIndexed { i,d-> d.items.indices.map { i to it } } }
-    val selected=remember(guide) {mutableStateListOf<Pair<Int,Int>>()}
+    val selected=rememberSaveable(guide,cloudJob?.session,cloudJob?.resultVersion,cloudJob?.resultStamp,
+        saver=draftSelectionSaver) {
+        mutableStateListOf<Pair<Int,Int>>().also{list->
+            if(guide && cloudJob!=null)list.addAll(keys.filter{(i,j)->
+                val item=draft.days[i].items[j]
+                item.selected && !item.alternative && item.confidence!=Confidence.LOW
+            })
+        }
+    }
     if(draft.days.isEmpty()){ Sheet { Caption(vm.studio.live.ifBlank{"尚无可预览的日期"}); Action("返回"){vm.back()} }; return }
     val chosen=if(guide) selected.filter { it in keys } else keys
-    var selectedDay by rememberSaveable(vm.studio.activeProposal) {mutableIntStateOf(vm.studio.previewDayAfterSettings())}
+    var selectedDay by rememberSaveable(vm.studio.activeProposal,cloudJob?.resultKey) {mutableIntStateOf(vm.studio.previewDayAfterSettings())}
     val day=selectedDay.coerceIn(0,draft.days.lastIndex)
     var editing by remember {mutableStateOf<Pair<Int,Int>?>(null)}
     val drafts by vm.repo.drafts.collectAsState(emptyList())
     val scroll=rememberLazyListState()
     val today=draft.days[day]
     val source=vm.draftSource
+    val guideBook=remember(guide,draft,cloudJob?.resultKey,source){
+        if(guide && cloudJob!=null)draft.cloudMap(source ?: "导入｜ALONG") else null
+    }
     val preview=remember(draft.tripName,draft.timezone,draft.currency,today,source){
         val t=TripEntity("preview",draft.tripName,TripStatus.DRAFT,defaultTimezoneId=draft.timezone,
             baseCurrency=draft.currency,createdAt="",updatedAt="")
@@ -139,6 +172,7 @@ fun humanMinutes(m:Long):String=if(m<60)"$m 分钟" else "${m/60} 小时"+if(m%6
     val density=LocalDensity.current
     val compact=LocalWindowInfo.current.containerSize.height<620*density.density || density.fontScale>1.4f
     var showMap by rememberSaveable(compact){mutableStateOf(!compact)}
+    var wholeMap by rememberSaveable(cloudJob?.resultKey){mutableStateOf(false)}
     var alternate by remember(day,vm.studio.activeProposal){mutableStateOf<ParsedItem?>(null)}
     val selectedOption=alternate?.let{chosenItem->
         today.items.indexOfFirst{it.alternative && it==chosenItem}.takeIf{it>=0}
@@ -149,6 +183,17 @@ fun humanMinutes(m:Long):String=if(m<60)"$m 分钟" else "${m/60} 小时"+if(m%6
     }
     fun editEntry(k:Pair<Int,Int>) { vm.studio.pauseForEdit(); editing=k }
     Column {
+        if(target!=null){
+            Column(Modifier.fillMaxWidth().padding(horizontal=18.dp,vertical=8.dp).testTag("cloud:draft-destination")){
+                Text(when{
+                    destination!=null->"追加到 "+destination.name
+                    missing->"原旅行已移除"
+                    else->"正在读取追加目标"
+                },fontSize=17.sp,color=Ink,fontWeight=FontWeight.Bold,maxLines=2,overflow=TextOverflow.Ellipsis)
+                Caption(if(missing)"不能追加到其他旅行。可将选中的地点另存为新旅行。"
+                    else "选中的地点将添加到原行程之后，保留已有日程。",if(missing)C.error else Sub)
+            }
+        }
         if(!guide) {
             Row(Modifier.fillMaxWidth().padding(horizontal=18.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
                 Column(Modifier.weight(1f)){
@@ -158,7 +203,11 @@ fun humanMinutes(m:Long):String=if(m<60)"$m 分钟" else "${m/60} 小时"+if(m%6
                         (today.timezoneId ?: draft.timezone).takeIf{it!="Asia/Shanghai" || draft.timezone!=it}).joinToString(" · "))
                     draft.preferences?.let{Text(it,fontSize=13.sp,color=Sub,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)}
                 }
-
+                if(cloudJob!=null && draft.days.size>1){
+                    Action(if(wholeMap)"当天地图" else "全程地图",Icons.Rounded.Map){
+                        alternate=null;wholeMap=!wholeMap;showMap=true
+                    }
+                }
             }
             DraftVersionNotice(vm.studio,day,!vm.saving)
             if(vm.studio.busy)Row(Modifier.fillMaxWidth().padding(horizontal=18.dp),verticalAlignment=Alignment.CenterVertically){
@@ -183,7 +232,7 @@ fun humanMinutes(m:Long):String=if(m<60)"$m 分钟" else "${m/60} 小时"+if(m%6
             key(vm.studio.activeProposal){
                 LazyRow(state=rememberLazyListState(initialFirstVisibleItemIndex=day),
                     contentPadding=PaddingValues(horizontal=10.dp)){
-                    itemsIndexed(draft.days){i,d-> DayTab(friendly(d.date,i+1),day==i){selectedDay=i} }
+                    itemsIndexed(draft.days){i,d-> DayTab(friendly(d.date,i+1),day==i && !wholeMap){selectedDay=i;wholeMap=false} }
                 }
             }
             if(selectedOption!=null)Row(Modifier.fillMaxWidth().padding(start=18.dp),
@@ -192,11 +241,39 @@ fun humanMinutes(m:Long):String=if(m<60)"$m 分钟" else "${m/60} 小时"+if(m%6
                     color=Blue,maxLines=1,overflow=TextOverflow.Ellipsis)
                 Action("返回当天地图"){alternate=null}
             }else if(compact)Action(if(showMap)"收起地图" else "查看地图",Icons.Rounded.Map){showMap=!showMap}
-            if(showMap)Box(Modifier.fillMaxWidth().height(if(compact)112.dp else 174.dp)){
-                val scope=if(selectedOption==null)"draft$day" else "draft$day-option$selectedOption"
-                World(vm,preview,mapped,if(compact)112 else 174,scope){editEntry(day to it.id.toInt())}
+            if(showMap)Box(Modifier.fillMaxWidth().height(if(compact)112.dp else 174.dp).testTag("draft-map")){
+                val base=cloudJob?.let{"draft/cloud/"+it.resultKey+"/"} ?: "draft"
+                if(wholeMap && cloudJob!=null){
+                    val all=remember(draft,source){draft.cloudMap(source ?: "ALONG")}
+                    World(vm,all,all.route,if(compact)112 else 174,base+"-all"){stop->
+                        val index=all.days.indexOfFirst{it.id==stop.dayId}
+                        val position=stop.id.substringAfterLast('-').toIntOrNull()
+                        if(index>=0 && position!=null){
+                            selectedDay=index;wholeMap=false
+                            editEntry(index to position)
+                        }
+                    }
+                }else{
+                    val scope=if(selectedOption==null)base+day else base+day+"-option"+selectedOption
+                    World(vm,preview,mapped,if(compact)112 else 174,scope){editEntry(day to it.id.toInt())}
+                }
             }
             LaunchedEffect(day){scroll.scrollToItem(0)}
+        }
+        if(!canSave)Row(Modifier.fillMaxWidth().padding(horizontal=15.dp).testTag("cloud:draft-update"),
+            verticalAlignment=Alignment.CenterVertically){
+            Box(Modifier.weight(1f)){
+                Caption(when{
+                    latest==null->"这份记录已移除，无法继续保存。"
+                    latest.adoptedCurrent->"这份稿件已保存到旅行。"
+                    latest.command!=null || latest.replacingDraft->"正在核对最新进展，暂缓保存这份草稿。"
+                    else->"云端稿件已更新，请核对新版后保存。"
+                },Blue)
+            }
+            Action(if(latest==null)"看记录" else "看进度",enabled=!vm.saving){
+                vm.back()
+                if(latest==null)vm.go("规划记录") else vm.cloud.open(latest)
+            }
         }
         if(drafts.any { it.rawText.trim()==vm.wish.trim() }) Box(Modifier.padding(horizontal=15.dp)){Caption("已经保存过这段内容，再次保存会新增一份",C.error)}
         LazyColumn(Modifier.weight(1f).testTag("draft-stops"),state=scroll,contentPadding=PaddingValues(horizontal=16.dp,vertical=4.dp)) {
@@ -215,6 +292,7 @@ fun humanMinutes(m:Long):String=if(m<60)"$m 分钟" else "${m/60} 小时"+if(m%6
                         }
                     }
                     StopCard(row,preview.trip,preview.days.first(),previewNumbers[row.id] ?: 0,false,{editEntry(k)},{editEntry(k)})
+                    if(cloudJob!=null)CloudStationDetails(vm,cloudJob,preview,row)
                     if(s.guidance.isNotEmpty()){
                         var show by rememberSaveable(day,k.second){mutableStateOf(false)}
                         Column(Modifier.fillMaxWidth().clickable{show=!show}.padding(horizontal=6.dp,vertical=9.dp)){
@@ -246,20 +324,35 @@ fun humanMinutes(m:Long):String=if(m<60)"$m 分钟" else "${m/60} 小时"+if(m%6
                             if(s.type !in setOf(ItemType.NOTE,ItemType.BUFFER,ItemType.FREE_TIME))
                                 Action(if(selectedOption==k.second)"回到主线" else "查看备选地图",Icons.Rounded.Map){
                                     alternate=if(selectedOption==k.second)null else s
+                                    wholeMap=false
                                     showMap=true
                                 }
                         }
                     }
                     IconButton(onClick={editEntry(k)}){Icon(Icons.Rounded.Edit,"修改地点",Modifier.size(18.dp),Sub)}
                 }
+                if(guideBook!=null && cloudJob!=null && !s.alternative){
+                    guideBook.stop("station-"+d.dayIndex+"-"+k.second)?.let{row->
+                        CloudStationDetails(vm,cloudJob,guideBook,row)
+                    }
+                }
             }
         }
         Row(Modifier.fillMaxWidth().padding(12.dp),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
             if(guide)Action(if(selected.size==keys.size)"清空选择" else "全选"){val all=selected.size==keys.size;selected.clear();if(!all)selected.addAll(keys)}
             else Action("改改想法"){vm.back()}
-            Action(if(!guide)"保存行程" else if(vm.appendTo!=null)"添加到行程" else "安排 ${selected.size} 个地点",filled=true,enabled=chosen.isNotEmpty()&&!vm.saving){vm.adopt(chosen.toSet(),vm.appendTo!=null,day)}
+            Action(when{missing->"另存为新旅行";target!=null->"添加到行程";!guide->"保存行程";else->"安排 ${selected.size} 个地点"},
+                filled=true,enabled=chosen.isNotEmpty()&&!vm.saving&&canSave&&(target==null || vm.libraryReady)){
+                if(missing)asNew=true else vm.adopt(chosen.toSet(),target!=null,day)
+            }
         }
     }
+    if(asNew && missing)AlertDialog(onDismissRequest={asNew=false},title={Head("另存为新旅行？")},
+        text={Text("原旅行已移除。这次会用选中的地点新建一趟旅行。其他旅行保持不变。")},
+        confirmButton={Action("新建旅行",filled=true,enabled=canSave&&!vm.saving&&chosen.isNotEmpty()){
+            asNew=false
+            vm.adopt(chosen.toSet(),false,day,separate=true)
+        }},dismissButton={Action("返回核对"){asNew=false}})
     editing?.takeIf { it in keys }?.let { k->
         val d=draft.days[k.first]
         val s=d.items[k.second]
@@ -310,8 +403,8 @@ fun humanMinutes(m:Long):String=if(m<60)"$m 分钟" else "${m/60} 小时"+if(m%6
         }},confirmButton={Action("完成",enabled=timed && (!s.locked||time.isNotBlank()) && (expense.isBlank() || cents!=null && cents in 0..1000000000000L) && (leg.isBlank() || leg.toIntOrNull() in 0..1440) && (minutes.isBlank() || minutes.toIntOrNull() in 0..1440) && safeText(notes) && name.isNotBlank() && safeText(name) && (time.isBlank() || runCatching {LocalTime.parse(time)}.isSuccess)){
             val items=d.items.toMutableList()
             val base=if(name==s.title) s else s.copy(
-                subtype=null,address=null,boarding=null,dropoff=null,service=null,arrivalTimezoneId=null,placeHints=emptyList(),
-                bookingNote=null,entranceNote=null,arrivalHint=null,travelWindow=null,evidence=emptyList(),
+                subtype=null,address=null,boarding=null,dropoff=null,service=null,arrivalTimezoneId=null,placeHints=emptyList(),atlasPoint=null,
+                bookingNote=null,entranceNote=null,arrivalHint=null,travelWindow=null,evidence=emptyList(),pendingPlace=false,
                 lastEntry=null,closingTime=null,priceNote=null,openingHoursRaw=null,gate=null,extraMinutes=null)
             val unchanged=!alt && time==s.startTime.orEmpty() && minutes.toIntOrNull()==s.durationMinutes
             items[k.second]=base.copy(title=name,alternative=alt,approach=leg.toIntOrNull(),cost=cents,notes=notes,durationMinutes=minutes.toIntOrNull(),startTime=time.ifBlank {null},

@@ -148,7 +148,8 @@ fun ItemEntity.placeDiagnostics(ctx:Context,hint:String?):PlaceDiagnostics {
     val region=chosen?.role in setOf(PlaceRole.STREET,PlaceRole.AREA,PlaceRole.PEAK)
     val resolved=when {
         chosen!=null -> if (region) PlaceIssue.REGION else PlaceIssue.READY
-        pin!=null -> if (!manual && landmark(town)?.let { online.areaFor(it.source) }==true)
+        unconfirmedCloudPlace() -> PlaceIssue.MULTIPLE
+        pin!=null -> if (cloudAreaMarker() || !manual && landmark(town)?.let { online.areaFor(it.source) }==true)
             PlaceIssue.REGION else PlaceIssue.READY
         manual -> PlaceIssue.PRIVATE
         match.chosen!=null -> if (online.areaFor(match.chosen.id)) PlaceIssue.REGION else match.issue
@@ -190,7 +191,9 @@ fun ItemEntity.placeDiagnostics(ctx:Context,hint:String?):PlaceDiagnostics {
 
 internal fun ItemEntity.confirmedPoint(ctx:Context,hint:String?,sheets:List<CitySheet> = emptyList()):GeoPoint? {
     if (latitude!=null || longitude!=null) return worldPoint(hint)
-    return PublicData.choice(ctx,this,hint)?.point ?: CityAtlas.point(this,hint,sheets) ?:
+    PublicData.choice(ctx,this,hint)?.point?.let{return it}
+    if(unconfirmedCloudPlace())return null
+    return CityAtlas.point(this,hint,sheets) ?:
         PublicData.cached(ctx,lookupKey(hint))?.let { GeoPoint(it.lat,it.lon) }
 }
 
@@ -354,6 +357,30 @@ object PublicData {
     private val weather=Array(16){Mutex()}
     val revision=MutableStateFlow(0)
     private val specific=PlaceRevisions()
+    private val albums=StationAlbums{keys->
+        keys.forEach(specific::changed)
+        revision.update{it+1}
+    }
+    internal fun openStationAlbum()=albums.open()
+    internal fun closeStationAlbum(album:StationAlbum)=albums.close(album)
+    internal suspend fun acceptStationImage(ctx:Context,album:StationAlbum,key:String,photo:OpenPhoto,
+                                            generation:Long,restored:Boolean){
+        publicWrites.save(generation){
+            if(!photo.legacy && photo.cropAllowed && photo.redistribution && photo.artist.isNotBlank() &&
+                photo.license.isNotBlank() && photo.available(ctx,true))albums.add(album,key,photo,restored)
+        }
+    }
+    fun stationChanges(s:ItemEntity,t:TripEntity,cityHint:String?):Flow<Long>{
+        val key=s.lookupKey(cityHint)
+        val local=s.stationAlbumKey(t,cityHint) ?: return if(key==null)kotlinx.coroutines.flow.emptyFlow() else revisionFor(key)
+        return specific.revisions(local,key?.let(::storageKey))
+    }
+    fun stationMedia(ctx:Context,s:ItemEntity,t:TripEntity,cityHint:String?):List<OpenPhoto>{
+        if(s.tripId!=t.id || s.unconfirmedCloudPlace() || s.cloudApproximateAnchor())return emptyList()
+        val common=media(ctx,s.lookupKey(cityHint))
+        val key=s.stationAlbumKey(t,cityHint) ?: return common
+        return (albums.at(key).filter{it.available(ctx)}+common).distinctPictures()
+    }
     private val geography=PlaceRevisions(2048)
     private val locationTick=MutableStateFlow(0L)
     val choiceRevisionTick:StateFlow<Long> get()=locationTick
@@ -437,20 +464,64 @@ object PublicData {
         return OpenPhoto(hash,row.entity,file,row.page,terms.by,terms.label,terms.terms,0,0,row.checked,
             cropAllowed=true,redistribution=true,legacy=true,proof="历史文件名与地点一致").takeIf { it.available(ctx) }
     }
+    private fun externalMedia(ctx:Context)=ctx.getSharedPreferences("public_media70",0)
+    private fun importedMedia(ctx:Context,key:String)=importedAt(ctx,storageKey(key))
+    private fun importedAt(ctx:Context,storage:String):List<OpenPhoto> {
+        val raw=externalMedia(ctx).getString(storage.encodeToByteArray().fingerprint(),null) ?: return emptyList()
+        return runCatching{serializer.decodeFromString<List<OpenPhoto>>(raw)}.getOrDefault(emptyList())
+    }
+    /** Resolve the same set of verified storage keys for both cache reads
+     * and invalidation. A new direct match takes precedence over any alias. */
+    private fun mediaKeys(ctx:Context,key:String,bound:Pair<String,PlaceCache>?):Set<String>{
+        val sources=linkedSetOf(storageKey(key))
+        if(bound==null || bound.second.evidence==null)return sources
+        sources.add(bound.first)
+        for(alias in bound.second.spellings){
+            if(alias !in sources && binding(ctx,alias.substringAfter('|'))?.first==bound.first)
+                sources.add(alias)
+        }
+        return sources
+    }
+    internal suspend fun acceptPublicImage(ctx:Context,key:String,photo:OpenPhoto,generation:Long,
+                                          fileRestored:Boolean=false){
+        if(!key.validLookup())return
+        publicWrites.save(generation){
+            if(!ctx.publicInfoEnabled() || !photo.available(ctx,true))return@save
+            val old=importedMedia(ctx,key).filter{it.available(ctx)}
+            if(old.any{it.samePicture(photo)}){
+                // PhotoCache.accept writes the restored bytes before this
+                // transaction. Metadata is still present, but a visible
+                // station may already have rendered the missing-file state.
+                if(!fileRestored)return@save
+            }else{
+                val next=(old+photo).distinctPictures().take(16)
+                val id=storageKey(key).encodeToByteArray().fingerprint()
+                check(externalMedia(ctx).edit().putString(id,serializer.encodeToString(next)).commit())
+            }
+            mediaKeys(ctx,key,binding(ctx,key)).forEach(specific::changed)
+            revision.update{it+1}
+        }
+    }
     fun media(ctx:Context,key:String?):List<OpenPhoto> {
         if (key==null) return emptyList()
-        val record=read(ctx,key) ?: return listOfNotNull(legacy(ctx,key))
-        return record.media.filter { it.available(ctx) }.distinctPictures()
+        val bound=binding(ctx,key)
+        val record=bound?.second
+        val id=record?.evidence?.reviewedImageSubject(key)
+        val old=(record?.media ?: listOfNotNull(legacy(ctx,key))).filter{id==null || it.entity==id}
+        val imported=mediaKeys(ctx,key,bound).flatMap{importedAt(ctx,it)}.filter{entry->
+            record?.evidence?.permitsImportedImage(key,entry.entity)!=false
+        }
+        return (old+imported).filter { it.available(ctx) }.distinctPictures()
     }
     fun cached(ctx:Context,key:String?):OpenEvidence? {
         if (key==null) return null
         val record=read(ctx,key) ?: return null
-        return record.evidence?.withCover(record.media.firstOrNull { it.available(ctx) })
+        return record.evidence?.withCover(media(ctx,key).firstOrNull())
     }
     fun diagnostics(ctx:Context,key:String?):PlaceDiagnostics? {
         if (key==null) return null
         val record=read(ctx,key) ?: return null
-        val count=record.media.filter { it.available(ctx) }.distinctPictures().size
+        val count=media(ctx,key).size
         return record.diagnostics.let {
             if (count==it.pictures) it else it.copy(pictures=count,retryAt=0,
                 media=if (count==0) PlaceIssue.NO_IMAGE else it.media)
@@ -482,12 +553,16 @@ object PublicData {
         changed(s.lookupKey(hint))
         return true
     }
+    internal fun mediaClearedAt(ctx:Context)=records(ctx).getLong("@clearedAt70",0L)
     suspend fun clearMedia(ctx:Context):Long=withContext(Dispatchers.IO) {
         val total=publicWrites.clear {
+            albums.clear()
+            check(externalMedia(ctx).edit().clear().commit())
             val removed=PhotoCache.clear(ctx)
             PublicSources.trim(ctx,0)
             val store=records(ctx)
             val editor=store.edit().putBoolean("legacyDisabled",true)
+                .putLong("@clearedAt70",System.currentTimeMillis())
             for ((key,value) in store.all) {
                 if (value !is String || key.startsWith("@")) continue
                 val row=runCatching{serializer.decodeFromString<PlaceCache>(value)}.getOrNull() ?: continue
@@ -554,8 +629,10 @@ object PublicData {
             reference=selected.reference,source=selected.source,name=selected.name,area=selected.area,role=selected.role,
             placeId=selected.id,original=name,city=city,kind=selected.kind,aliases=subject?.labels.orEmpty().filter { it!=name })
             else null
-        val matches=previous.filter { it.entity==place?.entity }
-        val photos=(if (subject==null || target==0) matches else source.recheck(subject,matches,now)).toMutableList()
+        val reviewed=place?.reviewedImageSubject(key)
+        val matches=previous.filter { it.entity==(reviewed ?: place?.entity) }
+        val photos=(if (subject==null || target==0 || reviewed!=null && reviewed!=subject.entity) matches
+            else source.recheck(subject,matches,now)).toMutableList()
         val metered=runCatching {
             val service=ctx.getSystemService(ConnectivityManager::class.java) ?: return@runCatching false
             val bandwidth=service.getNetworkCapabilities(service.activeNetwork)?.linkDownstreamBandwidthKbps ?: 0
@@ -639,7 +716,7 @@ object PublicData {
             }
         }
         if (place!=null && target>0) publish(PlaceIssue.NOT_CHECKED,false)
-        if (subject!=null && photos.size<goal) {
+        if (subject!=null && (reviewed==null || reviewed==subject.entity) && photos.size<goal) {
             val bundled=landmark?.source?.let { credits[it]?.source }?.let(::commonsFile)
             val offline=local.publicCover()?.takeIf { it.appliesTo(selected,subject) }
             val existing=(photos.map { it.file }+listOfNotNull(bundled,offline?.title)).toSet()

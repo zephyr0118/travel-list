@@ -80,16 +80,20 @@ import android.view.WindowManager
         Menu("AI 和地图服务","只在确认后发送内容",Icons.Rounded.Lock){service=!service;secret=false;token="";map=""}
         if(service){
         Caption("默认在本地操作。只有点同意发送，才会把所选信息交给服务商。")
-        Head("沿途 AI   ·   Astra",17)
-        Caption("$ALONG  ·  $ASTRA")
-        Caption("此网关需独立授权。旧服务密钥、发送许可都不会转移。")
+        Head("沿途 AI",17)
+        Caption("个人 AI 服务 · "+ALONG)
+        Caption("保留现有密钥。云端规划另行授权，按当前账号与安装隔离。")
+        CloudSettings(vm)
         Caption("长截图可先在设备上用 ML Kit 识别。SDK 可能上报使用和性能指标。发送前请核对选中的文字和图片范围，避免包含私人票号或证件。")
         Action(if(secret)"收起密钥输入" else "管理个人密钥",Icons.Rounded.Lock){secret=!secret;token="";map=""}
         if(secret) {
             Caption("密钥通过 Android Keystore 加密，仅用于上方网关。")
+            Caption("删除密钥会隐藏此账号的云端记录，重新输入同一密钥可找回。要清除未采纳的云端资料，请先撤销云端授权。已保存的旅行和本机对话会保留。")
             Field(token,"助手 API Key",key=true){token=it}
             fun save(value:String) { vm.runAction {
+                vm.studio.accountChanging()
                 vm.keys.put(provider,value)
+                vm.cloud.credentialsChanged()
                 token="";vm.report(if(value.isBlank())"已删除" else "已加密保存")
             } }
             Strip { Action("保存密钥",enabled=token.isNotBlank()){save(token.trim())}; Action("删除密钥"){save("")} }
@@ -171,9 +175,10 @@ import android.view.WindowManager
         }
         Action("清理公开图片缓存",Icons.Rounded.DeleteOutline){reset=true}
         if(reset)AlertDialog(onDismissRequest={reset=false},title={Head("清理已下载的公开图片？")},text={
-            Text("保留个人照片、旅行资料、已选位置和应用自带图片。如果继续允许公开检索，下次查看地点时会重新加载。")
+            Text("保留个人照片、旅行资料、已选位置和应用自带图片。允许公开检索时，打开地点可重新加载公开图片。旧攻略的配图可以在攻略内手动取回。")
         },confirmButton={Action("清理"){reset=false;vm.runAction{
             val bytes=PublicData.clearMedia(ctx)
+            vm.cloud.resources.forgetPictures()
             vm.report("已清理 "+String.format(java.util.Locale.ROOT,"%.1f",bytes/1048576.0)+" MB")
         }}},dismissButton={Action("取消"){reset=false}})
     }

@@ -1,0 +1,46 @@
+[Unit]
+Description=Along Travel %i
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=8
+
+[Service]
+Type=simple
+User=along-travel
+Group=along-travel
+WorkingDirectory=/opt/along-travel/current
+ExecStart=/usr/bin/python3 -B -m travel.service %i
+LoadCredential=seal:/etc/along-travel/seal
+Environment=PYTHONUNBUFFERED=1
+Environment=ALONG_TRAVEL_LANES=2
+UMask=0077
+Restart=on-failure
+RestartSec=4
+TimeoutStopSec=1000
+Nice=4
+MemoryHigh=768M
+MemoryMax=1536M
+TasksMax=80
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/along-travel /var/cache/along-travel
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectKernelLogs=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+CapabilityBoundingSet=
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target
+

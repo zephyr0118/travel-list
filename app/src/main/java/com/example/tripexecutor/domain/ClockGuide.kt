@@ -50,6 +50,6 @@ fun Book.guide(s:ItemEntity,ticket:ItemEntity,now:Instant):ClockGuide? {
         via!=null && via.durationMinutes!=null ->at(via)?.plusMinutes(via.durationMinutes.toLong())?.toInstant()
         else->null
     }
-    val margin=connection(train,base ?: train.toInstant(),ticket.approach,ticket.gate,ticket.extraMinutes ?: 0)
+    val margin=connection(train,base ?: train.toInstant(),plannedApproach(ticket),ticket.gate,ticket.extraMinutes ?: 0)
     return ClockGuide(here,live,margin,via.takeIf {base!=null})
 }

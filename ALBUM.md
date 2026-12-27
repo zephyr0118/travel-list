@@ -1,5 +1,7 @@
 # 沿途的图像
 
+7.0 内置的七张地点照片位于 `app/src/main/assets/journey70/`，按 Commons 的媒体编号命名。[照片清单和署名](app/src/main/java/com/example/tripexecutor/ui/JourneyPhotos.kt)记录每张的原作链接、作者、许可和地点。云端补图的来源与许可见[服务端资料说明](server/atlas/SOURCES.md)。
+
 图片随程序安装，打开首页、编辑、收藏、日程、票夹和助手无需图片服务。六幅图集由本次开发通过 OpenAI image_gen 新生成，每幅含四幅照片风格的主题画面。仅用虚构场景描述，未使用私人照片、示例 HTML、竞品截图、外部图库或商标作生成输入。属于本项目生成输出，无另行引入的第三方图库授权。它们不提供具体门店、景区实拍或入口证据。
 
 | 文件（app/src/main/assets/album） | 左上 · 右上 · 左下 · 右下 |

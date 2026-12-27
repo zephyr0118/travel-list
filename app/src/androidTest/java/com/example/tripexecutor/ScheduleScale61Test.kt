@@ -15,6 +15,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.example.tripexecutor.data.*
 import com.example.tripexecutor.ui.MainViewModel
 import kotlinx.coroutines.runBlocking
+import java.io.File
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicLong
 import org.junit.*
@@ -43,40 +44,66 @@ class ScheduleScale61Test {
         val thread=HandlerThread("along-frame-sample").apply{start()}
         val frames=ConcurrentLinkedQueue<Long>()
         val dropped=AtomicLong()
+        // Opt in to attribution without altering the gesture, data or idle waits.
+        // FrameMetrics is reused by Android. Copy it on the listener thread and
+        // do file I/O only after sampling and removing the synthetic itinerary.
+        val trace = if (InstrumentationRegistry.getArguments().getString("scaleStages") == "yes")
+            ConcurrentLinkedQueue<Pair<FrameMetrics, Int>>() else null
+        val phases = mutableListOf<Pair<Long, String>>()
+        fun mark(label: String) {
+            if (trace != null) phases.add(System.nanoTime() to label)
+        }
         val listener=Window.OnFrameMetricsAvailableListener { _,metrics,lost->
             val duration=metrics.getMetric(FrameMetrics.TOTAL_DURATION)
-            if(duration>0)frames.add(duration)
+            if(duration>0) {
+                frames.add(duration)
+                trace?.add(FrameMetrics(metrics) to lost)
+            }
             dropped.addAndGet(lost.toLong())
         }
         val window=rule.activity.window
         rule.runOnIdle{window.addOnFrameMetricsAvailableListener(listener,Handler(thread.looper))}
         try {
+            mark("open")
             rule.runOnIdle{vm.choose(book.trip.id);vm.select(book.days.first().id);vm.go("日程",true)}
             rule.waitUntil(20_000){vm.book.value?.trip?.id==book.trip.id}
             val stream=rule.onNodeWithTag("journey-stream")
             stream.assertIsDisplayed()
             val first=book.on(book.days.first().id).first()
             rule.onNodeWithTag("station:${first.id}").assertIsDisplayed()
-            repeat(3){stream.performTouchInput { swipeUp(durationMillis=500) };rule.waitForIdle()}
+            repeat(3){
+                mark("swipe-" + (it + 1))
+                stream.performTouchInput { swipeUp(durationMillis=500) }
+                rule.waitForIdle()
+            }
+            mark("tab-rail")
             val tabs=rule.onNodeWithTag("trip-tabs")
             tabs.performScrollToIndex(18)
+            mark("day-18")
             rule.onNode(hasText("DAY 18") and hasAnyAncestor(hasTestTag("trip-tabs"))).performClick()
             rule.waitUntil(20_000){vm.dayId==book.days.last().id}
             val last=book.on(book.days.last().id).last()
+            mark("last-row")
             stream.performScrollToKey("item/${last.id}")
             rule.onNodeWithTag("station:${last.id}").assertIsDisplayed()
             val title=rule.onNodeWithText("30.最后一站")
+            mark("uncover")
             rule.uncoverStation(title)
+            mark("details")
             title.assertIsDisplayed().performClick()
             val close=rule.onNodeWithContentDescription("关闭详情")
             // The first layer frame is translated below the window on entry.
             rule.waitUntil(5_000){close.isDisplayed()}
             check(vm.focus==last.id)
+            mark("close")
             close.assertIsDisplayed().performClick()
             rule.onNodeWithTag("station:${last.id}").assertIsDisplayed()
+            mark("return-rail")
             tabs.performScrollToIndex(0)
+            mark("day-1")
             rule.onNode(hasText("DAY 1") and hasAnyAncestor(hasTestTag("trip-tabs"))).performClick()
             rule.waitUntil(20_000){vm.dayId==book.days.first().id}
+            mark("first-row")
             stream.performScrollToIndex(0)
             rule.onNodeWithTag("station:${first.id}").assertIsDisplayed()
         } finally {
@@ -84,6 +111,23 @@ class ScheduleScale61Test {
             thread.quitSafely()
             thread.join(3_000)
             runBlocking{vm.repo.deleteTrip(book.trip)}
+        }
+        if (trace != null) {
+            val folder = File(inst.targetContext.cacheDir, "journey70").apply { mkdirs() }
+            val fields = listOf(FrameMetrics.TOTAL_DURATION, FrameMetrics.UNKNOWN_DELAY_DURATION,
+                FrameMetrics.INPUT_HANDLING_DURATION, FrameMetrics.ANIMATION_DURATION,
+                FrameMetrics.LAYOUT_MEASURE_DURATION, FrameMetrics.DRAW_DURATION, FrameMetrics.SYNC_DURATION,
+                FrameMetrics.COMMAND_ISSUE_DURATION, FrameMetrics.SWAP_BUFFERS_DURATION)
+            File(folder, "scale.tsv").bufferedWriter().use { out ->
+                out.appendLine("phase\ttotalNs\tunknownNs\tinputNs\tanimationNs\tlayoutNs\tdrawNs\tsyncNs\tcommandNs\tswapNs\tmissed\tintendedNs\tvsyncNs")
+                for ((frame, lost) in trace) {
+                    val intended = frame.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP)
+                    val vsync = frame.getMetric(FrameMetrics.VSYNC_TIMESTAMP)
+                    val phase = phases.lastOrNull { it.first <= vsync }?.second ?: "startup"
+                    val stages = fields.joinToString("\t") { frame.getMetric(it).toString() }
+                    out.appendLine("$phase\t$stages\t$lost\t$intended\t$vsync")
+                }
+            }
         }
         val ms=frames.map{it/1_000_000.0}.sorted()
         check(ms.isNotEmpty())

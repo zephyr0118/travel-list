@@ -5,6 +5,30 @@ on:
   workflow_dispatch:
   pull_request:
 jobs:
+  travel:
+    name: Travel service and import contracts
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up isolated service tests
+        run: |
+          python3 -m venv "$RUNNER_TEMP/along-tests"
+          "$RUNNER_TEMP/along-tests/bin/python" -m pip install --only-binary=:all: "cryptography>=41" "Pillow>=10"
+          echo "$RUNNER_TEMP/along-tests/bin" >> "$GITHUB_PATH"
+      - name: Check durable plans and offline map fixtures
+        working-directory: server
+        run: |
+          python -W error::ResourceWarning -m unittest discover -s tests -v
+          python -W error::ResourceWarning -m unittest discover -s atlas/tests -v
+          for script in deploy/*.sh; do bash -n "$script"; done
+      - name: Check read-only note selection without an account
+        working-directory: tools/xhs-reader
+        run: python -m unittest -v test_selected_notes.py
+
   verify:
     runs-on: ubuntu-latest
     steps:

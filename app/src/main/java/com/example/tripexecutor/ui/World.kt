@@ -181,7 +181,7 @@ private suspend fun mapStops(
             }
             for (i in rows) {
                 val item = items[i]
-                if (arrivals[i] != null || item.latitude != null || item.longitude != null ||
+                if (arrivals[i] != null || item.latitude != null || item.longitude != null || item.unconfirmedCloudPlace() ||
                     item.type !in setOf(ItemType.SIGHTSEEING, ItemType.ACTIVITY)) continue
                 val anchors = neighbours[i].orEmpty()
                 val match = CityAtlas.match(city, item.dropoff ?: item.title, sheets, anchors = anchors,
@@ -368,17 +368,6 @@ fun World(vm: MainViewModel, b: Book, list: List<ItemEntity>, height: Int, scope
         (hints.dropLast(1) + fromCities).filterNotNull().distinct().mapNotNull { CityAtlas.center(it)?.project() }.distinct()
     }
     val center = contextCities.firstOrNull() ?: CityAtlas.center(hints.lastOrNull())?.project()
-    val bounds = remember(all, contextCities, lookup.complete) { mapBounds(all, contextCities, lookup.complete) }
-    val anchorPoint = remember(bounds,center) { contextAnchor(bounds,center) }
-    val lacksLocalStreets = if (anchorPoint == null) false else key(anchorPoint) {
-        // Use the actual area index. An overseas city centre must not be
-        // mistaken for a street or a confirmed itinerary point.
-        val known = hints.lastOrNull()
-        val outside by produceState(known != null && !CityAtlas.chinaTime(known)) {
-            value = !hasRegionalTile(vm.context.assets, anchorPoint)
-        }
-        outside
-    }
     val canAdd = b.trip.id != "preview" && b.days.isNotEmpty() && list.all { it.tripId == b.trip.id }
     var pick by remember(b.trip.id, scope, canAdd) { mutableStateOf<MapXY?>(null) }
     var choose by remember(b.trip.id, scope) { mutableStateOf(false) }
@@ -400,6 +389,23 @@ fun World(vm: MainViewModel, b: Book, list: List<ItemEntity>, height: Int, scope
     var departureId by remember(b.trip.id, scope) { mutableStateOf(inbound?.takeIf { it.departure }?.item) }
     val departure = departureId != null && departureId == focus && boarding.getOrNull(active) != null
     val selected = if (departure) boarding.getOrNull(active) else stops.getOrNull(active) ?: boarding.getOrNull(active)
+    // A list selection frames this attraction. The rest of a multi-city
+    // day must not set its scale or choose a fallback layer in another city.
+    // A direct pin tap and a panned camera retain their own viewport below.
+    val detailPoint = selected.takeIf { detail }
+    val bounds = remember(all, contextCities, lookup.complete, detailPoint) {
+        if (detailPoint != null) listOf(detailPoint) else mapBounds(all, contextCities, lookup.complete)
+    }
+    val anchorPoint = remember(bounds,center) { contextAnchor(bounds,center) }
+    val lacksLocalStreets = if (anchorPoint == null) false else key(anchorPoint) {
+        // Use the actual area index. An overseas city centre must not be
+        // mistaken for a street or a confirmed itinerary point.
+        val known = if (detailPoint == null) hints.lastOrNull() else hints.getOrNull(active)
+        val outside by produceState(known != null && !CityAtlas.chinaTime(known)) {
+            value = !hasRegionalTile(vm.context.assets, anchorPoint)
+        }
+        outside
+    }
     val ordinals = remember(list) { list.stationNumbers() }
     val dayPins = remember(list, stops, boarding, ordinals, lookup.areas) {
         stationPins(list, stops, boarding, ordinals, lookup.areas)
@@ -495,10 +501,14 @@ fun World(vm: MainViewModel, b: Book, list: List<ItemEntity>, height: Int, scope
             dayViewport(fullHeight, middle, anchor.value, fontScale)
         } else itineraryViewport(width, fullHeight, visible, screen, detail, embedded, fontScale)
         val (top, bottom, fitHeight) = window
-        val unresolvedDetail = detail && selected == null
-        val normalFit = projection?.at(window) ?: remember(bounds, center, width, fitHeight, top, bottom, overview, unresolvedDetail) {
+        val fitLimit = when {
+            detail && selected == null -> 13.5f
+            detail && !departure && active in lookup.areas -> 14.25f
+            else -> 15f
+        }
+        val normalFit = projection?.at(window) ?: remember(bounds, center, width, fitHeight, top, bottom, overview, fitLimit) {
             fitCamera(bounds, center, width.toDouble(), fitHeight, top, bottom,
-                maxZoom = if (unresolvedDetail) 13.5f else 15f,
+                maxZoom = fitLimit,
                 fraction = if (overview) .69 else .58)
         }
         // The double-tap detector stays alive while the drawer moves. Read
@@ -725,7 +735,7 @@ fun World(vm: MainViewModel, b: Book, list: List<ItemEntity>, height: Int, scope
                 regionalShown || localShown || layers.aligned && streetReady, oldRegions)
             val needArea = all.isEmpty() && lookup.complete && center == null && !pan
             if (needArea) {
-                Box(Modifier.align(Alignment.Center).background(C.surface, Curve)) {
+                Box(Modifier.align(Alignment.Center).padding(bottom = overlap.dp).background(C.surface, Curve)) {
                     Action("选择地图区域", Icons.Rounded.Public) { choose = true }
                 }
             }
@@ -737,7 +747,10 @@ fun World(vm: MainViewModel, b: Book, list: List<ItemEntity>, height: Int, scope
                 lookup.areas.isNotEmpty() && wanted.size - missing.size == lookup.areas.size ->
                     "${lookup.areas.size} 个片区"
                 lookup.areas.isNotEmpty() -> "${wanted.size - missing.size - lookup.areas.size}站 · ${lookup.areas.size}片区"
-                providerOnly.isNotEmpty() -> "图上 ${wanted.size - missing.size}站 · 高德 ${providerOnly.size}站"
+                // AMap-only positions are valid for provider navigation but
+                // cannot appear on this map. Keep the total visible even
+                // when there are also unresolved or unsupported coordinates.
+                providerOnly.isNotEmpty() -> "图上 ${wanted.size - missing.size}/${wanted.size} 站 · 高德 ${providerOnly.size}站"
                 wanted.isNotEmpty() && missing.isNotEmpty() -> "${wanted.size - missing.size}/${wanted.size} 站"
                 else -> ""
             }

@@ -38,6 +38,11 @@ internal class PlannerPermissions(private val ctx:Context,private val onRevoke:(
         if(!checked)prefs.edit().putBoolean("routes61",false).apply()
     }
 
+    fun scope():Pair<Boolean,Boolean>{
+        val search=online && (allowResearch || ctx.publicInfoEnabled())
+        return search to (search && routes && (allowRoutes || ctx.autoRoutesEnabled()))
+    }
+
     fun approve(){
         // A dialog that was merely opened must never restore a permission
         // revoked elsewhere while the app was in the background.

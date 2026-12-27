@@ -19,7 +19,7 @@ import javax.inject.Inject
 
 data class Review(val book:Book,val changes:List<Delta>, val ai:Boolean,val note:String="",val readOnly:Boolean=false) {
     val coupled:Boolean get()=changes.size>1 && (
-        changes.any(Delta::clearsLeg) ||
+        changes.any(Delta::clearsLeg) || ai && changes.any(Delta::movesToPool) ||
         changes.any { it.kind=="trip" && (it.before?.str("startDate")!=it.after?.str("startDate") ||
             it.before?.str("baseCurrency")!=it.after?.str("baseCurrency")) } ||
         changes.count { it.kind=="day" && it.before?.str("dayIndex")!=it.after?.str("dayIndex") }>1 ||
@@ -118,11 +118,13 @@ class MainViewModel @Inject constructor(
     val book=chosen.flatMapLatest { id -> if(id==null) flowOf(null) else store.watch(id) }
         .flowOn(Dispatchers.IO).stateIn(viewModelScope,SharingStarted.Eagerly,null)
     val config=settings.values.stateIn(viewModelScope,SharingStarted.Eagerly,AppSettings())
-    val messages=MutableSharedFlow<String>(extraBufferCapacity=8)
+    internal data class Notice(val text:String,val revision:Long?=null)
+    internal val messages=MutableSharedFlow<Notice>(extraBufferCapacity=8)
     val files=MutableSharedFlow<File>(extraBufferCapacity=2)
     var screen by mutableStateOf("旅行")
     private data class ReturnPage(val name:String, val trip:String?, val day:String?, val item:String?, val restore:Boolean)
     private val stack=mutableListOf<ReturnPage>()
+    internal val openAllTickets get()=stack.lastOrNull()?.name in setOf("旅行","行囊","总览","我的")
     internal val atHomeTab get()=stack.isEmpty() && screen in setOf("旅行","我的","行囊","收藏")
     var dayId by mutableStateOf(prefs.getString("day",null))
     var focus by mutableStateOf(prefs.getString("focus",null))
@@ -202,6 +204,12 @@ class MainViewModel @Inject constructor(
     private var task:Job?=null
     val openAtlas=OpenAtlas(context)
     val studio=Studio(this)
+    internal val cloud=CloudPlan(this)
+    override fun onCleared(){
+        cloud.resources.reset()
+        super.onCleared()
+    }
+
     var pendingGuide by mutableStateOf<GuideDraft?>(null)
     var existingGuide by mutableStateOf<String?>(null)
     var guideError by mutableStateOf("")
@@ -247,7 +255,8 @@ class MainViewModel @Inject constructor(
         }
         viewModelScope.launch(Dispatchers.IO) { alarms.restore(db.dao()) }
     }
-    fun report(text:String) { messages.tryEmit(text) }
+    fun report(text:String) { messages.tryEmit(Notice(text)) }
+    internal fun reportRevision(text:String,seq:Long) { messages.tryEmit(Notice(text,seq)) }
     fun runAction(block:suspend ()->Unit) {
         viewModelScope.launch {
             try { block() } catch(e:CancellationException) { throw e }
@@ -257,7 +266,8 @@ class MainViewModel @Inject constructor(
     fun go(name:String, reset:Boolean=false) {
         abandonLookup()
         if(busy && name !in listOf("导入预览","变更预览"))cancel()
-        if(reset) stack.clear() else if(screen!=name) stack.add(ReturnPage(screen,chosen.value,dayId,focus,(name=="跟走" || name=="详情" && screen=="跟走") || (name=="票宿" && screen in listOf("跟走","日程","详情"))))
+        if(reset) stack.clear() else if(screen!=name) stack.add(ReturnPage(screen,chosen.value,dayId,focus,
+            name=="跟走" || name=="详情" && screen=="跟走" || name=="票宿"))
         screen=name
     }
     fun back() {
@@ -265,11 +275,12 @@ class MainViewModel @Inject constructor(
         if(screen=="核对攻略"){if(saving)return;reading?.cancel();pendingGuide=null}
         if(screen=="助手") studio.leave()
         cancel()
-        if(screen=="变更预览") review=null
+        if(screen=="变更预览"){review=null;cloud.reviewJob=null}
         if(screen=="助手") words=""
         answer=""
         if(screen=="出发灵感"){guideInput=false;appendTo=null}
-        if(screen=="导入预览"){studio.leavePreview();draft=null}
+        if(screen=="导入预览"){studio.leavePreview();cloud.clearDraft();draft=null}
+        if(screen=="规划进度"){cloud.selected=null;cloud.detail=null}
         val previous=stack.removeLastOrNull()
         if(previous!=null && previous.restore && previous.trip==chosen.value) {
             val stop=book.value?.stop(previous.item)
@@ -337,36 +348,51 @@ class MainViewModel @Inject constructor(
             else commit(Review(b,diffs,false),done)
         }finally{preparingChange=false}
     }
-    suspend fun commit(r:Review,done:()->Unit) {
+    suspend fun commit(r:Review,done:()->Unit)=saveReview(r,null,"",done)
+    private suspend fun saveReview(r:Review,submitted:CloudJob?,label:String,done:()->Unit) {
         if(saving) return
         saving=true
         try {
             require(chosen.value==r.book.trip.id) { "已切换旅行" }
-            withContext(Dispatchers.IO) { store.commit(r.book,r.changes,r.ai) }
+            var sequence:Long?=null
+            val record:(suspend (Long)->Unit)?=if(submitted==null)null else {seq->
+                cloud.markRevision(submitted,seq,label)
+                sequence=seq
+            }
+            withContext(Dispatchers.IO) { store.commit(r.book,r.changes,r.ai,record) }
+            if(submitted!=null)cloud.finishReview(submitted,label,checkNotNull(sequence))
             done()
-            if(screen!="日程")report("行程已更新 · 可撤销")
+            if(screen!="日程"){
+                val confirmation="行程已更新 · 可撤销"
+                val seq=sequence
+                if(seq==null)report(confirmation) else reportRevision(confirmation,seq)
+            }
         } finally { saving=false }
     }
     fun applyReview(r:Review,chosenIds:Set<String>)=runAction {
         require(r===review && !r.readOnly)
         val changes=r.changes.filter { it.id in chosenIds }
         require(!r.coupled || changes.size==r.changes.size) { "关联的日期、币种或换位需要一起采纳" }
-        commit(r.copy(changes=changes)) {
-            if(r.ai)studio.decision(if(changes.size==r.changes.size)"已采纳" else "部分采纳")
+        val submitted=cloud.reviewJob?.takeIf{r.ai}
+        val label=if(changes.size==r.changes.size)"已采纳" else "部分采纳"
+        saveReview(r.copy(changes=changes),submitted,label) {
+            if(r.ai && submitted==null)studio.decision(label)
             back()
             if(screen in setOf("助手","编辑","改计划")) back()
             if(screen=="编辑") back()
             if(screen=="详情" && changes.any { it.id==focus && it.after==null }) back()
-            changes.firstOrNull { it.kind=="stop" && it.after!=null }?.let {
+            changes.firstOrNull { it.kind=="stop" && it.after!=null && !it.movesToPool() }?.let {
                 select(it.after!!.str("dayId"),it.id);anchor++
             }
         }
     }
-    fun undo(aiOnly:Boolean=false,id:String?=null)=runAction {
+    fun undo(aiOnly:Boolean=false,id:String?=null,expectedSeq:Long?=null)=runAction {
         val trip=chosen.value ?: return@runAction
         val undone=db.dao().lastRevision(trip,aiOnly)
-        withContext(Dispatchers.IO) { store.undo(trip,aiOnly,id) }
-        if(studio.owner==trip) {
+        require(expectedSeq==null || undone?.seq==expectedSeq){"已出现新的改动，请先核对撤销范围"}
+        withContext(Dispatchers.IO) { store.undo(trip,aiOnly,id,expectedSeq) }
+        val fromCloud=id==null && cloud.undone(trip,undone?.seq)
+        if(!fromCloud && studio.owner==trip) {
             val chat=studio.thread
             val last=chat.turns.lastOrNull{it.patch.isNotEmpty() && "采纳" in it.state}
             if(last!=null && undone?.assistant==true)studio.update(chat.copy(turns=chat.turns.map{if(it==last)it.copy(state="已撤销")else it}))
@@ -453,15 +479,21 @@ class MainViewModel @Inject constructor(
             } finally { if(isActive) busy=false }
         }
     }
-    fun adopt(selected:Set<Pair<Int,Int>>,existing:Boolean,previewDay:Int=0)=runAction {
+    fun adopt(selected:Set<Pair<Int,Int>>,existing:Boolean,previewDay:Int=0,separate:Boolean=false)=runAction {
         val value=draft ?: return@runAction
+        val cloudJob=cloud.draftJob
+        if(cloudJob!=null && !cloud.get(cloudJob.key).allowsOpenDraft(cloudJob)){
+            report("云端会话或稿件已更新，请核对最新内容后保存")
+            return@runAction
+        }
         studio.stopDetail()
         if(saving) return@runAction
         saving=true
         try {
-            val target=if(existing) requireNotNull(appendTo?.takeIf { it==chosen.value }) else null
+            val target=cloudJob.importDestination(appendTo,existing,separate)
             val origin=draftSource
             val id=db.withTransaction {
+                if(target!=null)requireNotNull(db.dao().getTrip(target)){"原旅行已移除，请重新核对保存方式"}
                 val use=if(!picking)value else {
                     val days=value.days.mapIndexedNotNull { i,d->
                         val items=d.items.filterIndexed {j,_->(i to j) in selected}.map {it.copy(selected=true)}
@@ -478,14 +510,17 @@ class MainViewModel @Inject constructor(
                     val records=store.read(t)
                     val conflicts=records.issues()-prior?.issues().orEmpty().toSet()
                     require(conflicts.isEmpty()){conflicts.first()}
-                    repo.saveDraft(ImportDraftEntity(UUID.randomUUID().toString(),"",studio.credit,"{}",1,Instant.now().toString()))
-                    studio.associate(t)
+                    if(cloudJob!=null)cloud.markAdoption(cloudJob,t)
+                    else{
+                        repo.saveDraft(ImportDraftEntity(UUID.randomUUID().toString(),"",studio.credit,"{}",1,Instant.now().toString()))
+                        studio.associate(t)
+                    }
                 }
                 t
             }
             val savedDays=db.dao().getDays(id).sortedBy { it.dayIndex }
             val destination=if(existing) savedDays.takeLast(if(picking)selected.map{it.first}.distinct().size else value.days.size).firstOrNull() else savedDays.getOrNull(previewDay)
-            studio.adopted(id)
+            if(cloudJob!=null)cloud.finishAdoption(cloudJob,id) else studio.adopted(id)
             choose(id)
             select(destination?.id)
             anchor++
@@ -511,10 +546,11 @@ class MainViewModel @Inject constructor(
         }
         try {
             val hint=s.city ?: book.value?.day(s.dayId)?.primaryCity
-            val point=withContext(Dispatchers.Default) {
+            // A schematic pin only supports a name search. Do not block
+            // on an offline atlas whose coordinates cannot be used.
+            val point=if(s.datum=="示意")null else withContext(Dispatchers.Default) {
                 val sheets=loadForRoute(context,listOf(hint,s.ticketCity(s.boarding,hint)))
                 when{
-                    s.datum=="示意" -> null
                     s.boarding!=null -> s.boardingPoint(hint,sheets)
                     s.isAreaMarker(context,hint,sheets) -> null
                     else -> s.confirmedPoint(context,hint,sheets)

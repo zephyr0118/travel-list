@@ -155,9 +155,10 @@ internal data class ConnectionView(val mode:String?,val caption:String,val gap:L
 internal fun Book.connectionView(from:ItemEntity, to:ItemEntity, routeMode:String?=null,
     meters:Int?=null, minutes:Int?=null):ConnectionView {
     val gap=gapTo(from,to)
-    val saved=to.sourceType?.substringAfter("｜抵达","").orEmpty().trim()
+    val saved=if(skippedOrigin(to) || to.status==ItemStatus.SKIPPED) ""
+        else to.sourceType?.substringAfter("｜抵达","").orEmpty().trim()
     val mode=routeMode ?: saved.substringBefore(" ").ifBlank { null }
-    val time=minutes ?: to.approach
+    val time=minutes ?: plannedApproach(to)
     val distance=meters?.let {
         if(it<1000)"${it}米" else String.format(Locale.ROOT,"%.1f公里",it/1000.0)
     }

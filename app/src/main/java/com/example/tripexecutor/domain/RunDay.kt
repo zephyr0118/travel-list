@@ -14,7 +14,7 @@ internal fun Book.delayChanges(current:ItemEntity,minutes:Int):List<Delta>{
         if(carry<=0)return@forEachIndexed
         if(i!=0){
             val gap=gapTo(rows[i-1],row) ?: error("时间未定，请告诉 AI 重新安排")
-            val approach=row.approach ?: error(row.title+" 路程未核实，无法安全顺延")
+            val approach=plannedApproach(row) ?: error(row.title+" 路程未核实，无法安全顺延")
             carry=(carry-gap+approach+(row.gate ?: 0)+(row.extraMinutes ?: 0)).coerceAtLeast(0).toInt()
             if(carry==0)return@forEachIndexed
         }

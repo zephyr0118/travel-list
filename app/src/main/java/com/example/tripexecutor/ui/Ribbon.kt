@@ -58,16 +58,16 @@ import java.io.File
                     }
                     Gap(3)
                     Text(s.title.substringAfterLast("·").trim(),Modifier.padding(horizontal=5.dp),textAlign=TextAlign.Center,style=LocalTextStyle.current.copy(lineBreak=LineBreak.Heading),maxLines=2,overflow=TextOverflow.Ellipsis,fontSize=14.sp,lineHeight=19.sp,color=if(active)Blue else Ink,fontWeight=FontWeight.Medium)
-                    if(wide)Caption(s.startLocalTime ?: "时间待定")
+                    if(s.status == ItemStatus.SKIPPED) Caption("已跳过") else if(wide)Caption(s.startLocalTime ?: "时间待定")
                 }
             }
         }
         val s=list[index]
-        val n=list.getOrNull(index+1)
-        if(n!=null){
+        val n=list.asSequence().drop(index+1).firstOrNull { it.status != ItemStatus.SKIPPED }
+        if(n!=null && s.status != ItemStatus.SKIPPED && n.dayId == s.dayId){
             val gap=b.gapTo(s,n)
             Box(Modifier.padding(top=5.dp).align(Alignment.CenterHorizontally)){
-                Caption("下一段   "+(n.approach?.let {"路上约 $it 分"} ?: gap?.let {"间隔 $it 分 · 路耗待核"} ?: "路耗待核"))
+                Caption("下一段   "+(b.plannedApproach(n)?.let {"路上约 $it 分"} ?: gap?.let {"间隔 $it 分 · 路耗待核"} ?: "路耗待核"))
             }
         }
     }

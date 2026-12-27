@@ -26,6 +26,7 @@ internal suspend fun TripHighlight.pictureForShelf(ctx:Context,tripId:String):Ph
         "${c.name} · © ${c.author} · ${c.license}",true,c.source,c.terms)
     stop.landmark(city)?.source?.let{code->credits[code]?.let{return credit(code,"landmarks",it)}}
     waySubject(title,city)?.let{code->wayPhotos[code]?.let{return credit(code,"ways",it)}}
+    if (canUseCache) stop.handbookPhotos(city).firstOrNull()?.let { return it }
     if(ensureCoverReady(ctx,city))stop.publicCover(city)?.let{return it.creditedPhoto()}
     if(canUseCache)stop.lookupKey(city)?.let{key->
         PublicData.media(ctx,key).firstOrNull()?.let{return Photo(it.uri(ctx),

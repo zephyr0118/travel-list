@@ -1,0 +1,383 @@
+package com.example.tripexecutor.ui
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.*
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.*
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.*
+import com.example.tripexecutor.data.publicSourceHost
+import kotlinx.coroutines.launch
+
+private enum class Pane(val label:String){GUIDE("攻略"), MAP("地图"), SOURCES("来源"), HISTORY("进展")}
+
+/** Positions contain no travel text or URLs. Retained while opening a day,
+ * editing a draft, changing the screen orientation or revisiting a result. */
+internal class CloudReadingState {
+    var tab:String?=null
+    var day=0
+    val offsets=mutableMapOf<String,Pair<Int,Int>>()
+    val tables=mutableMapOf<Int,Int>()
+}
+
+private fun GuideText.styled()=buildAnnotatedString{
+    runs.forEach{run->
+        if(run.strong)withStyle(SpanStyle(fontWeight=FontWeight.Bold)){append(run.text)}
+        else append(run.text)
+    }
+}
+
+@Composable private fun GuideLine(text:GuideText,size:Int=16,weight:FontWeight=FontWeight.Normal){
+    Text(remember(text){text.styled()},fontSize=size.sp,lineHeight=(size+11).sp,color=Ink,fontWeight=weight)
+}
+
+@Composable private fun GuideTable(rows:List<List<GuideText>>,index:Int,state:CloudReadingState){
+    val scroll=rememberScrollState(state.tables[index] ?: 0)
+    DisposableEffect(state,index,scroll){onDispose{state.tables[index]=scroll.value}}
+    val scale=LocalDensity.current.fontScale.coerceIn(.85f,2f)
+    val widths=remember(rows,scale){
+        rows.first().indices.map{col->
+            val largest=rows.maxOf{r->r[col].plain.fold(0){sum,c->sum+if(c.code<128)8 else 15}}
+            val maximum=if(col==0)151 else 248
+            (22+(largest.coerceIn(44,maximum)*scale)).dp
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth().testTag("cloud:guide-table")){
+        val fit=widths.size==2 && maxWidth>=260.dp*scale
+        val actual=if(fit){
+            val first=minOf(widths[0],maxWidth*.40f)
+            listOf(first,maxWidth-first)
+        }else widths
+        val total=actual.fold(0.dp){sum,w->sum+w}
+        val extra=(maxWidth-total).coerceAtLeast(0.dp)
+        val overflow=!fit && total>maxWidth
+        Column(Modifier.fillMaxWidth()){
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Tint).horizontalScroll(scroll)){
+                rows.forEachIndexed{r,cells->
+                    Row(Modifier.background(when{
+                        r==0->Blue.copy(alpha=.09f)
+                        r%2==0->Tint
+                        else->C.surface.copy(alpha=.76f)
+                    })){
+                        cells.forEachIndexed{c,value->
+                            Text(remember(value){value.styled()},Modifier
+                                .width(actual[c]+if(c==cells.lastIndex)extra else 0.dp)
+                                .padding(horizontal=10.dp,vertical=9.dp),
+                                color=if(r==0)Blue else Ink,fontSize=14.sp,lineHeight=21.sp,
+                                fontWeight=if(c==0 || r==0)FontWeight.SemiBold else FontWeight.Normal)
+                        }
+                    }
+                }
+            }
+            if(overflow){
+                Gap(5)
+                Caption("左右滑动表格可查看其余列")
+            }
+        }
+    }
+}
+
+@Composable private fun GuideParagraph(block:GuideBlock,index:Int,reading:CloudReadingState,links:List<CloudSource>){
+    val value=block.text
+    Column(Modifier.fillMaxWidth().testTag("cloud:block-"+index)){
+        if(block.kind==GuideType.TABLE)GuideTable(block.table,index,reading)
+        else if(block.kind==GuideType.LINE)Line()
+        else if(value!=null && value.plain.isNotBlank()){
+            SelectionContainer{
+                when(block.kind){
+                    GuideType.HEADING->Column(Modifier.fillMaxWidth().semantics{heading()}){
+                        if(block.level<=2 && index>0)Gap(7)
+                        GuideLine(value,when(block.level){1->25;2->21;3->18;else->16},FontWeight.Bold)
+                    }
+                    GuideType.QUOTE->Row(Modifier.fillMaxWidth().clip(Curve).background(Tint).padding(14.dp)){
+                        Text("“",fontSize=28.sp,color=Blue,fontWeight=FontWeight.Bold)
+                        Space(7)
+                        Box(Modifier.weight(1f)){GuideLine(value,15)}
+                    }
+                    GuideType.LIST->Row(Modifier.fillMaxWidth()){
+                        Text(block.prefix,Modifier.widthIn(min=23.dp).padding(end=5.dp),color=Blue,
+                            fontSize=16.sp,fontWeight=FontWeight.SemiBold,lineHeight=27.sp)
+                        Box(Modifier.weight(1f)){GuideLine(value)}
+                    }
+                    else->GuideLine(value)
+                }
+            }
+        }
+        if(block.links.isNotEmpty()){
+            val context=LocalContext.current
+            var open by remember(block){mutableStateOf(false)}
+            val refs=block.links.mapNotNull{links.getOrNull(it)}
+            val host=refs.firstOrNull()?.url?.let(::publicSourceHost).orEmpty().removePrefix("www.")
+            if(refs.isNotEmpty()){
+                Row(Modifier.clip(Curve).clickable{open=!open}.heightIn(min=40.dp).padding(horizontal=4.dp),
+                    verticalAlignment=Alignment.CenterVertically){
+                    Icon(Icons.Rounded.Link,null,Modifier.size(17.dp),Blue);Space(5)
+                    Text(if(open)"收起引用" else host+if(refs.size>1)" 等 "+refs.size+" 条来源" else "",
+                        color=Blue,fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                }
+                if(open)refs.forEach{ref->
+                    Menu(ref.title,publicSourceHost(ref.url).orEmpty(),Icons.Rounded.OpenInNew){context.openSource(ref.url)}
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable private fun TableOfContents(blocks:List<GuideBlock>,index:Int,close:()->Unit,jump:(Int)->Unit){
+    val headings=remember(blocks){blocks.withIndex().filter{
+        it.value.kind==GuideType.HEADING && it.value.level<=3 && !it.value.text?.plain.isNullOrBlank()
+    }}
+    val active=headings.indexOfLast{it.index<=index}.coerceAtLeast(0)
+    ModalBottomSheet(onDismissRequest=close,sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),
+        containerColor=C.surface){
+        Box(Modifier.padding(horizontal=18.dp).testTag("cloud:outline-panel")){Head("攻略目录",21)}
+        LazyColumn(Modifier.fillMaxWidth().fillMaxHeight(.72f),
+            state=rememberLazyListState((active-1).coerceAtLeast(0)),contentPadding=PaddingValues(15.dp)){
+            itemsIndexed(headings){i,heading->
+                Text(heading.value.text?.plain.orEmpty(),Modifier.fillMaxWidth().clip(Curve)
+                    .clickable{jump(heading.index)}.heightIn(min=46.dp)
+                    .padding(start=if(heading.value.level>=3)18.dp else 4.dp,top=10.dp,bottom=9.dp),
+                    fontWeight=if(heading.value.level<=2)FontWeight.Bold else FontWeight.Normal,
+                    fontSize=if(heading.value.level<=2)17.sp else 15.sp,
+                    color=if(i==active)Blue else Ink,lineHeight=23.sp)
+            }
+        }
+    }
+}
+
+@Composable internal fun CloudReader(vm:MainViewModel,job:CloudJob,result:CloudResult,
+                                     history:@Composable ()->Unit){
+    val cloud=vm.cloud
+    val state=remember(job.resultKey){cloud.reading(job.resultKey)}
+    val blocks=result.blocks
+    val panes=remember(job.resultKey,blocks){
+        listOfNotNull(Pane.GUIDE.takeIf{blocks.isNotEmpty()},Pane.MAP.takeIf{result.draft!=null},
+            Pane.SOURCES.takeIf{result.sources.isNotEmpty() || result.checkedSources.isNotEmpty() ||
+                result.stationLinks.isNotEmpty()},Pane.HISTORY)
+    }
+    var pane by rememberSaveable(job.resultKey){
+        mutableStateOf(panes.firstOrNull{it.name==state.tab} ?: if(job.active || job.status=="waiting")Pane.HISTORY else panes.first())
+    }
+    var outline by rememberSaveable(job.resultKey){mutableStateOf(false)}
+    var bookmark by rememberSaveable(job.resultKey){mutableStateOf<Pair<Int,Int>?>(null)}
+    var expanded by rememberSaveable(job.resultKey){mutableStateOf(false)}
+    var visited by rememberSaveable(job.resultKey){mutableStateOf(false)}
+    var stations by rememberSaveable(job.resultKey){mutableStateOf(false)}
+    val context=LocalContext.current
+    val clipboard=LocalClipboardManager.current
+    val focus=LocalFocusManager.current
+    val scope=rememberCoroutineScope()
+    val hasOutline=remember(blocks){blocks.count{it.kind==GuideType.HEADING && it.level<=3}>1}
+    // Each mounted pane owns its list. A closing lazy layout can remeasure
+    // against the next pane's content during disposal. Never copy those
+    // transient indices back over the reader's explicit bookmark.
+    val currentPane=pane
+    val list=remember(state,currentPane){
+        val start=state.offsets[currentPane.name]
+        LazyListState(start?.first ?: 0,start?.second ?: 0)
+    }
+    DisposableEffect(state,currentPane,list){
+        onDispose{
+            if(pane==currentPane && currentPane!=Pane.HISTORY)
+                state.offsets[currentPane.name]=bookmark ?: (list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset)
+        }
+    }
+    fun switchTo(target:Pane){
+        if(pane==target)return
+        if(pane!=Pane.HISTORY)state.offsets[pane.name]=bookmark ?:
+            (list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset)
+        focus.clearFocus(force=true)
+        outline=false
+        bookmark=null
+        pane=target
+    }
+    fun dismissOutline(target:Pair<Int,Int>?){
+        outline=false
+        bookmark=target
+        if(target==null)return
+        // The Android back key restores keyboard focus after the modal
+        // closes. Wait until the sheet has left the window before restoring
+        // the article, so a focused table cannot scroll itself into view.
+        scope.launch{
+            withFrameNanos{}
+            focus.clearFocus(force=true)
+            withFrameNanos{}
+            if(pane==Pane.GUIDE && !outline && bookmark==target){
+                list.scrollToItem(target.first,target.second)
+                bookmark=null
+            }
+        }
+    }
+    SideEffect{state.tab=pane.name}
+    // On a rotated phone the title, tabs and separate outline bar used
+    // half the screen. Keep the outline available in the tab row instead.
+    val window=LocalWindowInfo.current.containerSize
+    val density=LocalDensity.current
+    val width=window.width/density.density
+    val compact=width>=525 && window.height<450*density.density
+    val crowding=width<62+56*density.fontScale+panes.size*(30*density.fontScale+10)
+    fun openOutline(){
+        bookmark=list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset
+        outline=true
+    }
+    Column(Modifier.fillMaxSize()){
+        Row(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=3.dp),verticalAlignment=Alignment.CenterVertically){
+            if(compact && pane==Pane.GUIDE && hasOutline){
+                Row(Modifier.testTag("cloud:outline").clip(Curve).clickable(role=Role.Button){openOutline()}
+                    .heightIn(min=48.dp).padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically){
+                    Icon(Icons.Rounded.Menu,null,Modifier.size(19.dp),Blue);Space(6)
+                    Caption("目录",Blue)
+                }
+            }
+            panes.forEach{entry->
+                val active=entry==pane
+                Box(Modifier.weight(1f).clip(Curve)
+                    .clickable(role=Role.Tab){switchTo(entry)}.semantics{selected=active}
+                    .testTag("cloud:tab-"+entry.name.lowercase()).heightIn(min=46.dp),
+                    contentAlignment=Alignment.Center){
+                    Text(entry.label,color=if(active)Blue else Sub,
+                        fontSize=15.sp,fontWeight=if(active)FontWeight.Bold else FontWeight.Normal)
+                    if(active)Box(Modifier.align(Alignment.BottomCenter).width(24.dp).height(3.dp)
+                        .clip(RoundedCornerShape(2.dp)).background(Blue))
+                }
+            }
+            if(result.draft!=null){
+                Space(6)
+                val label=if(job.trip==null && !job.replacingDraft && !job.adoptedCurrent && !job.imported)
+                    "编辑草稿" else job.primaryAction()
+                if(crowding)FilledIconButton(onClick={cloud.preview(job)},enabled=!job.replacingDraft){
+                    Icon(when{
+                        job.replacingDraft->Icons.Rounded.Refresh
+                        job.adoptedCurrent->Icons.Rounded.Map
+                        else->Icons.Rounded.Edit
+                    },contentDescription=label)
+                }else Action(label,filled=true,enabled=!job.replacingDraft){cloud.preview(job)}
+            }
+        }
+        Line()
+        if((job.active || job.failure.isNotEmpty() || job.needsResult) && pane!=Pane.HISTORY)
+            Row(Modifier.fillMaxWidth().clickable{switchTo(Pane.HISTORY)}.background(Tint)
+                .padding(horizontal=16.dp,vertical=9.dp)){
+                val hint=when{
+                    job.failure.isNotEmpty()->"同步未完成，当前显示本机已保存的内容"
+                    job.replacingDraft && job.status=="completed" && job.resultVersion==job.version->"此处是阶段稿，正在核验完整成稿"
+                    else->job.label+" · 当前展示第 "+job.resultVersion+" 版"
+                }
+                Caption(hint+"，点按查看进度",Blue)
+            }
+        if(pane==Pane.HISTORY){
+            history()
+        }else key(pane,job.resultKey){
+            if(pane==Pane.GUIDE && hasOutline){
+                if(outline)TableOfContents(blocks,(bookmark?.first ?: state.offsets[Pane.GUIDE.name]?.first ?: 0)-1,
+                    {dismissOutline(bookmark)}){
+                    dismissOutline((it+1) to 0)
+                }
+            }
+            if(pane==Pane.GUIDE && hasOutline && !compact){
+                val tripTitle=job.displayTitle(vm,"旅行攻略")
+                val title by remember(blocks,list,tripTitle){derivedStateOf{
+                    val index=(list.firstVisibleItemIndex-1).coerceAtMost(blocks.lastIndex)
+                    (index downTo 0).firstNotNullOfOrNull{i->
+                        blocks[i].takeIf{it.kind==GuideType.HEADING && it.level<=3}?.text?.plain
+                    } ?: tripTitle
+                }}
+                Row(Modifier.fillMaxWidth().padding(horizontal=14.dp).testTag("cloud:outline")
+                    .clip(Curve).clickable(role=Role.Button){openOutline()}
+                    .heightIn(min=44.dp),verticalAlignment=Alignment.CenterVertically){
+                    Icon(Icons.Rounded.Menu,null,Modifier.size(19.dp),Blue);Space(6)
+                    Caption("目录",Blue);Space(10)
+                    Text(title,color=Sub,fontSize=13.sp,modifier=Modifier.weight(1f),
+                        maxLines=1,overflow=TextOverflow.Ellipsis)
+                }
+            }
+            LazyColumn(Modifier.fillMaxSize().testTag("cloud:detail"),
+                state=list,contentPadding=PaddingValues(horizontal=18.dp,vertical=12.dp),
+                verticalArrangement=Arrangement.spacedBy(11.dp)){
+                when(currentPane){
+                    Pane.GUIDE->{
+                        item{
+                            if(job.status=="unknown"){
+                                Caption("规划中断，计费结果未知。以下为已保存的内容，未自动重试。",Blue)
+                                Gap(8)
+                            }
+                            val overview=result.brief.overview()
+                            if(job.resultVersion!=null && overview.isNotBlank())Text(overview,fontSize=13.sp,lineHeight=19.sp,color=Sub)
+                            if(job.sensitive || job.imported)
+                                Caption("个人笔记只作体验参考。票价、预约和营业安排请再核对运营方公告。")
+                            if(result.notices.isNotEmpty()){
+                                Row(Modifier.fillMaxWidth().clip(Curve).clickable{expanded=!expanded}
+                                    .background(Tint).heightIn(min=44.dp).padding(horizontal=12.dp,vertical=9.dp),
+                                    verticalAlignment=Alignment.CenterVertically){
+                                    Text("出发前再核对 "+result.notices.size+" 项",Modifier.weight(1f),color=Ink,fontSize=14.sp)
+                                    Caption(if(expanded)"收起" else "查看",Blue)
+                                }
+                                if(expanded)result.notices.forEach{Gap(5);Caption(it)}
+                            }
+                        }
+                        itemsIndexed(blocks,key={i,_->"guide-"+i}){i,block->
+                            GuideParagraph(block,i,state,result.sources)
+                        }
+                        item{
+                            Strip{
+                                Action("复制攻略",Icons.Rounded.ContentCopy){clipboard.setText(AnnotatedString(result.guide))}
+                                if(Pane.SOURCES in panes)Action("查看来源"){switchTo(Pane.SOURCES)}
+                                Action("回到开头"){scope.launch{list.scrollToItem(0)}}
+                            }
+                        }
+                    }
+                    Pane.MAP->{
+                        item{Head(job.displayTitle(vm,"旅行攻略"),21);Caption(result.brief.overview())}
+                        item{CloudOverview(vm,job,result,state)}
+                        item{CloudGallery(vm,job,result)}
+                    }
+                    Pane.SOURCES->{
+                        item{
+                            Head("资料来源",23)
+                            Caption("个人笔记仅作体验参考，营业时间与临时变更以运营方公告为准。")
+                            Gap(9)
+                            if(result.sources.isNotEmpty())Head("攻略引用 · "+result.sources.size,17)
+                            else Caption("这份攻略没有附直接引用的公开网页。")
+                        }
+                        itemsIndexed(result.sources,key={_,s->s.url}){i,source->
+                            val domain=publicSourceHost(source.url).orEmpty()
+                            Menu((i+1).toString()+"  "+source.title,domain.takeUnless{it==source.title}.orEmpty(),
+                                Icons.Rounded.OpenInNew){context.openSource(source.url)}
+                        }
+                        if(result.stationLinks.isNotEmpty()){
+                            item{Menu("地图与场馆参考",result.stationLinks.size.toString()+" 条 · "+
+                                if(stations)"收起" else "查看位置与运营方入口"){stations=!stations}}
+                            if(stations)items(result.stationLinks,key={it.url}){s->
+                                Menu(s.title,publicSourceHost(s.url).orEmpty(),Icons.Rounded.OpenInNew){context.openSource(s.url)}
+                            }
+                        }
+                        if(result.checkedSources.isNotEmpty()){
+                            item{
+                                Menu("检索时查过的页面",result.checkedSources.size.toString()+" 条 · "+
+                                    if(visited)"收起" else "点按展开"){visited=!visited}
+                                if(visited)Caption("这些页面只记录检索范围。攻略没有直接引用，页面内容仍需核实。")
+                            }
+                            if(visited)items(result.checkedSources,key={it.url}){s->
+                                Menu(s.title,publicSourceHost(s.url).orEmpty(),Icons.Rounded.OpenInNew){context.openSource(s.url)}
+                            }
+                        }
+                    }
+                    else->Unit
+                }
+            }
+        }
+    }
+}

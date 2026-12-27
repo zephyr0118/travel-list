@@ -1,0 +1,75 @@
+#!/bin/bash
+# Manual health and rollback check. Read-only. No client credentials are needed.
+set -euo pipefail
+test "$EUID" = 0
+test -f /opt/along-travel/current/travel/service.py
+prefix=${1:-https://140.83.39.23}
+[[ "$prefix" =~ ^https://[A-Za-z0-9.-]+$ ]]
+nginx -t
+date -u
+readlink -e /opt/along-travel/current /opt/along-travel/data
+for role in api planner executor
+do
+    name=along-travel@$role
+    echo "$name"
+    systemctl is-active --quiet "$name"
+    systemctl show -p ActiveState -p MemoryCurrent -p NRestarts "$name"
+done
+probe() {
+    local url="$1" expected="$2" code
+    code=$(curl --max-time 10 --silent --show-error --output /dev/null -w '%{http_code}' "$url")
+    echo "$code $url"
+    test "$code" = "$expected"
+}
+probe "http://127.0.0.1:18783/v1/health" 200
+probe "$prefix/along-travel/v1/health" 200
+probe "$prefix/along-releases/stable.json" 200
+for path in along-travel/v1/plans along-ai/v1/models along-ai/v1/tasks
+do
+    probe "$prefix/$path" 401
+done
+runuser -u along-travel -- /usr/bin/python3 -I -B - <<'PY'
+import shutil
+import sqlite3
+import time
+from contextlib import closing
+from pathlib import Path
+
+base = Path("/var/lib/along-travel")
+dbfile = base / "travel.sqlite3"
+now = int(time.time())
+warnings = []
+with closing(sqlite3.connect(dbfile.as_uri()+"?mode=ro", uri=True, timeout=6)) as db:
+    db.execute("PRAGMA query_only=ON")
+    db.execute("BEGIN")
+    for table in ("plans", "turns"):
+        counts = dict(db.execute("SELECT state,count(*) FROM "+table+" GROUP BY state"))
+        print(table, counts)
+    for role, age in db.execute("SELECT role,?-stamp FROM beats", (now,)):
+        print("heartbeat_seconds", role, age)
+        if age >= 45 or age < -5:
+            warnings.append("heartbeat "+role)
+    print("last_day", dict(db.execute("SELECT state,count(*) FROM plans WHERE updated>=? GROUP BY state", (now-86400,))))
+    # Observe a slow plan without starting a new model request or resetting a lease.
+    for metric, query in {
+        "oldest_queued_seconds":"SELECT ?-min(created) FROM plans WHERE state='queued'",
+        "oldest_activity_seconds":"SELECT ?-min(updated) FROM plans WHERE state='running'",
+        "expired_leases":"SELECT count(*) FROM plans WHERE lease IS NOT NULL AND expires<?",
+    }.items():
+        value=db.execute(query, (now,)).fetchone()[0]
+        print(metric, value or 0)
+        if metric=="expired_leases" and value:
+            warnings.append(metric)
+    done_auth = db.execute("""SELECT count(*) FROM plans WHERE state IN
+        ('completed','failed','unknown','cancelled','partial') AND auth IS NOT NULL""").fetchone()[0]
+    if done_auth:
+        warnings.append("credentials_pending_cleanup")
+    free=shutil.disk_usage(base).free
+    print("free_bytes",free,"db_bytes",dbfile.stat().st_size)
+    if free <= 2*1024**3 or dbfile.stat().st_size >= 4*1024**3:
+        warnings.append("storage")
+if warnings:
+    print("Review", ", ".join(warnings))
+    raise SystemExit(1)
+PY
+echo 'All health checks passed'

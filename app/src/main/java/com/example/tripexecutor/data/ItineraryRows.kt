@@ -22,6 +22,7 @@ internal fun ParsedItem.itineraryRow(
     val start=startTime.takeUnless{alternative}
     val end=endTime.takeUnless{alternative}
     val arrival=arrivalTimezoneId?.takeIf { type==ItemType.TRANSIT || type==ItemType.TRANSPORT }
+    val point=atlasPoint?.takeIf{it.forRow(this,day.primaryCity)}
     val row=ItemEntity(
         id=key,tripId=trip,dayId=day.id.takeUnless{alternative},
         poolState=when{
@@ -30,6 +31,7 @@ internal fun ParsedItem.itineraryRow(
             else->PoolState.SCHEDULED
         },
         type=type,title=title.trim().ifBlank{"未命名项目"},city=city ?: day.primaryCity,
+        latitude=point?.latitude,longitude=point?.longitude,datum=point?.datum,
         sortOrder=order,createdAt=timestamp,updatedAt=timestamp,
         startLocalTime=start,endLocalTime=end,durationMinutes=durationMinutes,
         arrivalTimezoneId=arrival,dateShift=dateShift.takeUnless{alternative},

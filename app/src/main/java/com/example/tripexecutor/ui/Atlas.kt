@@ -16,6 +16,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -85,58 +86,44 @@ val atlas=listOf(
     Spot("青岛","小鱼山公园",55,"登高看红瓦、山坡和海湾怎样相接，适合晴朗的上午。","只到第一个开阔视角也能看海；慢游再看山下街巷。腿脚不便先核对台阶。"),
     Spot("青岛","青岛邮电博物馆",45,"把老建筑与通信器物串起来看，适合栈桥附近短暂停留。","先看外立面细节，能入馆再看邮政用品；闭馆就沿街欣赏建筑。")
 )
-@Composable fun Guide(vm:MainViewModel,b:Book,inline:Boolean=false) {
-    val s=b.stop(vm.focus) ?:return
-    val d=b.day(s.dayId)
-    val stops=b.on(s.dayId)
-    val index=stops.indexOf(s)
-    val next=stops.getOrNull(index+1)
-    val city=s.city ?: d?.primaryCity?.takeIf{s.sourceVisit==null}
-    val saved=s.savedPlace(b.places,city)!=null
-    val read by produceState<List<Exchange>>(emptyList(),s.id,s.title) {
-        value=vm.db.dao().notebooks(b.trip.id).flatMap{it.decode().turns}.filter{it.target==s.id && it.focusName==s.title && it.category=="攻略" && it.answer.isNotBlank()}.sortedByDescending{it.at}
+@Composable fun Guide(
+    vm: MainViewModel, b: Book, inline: Boolean = false,
+    showMap: () -> Unit = { vm.openMap = true; vm.anchor++; vm.toDay() },
+    showNext: (ItemEntity) -> Unit = { vm.select(it.dayId, it.id) },
+) {
+    TraceJourneyPass("guide")
+    val s = b.stop(vm.focus) ?: return
+    var preview by rememberSaveable(s.id, s.durationMinutes, s.editedSteps) { mutableIntStateOf(0) }
+    val next = remember(b, s) { b.nextVisit(s) }
+    val read by produceState<List<Exchange>>(emptyList(), s.id, s.title) {
+        value = withContext(Dispatchers.IO) {
+            vm.db.dao().notebooks(b.trip.id).flatMap { it.decode().turns }
+                .filter { it.target == s.id && it.focusName == s.title && it.category == "攻略" && it.answer.isNotBlank() }
+                .sortedByDescending { it.at }
+        }
     }
-    var pressed by rememberSaveable(s.id){mutableStateOf(false)}
-    LazyColumn(Modifier.fillMaxSize().testTag("guide-scroll"),contentPadding=PaddingValues(start=20.dp,end=20.dp,bottom=38.dp)){
-        item("station/"+s.id) {
-            if(!inline) {
-                Gap(12)
-                Text(s.title,fontWeight=FontWeight.Medium,color=Ink,fontSize=24.sp,lineHeight=30.sp)
-                Gap(12)
-            }
-            Folio(vm,b,s)
-            if(!inline)DetailActions(vm,b,s){vm.edit("stop",s.id)}
-            if(s.face()==StopFace.PLACE) {
-                Menu("编辑地点",icon=Icons.Rounded.Edit){vm.edit("stop",s.id)}
-            } else if(!saved && s.face()!=StopFace.NOTE) {
-                Action("加入收藏",Icons.Rounded.BookmarkBorder,enabled=!pressed){
-                    if(!pressed){
-                        pressed=true
-                        vm.runAction {
-                            try {
-                                vm.repo.newPlace(s.title,null,city,address=s.address,suggestedDuration=s.durationMinutes,
-                                    openingHours=s.openingHoursRaw,priceNote=s.priceNote)
-                                vm.report("已收藏")
-                            } finally {pressed=false}
-                        }
-                    }
+    var more by rememberSaveable(s.id) { mutableStateOf(false) }
+    var note by rememberSaveable(s.id) { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().clipToBounds().testTag("guide-scroll"),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp)) {
+            item("station/" + s.id) {
+                if (!inline) {
+                    Gap(12)
+                    Text(s.title, fontWeight = FontWeight.Bold, color = coal, fontSize = 24.sp, lineHeight = 30.sp)
+                    Gap(12)
                 }
-            } else if(saved) Caption("已收藏")
-            Gap(8)
-        }
-        items(read){t->Head("AI 游览建议",17,Blue);Gap();Text(t.answer,lineHeight=25.sp);Gap()}
-        item {
-            Menu(if(read.isEmpty())"定制深度玩法" else "继续细化玩法","短游与慢游、休息、同行适配",Icons.Rounded.AutoAwesome){
-                vm.studio.open(b.trip.id,s.id,"结合同行人和下一站，给这站一份具体的微攻略。比较45分钟与90分钟的走法、错过什么、休息点和雨备，不确定的入口和开放信息写清核实途径。","攻略")
+                Folio(vm, b, s, showMap, preview) { preview = it }
             }
-            Menu("比较替代地点",icon=Icons.Rounded.SwapHoriz){vm.studio.open(b.trip.id,s.id,"如果不去这里，比较两处顺路替代，先别修改。")}
-            if(next!=null){
-                Line();Gap(15);Head("下一站",18)
-                Menu(next.title,listOfNotNull(next.startLocalTime,b.gapTo(s,next)?.let{"间隔 $it 分"},next.approach?.let{"路上约 $it 分"} ?: "路程待核").joinToString(" · ")){vm.select(next.dayId,next.id)}
+            if (read.isNotEmpty()) item("answers-title") { GuideSubhead("AI 游览建议") }
+            itemsIndexed(read) { i, t ->
+                ArticleParagraph(t.answer, "answer-" + s.id + "-" + i)
+                Gap(12)
             }
-            Menu("查看当天路线",icon=Icons.Rounded.Map){vm.openMap=true;vm.anchor++;vm.toDay()}
-            Menu("添加笔记与照片",icon=Icons.Rounded.Edit){vm.edit("stop",s.id)}
-            Menu("到达和打卡",icon=Icons.Rounded.Flag){vm.locate(s,"跟走")}
+            if (next != null) item("next/" + next.id) { GuideNext(vm, b, s, next, showNext, preview != 0) }
         }
+        if (!inline) DetailActions(vm, b, s) { more = true }
     }
+    if (more) StationTools(vm, b, s, { more = false }) { note = true }
+    if (note) NotePanel(vm, b, s) { note = false }
 }

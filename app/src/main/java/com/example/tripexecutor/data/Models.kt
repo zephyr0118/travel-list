@@ -51,7 +51,23 @@ data class ParsedItem(
     val evidence:List<TravelEvidence> = emptyList(),
     val arrivalHint:String? = null,
     val travelWindow:TravelWindow? = null,
+    // Only the authenticated atlas receipt may fill this. Importing or
+    // restoring model JSON must never create a navigation coordinate.
+    @kotlinx.serialization.Transient val atlasPoint:AtlasPoint? = null,
+    @kotlinx.serialization.Transient val pendingPlace:Boolean = false,
+    @kotlinx.serialization.Transient internal val departurePoint:DeparturePoint? = null,
+    @kotlinx.serialization.Transient internal val siteGuide:SiteGuide? = null,
 )
+
+data class AtlasPoint(val latitude:Double,val longitude:Double,val datum:String,
+    val station:String,val city:String?,val address:String?,val role:String="",
+    val selection:String?=null,val destination:String?=null) {
+    internal fun forRow(item:ParsedItem,town:String?):Boolean =
+        station==item.title && city==(item.city ?: town) && address==item.address &&
+            (destination==null || destination==item.dropoff && item.type in setOf(ItemType.TRANSIT,ItemType.TRANSPORT)) &&
+            datum in setOf("WGS84","GCJ-02") && latitude in -85.0..85.0 && longitude in -180.0..180.0 &&
+            (latitude!=0.0 || longitude!=0.0)
+}
 
 @Serializable
 data class ParsedDay(

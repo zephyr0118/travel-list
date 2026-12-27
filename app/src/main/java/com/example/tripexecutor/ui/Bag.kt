@@ -51,28 +51,30 @@ fun Book.daysLabel():String {
  return "${days.size} 个游览日"+if(shifted)" · 含跨日安排" else " · ${route.size} 站"
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable fun NewMenu(vm:MainViewModel){
- var show by remember{mutableStateOf(false)}
+ var show by rememberSaveable{mutableStateOf(false)}
  val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){it?.let(vm::readGuide)}
- Box(Modifier.heightIn(min=46.dp).clickable{show=true},contentAlignment=Alignment.Center){
-  Row(Modifier.border(1.dp,C.outlineVariant,CircleShape).padding(horizontal=14.dp,vertical=7.dp),verticalAlignment=Alignment.CenterVertically){
+ Box(Modifier.heightIn(min=48.dp).clickable{show=true},contentAlignment=Alignment.Center){
+  Row(Modifier.background(C.primaryContainer,CircleShape).padding(horizontal=14.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
    Icon(Icons.Rounded.Add,null,Modifier.size(18.dp));Space(3);Head("新建",15)
   }
  }
- if(show) Dialog({show=false},DialogProperties(usePlatformDefaultWidth=false)){
-  Box(Modifier.fillMaxSize().clickable(interactionSource=null,indication=null){show=false}.padding(18.dp),contentAlignment=Alignment.TopEnd){
-   Column(verticalArrangement=Arrangement.spacedBy(10.dp),horizontalAlignment=Alignment.End){
-    RoundIcon(Icons.Rounded.Close,"收起",C.surface,Ink,44){show=false}
-    listOf("创建计划" to Icons.Rounded.Add,"识别攻略" to Icons.Rounded.DocumentScanner,"导入文件" to Icons.Rounded.FileOpen).forEachIndexed{i,(name,icon)->
-     val fg=if(i==0)C.surface else Ink
-     Row(Modifier.width(244.dp).clip(CircleShape).background(if(i==0)Ink else C.surface).clickable{
-      show=false
-      when(i){0->vm.newWish();1->vm.newWish(true);else->pick.launch(arrayOf("text/html","application/xhtml+xml","application/octet-stream"))}
-     }.heightIn(min=64.dp).padding(horizontal=24.dp),verticalAlignment=Alignment.CenterVertically){
-      Icon(icon,null,tint=fg);Space(16);Head(name,18,fg);Spacer(Modifier.weight(1f));Icon(Icons.Rounded.NorthEast,null,tint=fg)
-     }
-    }
+ if(show) ModalBottomSheet(onDismissRequest={show=false},containerColor=C.surface,
+    sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)){
+  Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=22.dp)){
+   Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+    Box(Modifier.weight(1f)){Head("开始一趟旅行",22)}
+    IconButton(onClick={show=false}){Icon(Icons.Rounded.Close,"收起",tint=Sub)}
    }
+   Menu("创建计划","告诉沿途想去哪里、和谁一起、玩多久",Icons.Rounded.AutoAwesome){show=false;vm.newWish()}
+   Menu("识别攻略","小红书笔记、分享文字、截图或已选资料",Icons.Rounded.CollectionsBookmark){show=false;vm.newWish(true)}
+   Line()
+   Menu("自己安排","从空白日程开始，随时添加地点",Icons.Rounded.EditCalendar){show=false;vm.go("自己安排")}
+   Menu("导入文件","在本机预览 HTML 旅行手册",Icons.Rounded.FileOpen){
+    show=false;pick.launch(arrayOf("text/html","application/xhtml+xml","application/octet-stream"))
+   }
+   Gap(24)
   }
  }
 }
@@ -174,7 +176,7 @@ fun FieldGuide.ticket(s:ItemEntity)=rail.find{it[2]==s.service && it[1]==s.visit
  var switch by remember{mutableStateOf(false)}
  if(b==null){Column(Modifier.padding(20.dp)){Head("带上第一趟旅行");Menu("创建计划"){vm.newWish()};FileEntry(vm)};return}
  val t=b.trip
- val tickets=remember(b){b.route.filter{it.type==ItemType.TRANSIT && it.status !in listOf(ItemStatus.COMPLETED,ItemStatus.SKIPPED)}}
+ val tickets=remember(b){b.route.filter{it.nextTicket()}}
  val g=remember(t){t.guide()}
  LazyColumn(contentPadding=PaddingValues(horizontal=20.dp,vertical=8.dp)){
   item{
@@ -183,17 +185,12 @@ fun FieldGuide.ticket(s:ItemEntity)=rail.find{it[2]==s.service && it[1]==s.visit
    }
    Caption(t.span());Gap(16)
    tickets.firstOrNull()?.let{s->
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(C.primaryContainer).clickable{vm.locate(s,"详情")}.padding(18.dp)){
-     Caption(listOfNotNull("下一程",b.at(s)?.toLocalDate()?.toString(),s.service,if(s.purchased==true)"已购" else "待核票").joinToString("   ·   "),Blue)
-     Gap(12);Head(s.title,19);Gap(3);Head(s.dayLabel()+(s.startLocalTime ?: "待定")+"   →   "+(b.ticketArrive(s) ?: "到达待核"),18)
-     s.boardingLabel(b.day(s.dayId))?.let{Gap(8);Caption(it,Ink)}
-     g?.ticket(s)?.let{Gap(8);Caption(it[4],Ink)}
-    }
+    DepartureSlip(b,s,g?.ticket(s)?.getOrNull(4)){vm.locate(s,"详情")}
    }
-   Menu("车票、机票与住宿","${tickets.size} 段待出行  ·  ${g?.hot?.size ?: b.route.filter{it.type==ItemType.HOTEL && it.stayWindow().action !in setOf(StayAction.PICKUP,StayAction.DROP,StayAction.CHECK_OUT)}.distinctBy{it.city to it.title}.size} 处住宿",Icons.Rounded.ConfirmationNumber){vm.select(null);vm.go("票宿")}
+   Menu("车票、机票与住宿","${tickets.size} 段待出行  ·  ${g?.hot?.size ?: b.route.filter{it.type==ItemType.HOTEL && it.stayWindow().action !in setOf(StayAction.PICKUP,StayAction.DROP,StayAction.CHECK_OUT)}.distinctBy{it.city to it.title}.size} 处住宿",Icons.Rounded.ConfirmationNumber){vm.go("票宿")}
    g?.night?.forEachIndexed{i,label->Menu("第 ${i+1} 晚",label){b.days.getOrNull(i)?.let{d->b.on(d.id).lastOrNull()?.let{vm.locate(it)}}}}
-   Line();Gap(15);Head("出发前",18)
-   Menu("行李与证件","${b.checks.count{!it.checked}} 项待办",Icons.Rounded.Luggage){vm.go("清单")}
+   Line()
+   PackingStatus(b){vm.go("清单")}
    Strip {
     listOf("证件","确认预约","私人便笺").forEach{l->Action(l,Icons.Rounded.Add){vm.edit("check",seed=mapOf("text" to l))}}
    }
@@ -204,7 +201,15 @@ fun FieldGuide.ticket(s:ItemEntity)=rail.find{it[2]==s.service && it[1]==s.visit
     Menu(c.text,c.notes.orEmpty()){vm.edit("check",c.id)}
    }
   }
-  items(b.route.filter{it.lastEntry!=null || it.fixedLevel==FixedLevel.HARD && it.type!=ItemType.TRANSIT}){s->Menu(s.title,"时间已锁定 · 核对预约"){vm.locate(s,"详情")}}
+  val deadlines=b.route.filter{it.status in setOf(ItemStatus.PLANNED,ItemStatus.ACTIVE) &&
+      (it.lastEntry!=null || it.fixedLevel==FixedLevel.HARD && !it.nextTicket())}
+  if(deadlines.isNotEmpty())item("deadlines"){Gap(12);Line();Gap(16);Head("别错过这些时间",18)}
+  items(deadlines,key={"deadline-"+it.id}){s->
+   val day=b.day(s.dayId)
+   val label=listOfNotNull(day?.let{"第 "+it.dayIndex+" 天"},s.lastEntry?.let{"最晚 "+it+" 入场"} ?:
+       s.startLocalTime?.let{it+" 时间已锁定"} ?: "时间已锁定",s.bookingNote).joinToString("  ·  ")
+   Menu(s.title,label,Icons.Rounded.Schedule){vm.locate(s,"详情")}
+  }
   item{
    Line()
    Menu("旅行费用","预算、实付与汇率",Icons.Rounded.AccountBalanceWallet){vm.go("花费")}

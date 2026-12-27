@@ -43,6 +43,16 @@ class OpenAtlas(private val context: Context) {
     private val prefs = context.getSharedPreferences("atlas_cooldown", 0)
     internal val roads = lines.asStateFlow()
 
+    /** Imported receipts use the exact same WGS84 endpoints and mode as
+     * map and timeline queries. Never replace a newer local measurement. */
+    internal fun acceptPublicRoad(key:RoadKey,route:RouteResult)=synchronized(lines) {
+        val now=System.currentTimeMillis()
+        val old=lines.value[key]
+        if(route.source=="云端 OSM" && now-route.checkedAt in 0L until DAY &&
+            (old==null || old.checkedAt<route.checkedAt) && route.points.size>=2)
+            publish(key,route)
+    }
+
     private fun publish(key: RoadKey, route: RouteResult): RouteResult = synchronized(lines) {
         val next = LinkedHashMap(lines.value)
         next.remove(key)
@@ -193,7 +203,7 @@ class OpenAtlas(private val context: Context) {
         withContext(Dispatchers.IO) {
             pairs[key.hashCode().mod(pairs.size)].withLock {
                 lines.value[key]?.takeIf {
-                    it.source != "OSRM" || System.currentTimeMillis() - it.checkedAt in 0 until DAY
+                    it.source !in setOf("OSRM","云端 OSM") || System.currentTimeMillis() - it.checkedAt in 0 until DAY
                 }?.let { return@withLock it }
                 try { return@withLock osrm(key, true, false) }
                 catch (e: CancellationException) { throw e }

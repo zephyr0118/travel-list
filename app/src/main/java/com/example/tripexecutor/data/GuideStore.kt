@@ -2,6 +2,7 @@ package com.example.tripexecutor.data
 
 import android.content.Context
 import android.graphics.BitmapFactory
+import android.os.StatFs
 import androidx.room.withTransaction
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -68,7 +69,7 @@ suspend fun AppDatabase.installGuide(context:Context,draft:GuideDraft):String {
  try{
   return withTransaction{
    dao().imported(draft.guide.hash)?.let{return@withTransaction it}
-   require(context.filesDir.usableSpace>draft.pictures.values.sumOf{it.size.toLong()}+16L*1024*1024){"空间不足，请先腾出存储空间"}
+   require(StatFs(context.filesDir.absolutePath).availableBytes>draft.pictures.values.sumOf{it.size.toLong()}+16L*1024*1024){"空间不足，请先腾出存储空间"}
    draft.pictures.forEach{(key,data)->context.storePicture(draft.guide.assets.getValue(key),data)?.let{created+=it}}
    dao().upsertTrip(trip)
    dao().upsertDays(days)

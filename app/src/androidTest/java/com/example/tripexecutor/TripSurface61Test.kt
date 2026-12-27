@@ -442,6 +442,7 @@ class TripSurface61Test {
         rule.onNodeWithText("打开地图").assertIsDisplayed()
         check(vm.routeChoice?.end?.id==second.id)
         click("取消")
+        rule.onNodeWithTag("station-more").performClick()
         click("打车")
         rule.onNodeWithText("打车去这里").assertIsDisplayed()
         click("从上一站出发")
@@ -449,6 +450,7 @@ class TripSurface61Test {
         rule.onNode(hasText("打车") and hasAnyAncestor(isDialog())).assertIsDisplayed()
         rule.onNodeWithContentDescription("关闭交通信息").performClick()
         rule.onNodeWithContentDescription("关闭详情").assertIsDisplayed()
+        rule.onNodeWithTag("station-more").performClick()
         val already=book.places.count{it.name==second.title && it.city=="南京"}
         if(already==0) {
             rule.onNodeWithTag("place-bookmark").performClick()
