@@ -1,6 +1,7 @@
 package com.example.tripexecutor
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -55,6 +56,7 @@ class AiCloudProof80Test {
     private var markerUsed=false
     private var started=false
     private var media:File?=null
+    private var originalFlags:Int?=null
 
     @Before fun prepare(){
         Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("aiCloudProof80")=="yes")
@@ -75,6 +77,15 @@ class AiCloudProof80Test {
 
     @After fun release(){
         if(!started)return
+        originalFlags?.let{flags->
+            // An assertion in the shade must not leave SystemUI covering the next activity.
+            try{
+                automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+                SystemClock.sleep(450)
+            }finally{
+                automation.serviceInfo=checkNotNull(automation.serviceInfo).apply{this.flags=flags}
+            }
+        }
         alarm?.let{item->
             ReminderScheduler(context).cancel(item)
             manager.cancel(item.hashCode())
@@ -150,11 +161,28 @@ class AiCloudProof80Test {
             !CloudAlerts.visible && automation.rootInActiveWindow?.packageName?.let{it!=context.packageName}==true
         }
     }
+    // The launcher can stay active underneath the shade. On Android 16 some virtual
+    // SystemUI nodes also expose their text only through the accessibility tree.
     private fun shadeLabel(title:String):AccessibilityNodeInfo?{
-        val root=automation.rootInActiveWindow ?: return null
-        if(root.packageName?.toString()!="com.android.systemui")return null
-        return root.findAccessibilityNodeInfosByText(title)
-            .firstOrNull{it.text?.toString()==title && it.isVisibleToUser}
+        if(Build.VERSION.SDK_INT>=33)automation.clearCache()
+        fun matches(value:CharSequence?)=value?.toString()?.split('\n',',','，','·','•')
+            ?.any{it.trim().trim('\u200e','\u200f')==title}==true
+        fun find(node:AccessibilityNodeInfo):AccessibilityNodeInfo?{
+            if(node.isVisibleToUser && matches(node.text))return node
+            for(i in 0 until node.childCount){
+                val child=node.getChild(i) ?: continue
+                find(child)?.let{return it}
+            }
+            // A collapsed row can merge the title and body into its accessible label.
+            return node.takeIf{it.isVisibleToUser && matches(it.contentDescription)}
+        }
+        val windows=automation.windows.sortedByDescending{it.isFocused || it.isActive}
+        val roots=windows.mapNotNull{it.root}+listOfNotNull(automation.rootInActiveWindow)
+        for(root in roots.distinctBy{it.windowId}){
+            if(root.packageName?.toString()!="com.android.systemui")continue
+            find(root)?.let{return it}
+        }
+        return null
     }
     private fun openShade(title:String,body:String,privatePlan:Boolean){
         fun notification()=manager.activeNotifications.singleOrNull{entry->
@@ -166,13 +194,34 @@ class AiCloudProof80Test {
         check(notice.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()==body)
         check(notice.contentIntent!=null && (notice.flags and Notification.FLAG_AUTO_CANCEL)!=0)
         if(privatePlan)check(notice.visibility==Notification.VISIBILITY_PRIVATE && name !in body)
+        val info=checkNotNull(automation.serviceInfo)
+        originalFlags=info.flags
+        info.flags=info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+            AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+        automation.serviceInfo=info
         check(automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS))
-        awaitSystem("Notification shade is missing the app alert"){shadeLabel(title)!=null}
+        val opened=SystemClock.elapsedRealtime()
+        var reopened=false
+        awaitSystem("Notification shade is missing the app alert"){
+            val label=shadeLabel(title)
+            if(label==null && !reopened && SystemClock.elapsedRealtime()-opened>4500){
+                reopened=true
+                automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+                SystemClock.sleep(550)
+                check(automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS))
+            }
+            label!=null
+        }
     }
     private fun tapNotice(title:String){
-        var action=checkNotNull(shadeLabel(title))
-        while(!action.isClickable)action=checkNotNull(action.parent){"No clickable notification row"}
-        check(action.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        // System notifications can reorder and collapse our row after the screenshot.
+        // Focus the matching node, then resolve its live clickable ancestor again.
+        shadeLabel(title)?.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
+        awaitSystem("No clickable notification row for the expected alert"){
+            var action=shadeLabel(title) ?: return@awaitSystem false
+            while(!action.isClickable)action=action.parent ?: return@awaitSystem false
+            action.isEnabled && action.isVisibleToUser && action.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        }
         awaitSystem("Tapping the notification did not reopen the app"){
             CloudAlerts.visible && automation.rootInActiveWindow?.packageName==context.packageName
         }

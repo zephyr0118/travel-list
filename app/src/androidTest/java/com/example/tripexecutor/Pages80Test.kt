@@ -54,8 +54,12 @@ class Pages80Test:TripScreenFixture("pages80") {
         }
         check(protected())
         visible("保存密钥").assertIsNotEnabled()
+        // Bring the entire action row into the vertical viewport before
+        // scrolling its independent horizontal strip to the delete button.
         rule.onNodeWithContentDescription("助手 API Key").performScrollTo()
-        tap("删除密钥");visible("确定删除个人密钥吗？")
+        visible("地图和公开资料").performScrollTo()
+        visible("删除密钥").performScrollTo().assertIsDisplayed().performClick()
+        visible("确定删除个人密钥吗？").assertIsDisplayed()
         check(protected())
         tap("取消");tap("收起密钥输入")
         check(!protected())
@@ -345,7 +349,14 @@ class Pages80Test:TripScreenFixture("pages80") {
         val wheel=rule.onNodeWithContentDescription("结束小时")
         wheel.assertIsDisplayed()
         for (desired in listOf("10","09")){
-            rule.onNode(hasAnyAncestor(hasContentDescription("结束小时")) and hasText(desired)).performClick()
+            // Start/end wheels expose the same labels. Restrict the tap to
+            // the visible value within the end-hour column, even at 09:00.
+            val bounds=wheel.fetchSemanticsNode().boundsInRoot
+            val options=rule.onAllNodes(hasText(desired) and hasClickAction())
+            val index=options.fetchSemanticsNodes().mapIndexedNotNull { n, node ->
+                n.takeIf { bounds.contains(node.boundsInRoot.center) && !node.boundsInRoot.isEmpty }
+            }.single()
+            options[index].assertIsDisplayed().performClick()
             rule.waitUntil(5000){
                 rule.onAllNodes(hasContentDescription("结束小时") and
                     hasStateDescription(desired.toInt().toString())).fetchSemanticsNodes().isNotEmpty()

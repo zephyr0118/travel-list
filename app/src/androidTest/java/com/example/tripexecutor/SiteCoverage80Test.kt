@@ -126,6 +126,21 @@ class SiteCoverage80Test {
     }
     private fun visible(value:String)=focus(hasText(value,substring=true))
     private fun tap(value:String)=focus(hasText(value)).assertHasClickAction().performClick()
+    private fun tapGuideAction(label:String){
+        val match=hasText(label) and hasClickAction() and hasAnyAncestor(hasTestTag("guide-scroll"))
+        waitFor(match)
+        // The strip only scrolls horizontally. First reveal the actual
+        // button in its containing vertical guide and then inside the strip.
+        tag("guide-scroll").performScrollToNode(match)
+        rule.onNode(match).performScrollTo().assertIsDisplayed().assertIsEnabled()
+            .assertHasClickAction().performClick()
+    }
+    private fun restoreMatching(){
+        // Avoid dispatching a tap through the transient, in-window success
+        // message. Wait for it to leave and then re-resolve the active row.
+        rule.waitUntil(12_000){!exists(hasText("已选用此地点",substring=true))}
+        tapGuideAction("恢复自动匹配")
+    }
     private fun mounted(b:Book,station:ItemEntity=b.items.first(),firstPage:String="详情",compact:Boolean=false){
         rule.runOnUiThread{
             vm.focus=station.id
@@ -212,7 +227,10 @@ class SiteCoverage80Test {
         tag("station-primary").assertTextContains("导航",substring=true)
         val bar=listOf("station-primary","place-bookmark","station-finish","station-more").map{action->
             val node=tag(action).assertIsDisplayed().assertHasClickAction()
-                .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+            // Material IconButton has a 40 dp painted surface inside a
+            // 48 dp touch target. Assert the real hit area of this control.
+            if(action=="station-more")node.assertTouchWidthIsEqualTo(48.dp).assertTouchHeightIsEqualTo(48.dp)
+            else node.assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
             val bounds=node.fetchSemanticsNode().boundsInRoot
             val full=node.fetchSemanticsNode().size
             check(bounds.width>=full.width-1f && bounds.height>=full.height-1f){action+" clipped"}
@@ -389,7 +407,7 @@ class SiteCoverage80Test {
                 }
             }
             shot("pick")
-            tap("恢复自动匹配")
+            restoreMatching()
             rule.waitUntil(15_000){PublicData.choice(ctx,s,s.city)==null && !exists(hasText("当前选用"))}
             focus(hasTestTag("guide-evidence"))
             check(s.latitude==null && s.longitude==null)
@@ -424,7 +442,7 @@ class SiteCoverage80Test {
             rule.waitUntil(15_000){PublicData.choice(ctx,s,s.city)!=null}
             waitFor(hasText("当前选用"))
             check(!exists(hasText("地点资料已变化，请重新选择")))
-            tap("恢复自动匹配")
+            restoreMatching()
             rule.waitUntil(15_000){PublicData.choice(ctx,s,s.city)==null}
         }finally{
             PublicData.choose(ctx,s,s.city,null)
@@ -499,11 +517,14 @@ class SiteCoverage80Test {
         rule.onNodeWithContentDescription("关闭步道").performClick()
         focus(input).performTextReplacement("桃花园")
         waitFor(hasText("✓  桃花园"))
-        tap("选这段，继续走")
+        waitFor(hasText("选这段，继续走"))
+        visible("开放状态、通行限制和无障碍条件")
+        tapGuideAction("选这段，继续走")
         visible("已选 1 段")
+        tag("guide-scroll").performScrollToNode(hasText("撤回上一段"))
         text("撤回上一段").performScrollTo().assertIsDisplayed()
         shot("site-plan")
-        tap("撤回上一段")
+        tapGuideAction("撤回上一段")
         text("已选 1 段",true).assertDoesNotExist()
         focus(input).performTextReplacement("没有此演练地标99887")
         visible("没有符合名称和分类的点位")
