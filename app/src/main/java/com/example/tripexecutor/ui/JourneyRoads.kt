@@ -1,0 +1,305 @@
+package com.example.tripexecutor.ui
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalContext
+import com.example.tripexecutor.data.ItemEntity
+import com.example.tripexecutor.data.ItemType
+import com.example.tripexecutor.domain.StopLayout
+import com.example.tripexecutor.domain.layout
+import com.example.tripexecutor.domain.needsPin
+import com.example.tripexecutor.provider.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.mapNotNull
+
+internal data class LegEvidence(
+    val mode: String,
+    val distanceMeters: Int,
+    val durationMinutes: Int,
+    val isNetworkRoute: Boolean,
+    val checkedAt: Long = 0L,
+    val source: String = "",
+    val startOffset: Int = 0,
+    val endOffset: Int = 0,
+    val stairs: Boolean = false,
+    val slopes: Boolean = false,
+)
+
+/** An intercity ticket may store its departure city in the shared city field.
+ * These are only hints for loading a local index, never station coordinates.
+ * Metro station names can contain distant city names (e.g. a named road). */
+internal fun ItemEntity.ticketCity(name: String?, fallback: String?): String? {
+    if (name.isNullOrBlank()) return null
+    return when (layout()) {
+        StopLayout.RAIL -> CityAtlas.stationCities(name).singleOrNull() ?: CityAtlas.city(city) ?: fallback
+        StopLayout.METRO -> CityAtlas.city(city) ?: fallback ?: CityAtlas.city(name)
+        else -> CityAtlas.city(name) ?: fallback
+    }
+}
+
+/** The incoming road to a ticket is to the departure, never to its drop-off. */
+internal fun ItemEntity.boardingPoint(hint: String?, loaded: List<CitySheet> = emptyList()): GeoPoint? {
+    val name = boarding?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val kind = layout()
+    if (kind == StopLayout.RAIL || kind == StopLayout.METRO) {
+        return CityAtlas.namedPassengerStation(city?.ifBlank { null } ?: hint, name, loaded, metro = kind == StopLayout.METRO)
+            ?.point?.takeIf { it.canPlot() }
+    }
+    val city = CityAtlas.city(name) ?: hint
+    return (CityAtlas.resolve(city, name, loaded)?.point
+        ?: landmarks.singleOrNull { it.city == city && it.name == name }?.point
+        ?: islandSite(city, name))?.takeIf { it.canPlot() }
+}
+
+internal suspend fun loadForRoute(context: Context, cities: List<String?>): List<CitySheet> =
+    withContext(Dispatchers.IO) {
+        cities.filterNotNull().mapNotNull { CityAtlas.city(it) }.distinct().mapNotNull { city ->
+            try {
+                // A city raster can outlive its independent POI and street
+                // name indexes. load refreshes those before returning a cached
+                // raster. A sheet-only hit would silently lose some OSM ways.
+                if (city in CityAtlas.options) CityAtlas.load(context, city)
+                else {
+                    Districts.load(context, city)
+                    null
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { null }
+        }
+    }
+
+internal data class LegRevision(val start: Long, val end: Long)
+
+/** Select the same cities as the actual endpoint lookup. Other stops and
+ * media updates cannot invalidate these coordinates or cancel an open route. */
+@Composable
+internal fun rememberLegRevision(
+    from: ItemEntity, to: ItemEntity, cityFrom: String?, cityTo: String?,
+): LegRevision {
+    val context = LocalContext.current.applicationContext
+    val indexed by CityAtlas.indexed.collectAsState()
+    return key(context, from, to, cityFrom, cityTo, indexed) {
+        val start = remember { from.mapCity() ?: cityFrom }
+        val end = remember { to.mapCity() ?: cityTo }
+        val current = remember {
+            LegRevision(PublicData.choiceRevision(context, from, start), PublicData.choiceRevision(context, to, end))
+        }
+        val changes = remember {
+            combine(PublicData.choiceRevisionFor(context, from, start),
+                PublicData.choiceRevisionFor(context, to, end)) { a, b -> LegRevision(a, b) }
+        }
+        changes.collectAsState(initial = current).value
+    }
+}
+
+private fun RouteResult.summaryFor(road: RoadKey) = LegEvidence(road.mode, distanceMeters, durationMinutes,
+    true, checkedAt, source, startOffset, endOffset, stairs, slopes)
+
+/** Holding an evidence summary for a visible row costs no geometry. Eviction
+ * from the shared point cache is not a revocation of the measured road. A
+ * changed endpoint, mode or visit disposes this subscription and its value. */
+internal fun Flow<Map<RoadKey, RouteResult>>.legSummaries(road: RoadKey): Flow<LegEvidence> =
+    mapNotNull { routes -> routes[road]?.summaryFor(road) }.distinctUntilChanged()
+
+private const val ROAD_DAY = 86_400_000L
+private fun LegEvidence.available(now: Long) = isNetworkRoute &&
+    (source != "OSRM" || now - checkedAt in 0L until ROAD_DAY)
+
+internal data class RoadSnapshot(
+    val geometry: Map<RoadKey, RouteResult>,
+    val evidence: Map<RoadKey, LegEvidence>,
+    val expiresAt: Long?,
+)
+
+/** Keep the small measurements for this itinerary even when the geometry of
+ * an earlier day drops out of the shared point cache. Only available geometry
+ * may draw a solid route. Switching gates, direction or mode changes the key. */
+internal fun roadSnapshot(
+    required: Set<RoadKey>, published: Map<RoadKey, RouteResult>,
+    retained: Map<RoadKey, LegEvidence>, now: Long,
+): RoadSnapshot {
+    val geometry = LinkedHashMap<RoadKey, RouteResult>()
+    val evidence = LinkedHashMap<RoadKey, LegEvidence>()
+    var earliest: Long? = null
+    for (road in required) {
+        val result = published[road]
+        val summary = result?.summaryFor(road) ?: retained[road] ?: continue
+        if (!summary.available(now) || summary.mode != road.mode) continue
+        if (result != null) geometry[road] = result
+        evidence[road] = summary
+        if (summary.source == "OSRM") earliest = minOf(earliest ?: Long.MAX_VALUE, summary.checkedAt + ROAD_DAY)
+    }
+    return RoadSnapshot(geometry, evidence, earliest)
+}
+
+@Composable
+internal fun rememberMapRoads(
+    vm: MainViewModel, lines: List<MapLine>, complete: Boolean, overview: Boolean,
+): RoadSnapshot {
+    val required = remember(lines) { lines.mapNotNullTo(linkedSetOf()) { it.road } }
+    val all = vm.openAtlas.roads.collectAsState()
+    val published by remember(required, all) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            val routes = all.value
+            required.mapNotNull { key -> routes[key]?.let { key to it } }.toMap()
+        }
+    }
+    val measured = remember { mutableStateMapOf<RoadKey, LegEvidence>() }
+    val retained = measured.toMap()
+    var expiryCheck by remember { mutableLongStateOf(0L) }
+    val frame = remember(required, published, retained, expiryCheck) {
+        roadSnapshot(required, published, retained, System.currentTimeMillis())
+    }
+    LaunchedEffect(frame.expiresAt) {
+        val expiry = frame.expiresAt ?: return@LaunchedEffect
+        delay((expiry - System.currentTimeMillis()).coerceAtLeast(1L))
+        expiryCheck++
+    }
+    if (overview) {
+        // A manually requested route can arrive after the cache-only pass.
+        LaunchedEffect(required, frame.evidence) {
+            val now = System.currentTimeMillis()
+            measured.filterNot { it.key in required && it.value.available(now) }.keys.forEach { measured.remove(it) }
+            for ((key, value) in frame.evidence) if (measured[key] != value) measured[key] = value
+        }
+    }
+    val examined = remember { mutableSetOf<RoadKey>() }
+    LaunchedEffect(required, complete) {
+        if (complete) {
+            examined.retainAll(required)
+            for (road in required) {
+                ensureActive()
+                if (road in examined) continue
+                // This pass cannot open a connection. Reading the result here
+                // also covers publications skipped by a conflated StateFlow.
+                val result = vm.openAtlas.suggest(road, publicPair = false, allowRemote = false)
+                if (overview && result != null) measured[road] = result.summaryFor(road)
+                examined.add(road)
+            }
+        }
+    }
+    return frame
+}
+
+private data class LegQuery(val road: RoadKey, val origin: String?, val destination: String?)
+
+/** A per-trip selection may be a perfectly valid public gate, but the
+ * traveller chose it privately. It can still use local evidence and the
+ * explicit route dialog. Reject stale keys even if a choice was undone. */
+internal fun ItemEntity.canShareRoadPoint(context: Context, hint: String?, version: Long): Boolean =
+    eligibleForAutomaticRouting(hint) && PublicData.choice(context, this, hint) == null &&
+        PublicData.choiceRevision(context, this, hint) == version
+
+/** For this narrow case confirmedPoint can only have matched a city
+ * embedded in the title, or a private choice retained from an earlier
+ * index. Addresses can resolve a legacy point, so never shortcut them. */
+internal fun ItemEntity.needsRoadHint(hint: String?): Boolean =
+    hint.isNullOrBlank() && city.isNullOrBlank() && latitude == null && longitude == null &&
+        boarding == null && dropoff == null && address == null && '→' !in title &&
+        type != ItemType.TRANSIT && type != ItemType.TRANSPORT
+
+internal fun ItemEntity.namesRoadCity(): Boolean {
+    if (mapCity() != null) return true
+    val cleaned = title.cleanPlace()
+    return cleaned != title.trim() && CityAtlas.city(cleaned) != null
+}
+
+@Composable
+private fun hasRoadHint(context: Context, item: ItemEntity, hint: String?, indexed: Boolean): Boolean {
+    val found by key(context, item, hint, indexed) {
+        produceState(false) {
+            // Neither loading preferences nor deriving geography keys should
+            // block a frame while scrolling over a long unlocated import.
+            withContext(Dispatchers.Default) {
+                if (item.namesRoadCity()) value = true
+                else PublicData.choiceRevisionFor(context, item, hint).collect {
+                    value = PublicData.choice(context, item, hint) != null
+                }
+            }
+        }
+    }
+    return found
+}
+
+@Composable
+internal fun rememberLeg(
+    vm: MainViewModel,
+    from: ItemEntity,
+    to: ItemEntity,
+    cityFrom: String?,
+    cityTo: String?,
+): LegEvidence? {
+    if (from.tripId != to.tripId || from.dayId == null || from.dayId != to.dayId || from.id == to.id ||
+        !from.needsPin() || !to.needsPin() || to.arrivalRoad() == null) return null
+    val ctx = vm.context.applicationContext
+    val indexed by CityAtlas.indexed.collectAsState()
+    if (from.needsRoadHint(cityFrom) && !hasRoadHint(ctx, from, cityFrom, indexed)) return null
+    if (to.needsRoadHint(cityTo) && !hasRoadHint(ctx, to, cityTo, indexed)) return null
+    val rev = rememberLegRevision(from, to, cityFrom, cityTo)
+    var enabled by remember(ctx) { mutableStateOf(ctx.autoRoutesEnabled()) }
+    DisposableEffect(ctx) {
+        val prefs = ctx.getSharedPreferences("layers04", 0)
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, name ->
+            if (name == "routes61" || name == null) enabled = ctx.autoRoutesEnabled()
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    // New city aliases can change the resolved endpoints even if no
+    // per-place revision changed. Dispose the earlier query immediately.
+    val query by key(from, to, cityFrom, cityTo, rev, indexed) {
+        produceState<LegQuery?>(null) {
+            value = withContext(Dispatchers.Default) {
+                val cityA = from.mapCity() ?: cityFrom
+                val cityB = to.mapCity() ?: cityTo
+                val sheets = loadForRoute(ctx, listOf(cityA, cityB, to.ticketCity(to.boarding, cityTo)))
+                val a = from.confirmedPoint(ctx, cityA, sheets)
+                val b = if (to.boarding != null) to.boardingPoint(cityTo, sheets) else to.confirmedPoint(ctx, cityB, sheets)
+                val road = roadKey(from, to, a, b) ?: return@withContext null
+                val area = from.isAreaMarker(ctx, cityA, sheets) ||
+                    (to.boarding == null && to.isAreaMarker(ctx, cityB, sheets))
+                if (area) return@withContext null
+                LegQuery(road, cityA, cityB)
+            }
+        }
+    }
+    val current = query ?: return null
+    val road = current.road
+    LaunchedEffect(current, enabled, rev, from, to) {
+        val local = vm.openAtlas.suggest(road, publicPair = false, allowRemote = false)
+        if (local == null && enabled) {
+            // Scrolling past a row does not start another lookup. Validate
+            // both sources at send time, after the local route and delay.
+            delay(450)
+            val public = withContext(Dispatchers.Default) {
+                from.canShareRoadPoint(ctx, current.origin, rev.start) &&
+                    to.canShareRoadPoint(ctx, current.destination, rev.end)
+            }
+            if (public) vm.openAtlas.suggest(road, publicPair = true, allowRemote = true)
+        }
+    }
+    // Manual requests, the AI and the map all publish into the same exact
+    // endpoint/profile key. Unrelated route updates do not invalidate this row.
+    val route by key(road) {
+        remember { vm.openAtlas.roads.legSummaries(road) }.collectAsState(initial = null)
+    }
+    val result = route ?: return null
+    if (result.source != "OSRM") return result
+    val live by key(road, result.checkedAt) {
+        produceState(result.available(System.currentTimeMillis())) {
+            if (value) {
+                delay((result.checkedAt + ROAD_DAY - System.currentTimeMillis()).coerceAtLeast(1L))
+                value = false
+            }
+        }
+    }
+    return result.takeIf { live }
+}

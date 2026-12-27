@@ -6,6 +6,8 @@ import com.example.tripexecutor.data.FixedLevel
 import com.example.tripexecutor.data.ItemEntity
 import com.example.tripexecutor.data.ItemStatus
 import com.example.tripexecutor.data.ItemType
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.time.Duration
 import java.time.LocalDateTime
 import java.time.LocalDate
@@ -21,6 +23,8 @@ data class TripSummary(
     val expectedBaseMinor: Long, val actualBaseMinor: Long,
     val dailyCompletion: Map<Int, Pair<Int, Int>> = emptyMap(),
     val executionDeviationMinutes: Long? = null,
+    val unconvertedExpected: Set<String> = emptySet(),
+    val unconvertedActual: Set<String> = emptySet(),
 )
 
 class SummaryCalculator @Inject constructor() {
@@ -29,8 +33,28 @@ class SummaryCalculator @Inject constructor() {
         val completed = countable.count { it.status == ItemStatus.COMPLETED }; val skipped = countable.count { it.status == ItemStatus.SKIPPED }
         val expected = items.filter { it.dayId!=null }.mapNotNull { i -> i.expectedCostMinor?.let { (i.currency ?: base) to it } }.groupingBy { it.first }.fold(0L) { acc, pair -> acc + pair.second }
         val actual = items.mapNotNull { i -> i.actualCostMinor?.let { (i.currency ?: base) to it } }.groupingBy { it.first }.fold(0L) { acc, pair -> acc + pair.second }
-        val rateMap = rates.filter { it.toCurrency==base }.associate { it.fromCurrency to it.rate }
-        fun baseTotal(values: Map<String, Long>) = values.entries.sumOf { (currency, minor) -> if (currency == base) minor else (minor * (rateMap[currency] ?: 0.0)).toLong() }
+        val rateMap = rates.filter { it.toCurrency==base && it.rate.isFinite() && it.rate>0 }
+            .associate { it.fromCurrency to BigDecimal.valueOf(it.rate) }
+        // Convert each currency subtotal once. The database has always used
+        // hundredths for every currency, even when its display precision differs.
+        fun baseTotal(values: Map<String, Long>): Pair<Long,Set<String>> {
+            val unresolved=linkedSetOf<String>()
+            var result=values[base] ?: 0L
+            for((currency,amount) in values) {
+                if(currency==base || amount==0L)continue
+                val rate=rateMap[currency]
+                val converted=rate?.let {
+                    try {
+                        val value=BigDecimal.valueOf(amount).multiply(it).setScale(0,RoundingMode.HALF_UP)
+                        Math.addExact(result,value.longValueExact())
+                    }catch(_:ArithmeticException){ null }
+                }
+                if(converted==null)unresolved.add(currency) else result=converted
+            }
+            return result to unresolved
+        }
+        val (estimate,unpriced)=baseTotal(expected)
+        val (spent,unconverted)=baseTotal(actual)
         val daysById = days.associateBy { it.id }
         val daily = countable.groupBy { it.dayId }.mapNotNull { (dayId, values) -> daysById[dayId]?.dayIndex?.let { it to (values.count { item -> item.status == ItemStatus.COMPLETED } to values.size) } }.toMap()
         val deviations = countable.mapNotNull { item ->
@@ -40,7 +64,8 @@ class SummaryCalculator @Inject constructor() {
         return TripSummary(countable.size, completed, skipped, if (countable.isEmpty()) 0 else completed * 100 / countable.size,
             countable.count { it.type in setOf(ItemType.TRANSIT, ItemType.TRANSPORT) },
             countable.filter { it.status == ItemStatus.COMPLETED }.mapNotNull { it.city }.distinct().size,
-            items.sumOf { it.durationMinutes ?: 0 }, expected, actual, baseTotal(expected), baseTotal(actual), daily, deviations.takeIf { it.isNotEmpty() }?.sum())
+            items.sumOf { it.durationMinutes ?: 0 }, expected, actual, estimate, spent, daily,
+            deviations.takeIf { it.isNotEmpty() }?.sum(), unpriced, unconverted)
     }
 }
 
@@ -80,7 +105,7 @@ data class OptimizationResult(val orderedIds: List<String>, val estimatedSavingM
 
 class DayOptimizer @Inject constructor() {
     fun optimize(items: List<ItemEntity>): OptimizationResult {
-        val movable = items.filter { it.fixedLevel == FixedLevel.FLEXIBLE && !it.protected() && it.latitude!=null && it.longitude!=null && it.type !in setOf(ItemType.TRANSIT,ItemType.HOTEL) }
+        val movable = items.filter { it.fixedLevel == FixedLevel.FLEXIBLE && !it.protected() && it.actualCostMinor==null && it.latitude!=null && it.longitude!=null && it.type !in setOf(ItemType.TRANSIT,ItemType.HOTEL) }
         if (items.count { it.latitude != null && it.longitude != null } < 2 || movable.isEmpty()) return OptimizationResult(items.map { it.id }, 0, true, "坐标不足或没有 Flexible 项目，无法产生虚假精确路线；请先补充至少两个地点坐标")
         val hardPositions = items.mapIndexedNotNull { index, item -> index.takeIf { item !in movable }?.let { it to item } }.toMap()
         val available = movable.toMutableList(); val result = MutableList<ItemEntity?>(items.size) { null }

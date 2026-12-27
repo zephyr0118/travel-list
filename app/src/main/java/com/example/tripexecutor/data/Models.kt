@@ -30,6 +30,27 @@ data class ParsedItem(
     val selected: Boolean = confidence != Confidence.LOW,
     val city:String?=null,
     val guidance:List<Beat> = emptyList(),
+    val boarding:String? = null,
+    val dropoff:String? = null,
+    val service:String? = null,
+    val gate:Int? = null,
+    val extraMinutes:Int? = null,
+    val lastEntry:String? = null,
+    val closingTime:String? = null,
+    val subtype:String? = null,
+    val address:String? = null,
+    val openingHoursRaw:String? = null,
+    val priceNote:String? = null,
+    val placeHints:List<String> = emptyList(),
+    val timezoneId:String? = null,
+    val currency:String? = null,
+    val arrivalTimezoneId:String? = null,
+    val dateShift:Int? = null,
+    val bookingNote:String? = null,
+    val entranceNote:String? = null,
+    val evidence:List<TravelEvidence> = emptyList(),
+    val arrivalHint:String? = null,
+    val travelWindow:TravelWindow? = null,
 )
 
 @Serializable
@@ -38,6 +59,7 @@ data class ParsedDay(
     val date: String? = null,
     val city: String? = null,
     val items: List<ParsedItem>,
+    val timezoneId:String? = null,
 )
 
 @Serializable

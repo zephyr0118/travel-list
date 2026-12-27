@@ -1,0 +1,31 @@
+{
+  "bytes": 1676181285,
+  "files": {
+    "overview.atlas": "367df1aafe9325124ef2b2977d2ac3ffe94421fd6746a7f368518bdda3fc799e",
+    "tiles.atlas": "29d17e92f86b36a5abfd6da07ee23d7daa58ce8474ad460540b1f3089965a86d",
+    "tiles.idx": "f9acf50e4a8150227c0c2de7da8140b6e9ce96cdc4d576301481a598d1aefe52"
+  },
+  "legacyBounds": {
+    "fujian.bin": [
+      0.8215735554695129,
+      0.4177762269973755,
+      0.835342288017273,
+      0.4327150285243988
+    ],
+    "hainan.bin": [
+      0.8017018437385559,
+      0.4427841007709503,
+      0.8090935945510864,
+      0.4486914575099945
+    ]
+  },
+  "license": "© OpenStreetMap contributors, ODbL 1.0",
+  "licenseUrl": "https://opendatacommons.org/licenses/odbl/1-0/",
+  "md5": "ce1816f3ac813e4eba271d86c9825edd",
+  "preset": "balanced",
+  "sha256": "4e8717ff78b8676f526e86797587ec25397da69e45c45bfabce41e1c3d878da6",
+  "source": "https://download.geofabrik.de/asia/china/china-261225.osm.pbf",
+  "sourceLastModifiedUtc": "2026-12-25T23:35:17Z",
+  "tiles": 15945,
+  "version": "2026-12-25T21:21:35Z"
+}

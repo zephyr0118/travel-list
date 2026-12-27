@@ -36,18 +36,33 @@ private val seaHall=VisitSource("中国（海南）南海博物馆 · 展览报�
     "若华光礁Ⅰ号相关展览仍开放，按导览看船板与货物的位置关系，否则在原展区休息。",
     "放弃其他专题，按指示返回寄存处，确认司机接人位置。")
 
-fun ItemEntity.visitSource(hint:String?):VisitSource?{
-    val town=city?.ifBlank{null} ?: hint
-    return when{
-        title=="晋祠" && town?.removeSuffix("市")=="太原"->walks["太原|晋祠博物馆"]
-        title=="山西考古博物馆" && town?.removeSuffix("市")=="太原"->walks["太原|文庙"]
-        title=="开元寺古船陈列馆" && town?.removeSuffix("市")=="泉州"->walks["泉州|开元寺古船馆"]
-        title in listOf("苏州博物馆","苏州博物馆本馆","苏州博物馆（本馆）") && (town.isNullOrBlank() || "苏州" in town)->mainHall
-        title in listOf("苏州博物馆西馆","苏州博物馆（西馆）") && (town.isNullOrBlank() || "苏州" in town)->westHall
-        title=="南海博物馆看展" && visit()?.dest?.contains("南海博物馆")==true && "海南" in address.orEmpty()->seaHall
-        title in listOf("中国（海南）南海博物馆","中国海南南海博物馆") || title=="南海博物馆" && town in setOf("琼海","琼海市","海南","潭门")->seaHall
-        else->walks[town?.removeSuffix("市").orEmpty()+"|"+title.removePrefix(town?.removeSuffix("市").orEmpty())]
+private val sourceNames by lazy {
+    buildMap {
+        putAll(walks)
+        listOf("苏州博物馆","苏州博物馆本馆","苏州博物馆（本馆）").forEach{put("苏州|"+it,mainHall)}
+        listOf("苏州博物馆西馆","苏州博物馆（西馆）").forEach{put("苏州|"+it,westHall)}
+        listOf("中国（海南）南海博物馆","中国海南南海博物馆","南海博物馆").forEach{put("琼海|"+it,seaHall)}
+        for((alt,key) in mapOf("太原|晋祠" to "太原|晋祠博物馆","太原|山西考古博物馆" to "太原|文庙",
+            "泉州|开元寺古船陈列馆" to "泉州|开元寺古船馆"))walks[key]?.let{put(alt,it)}
     }
+}
+internal fun curatedPlaces(town:String):List<Pair<String,VisitSource>> =
+    sourceNames.filterKeys{it.startsWith("$town|")}.map{it.key.substringAfter('|') to it.value}.distinctBy{it.second}
+
+fun ItemEntity.visitSource(hint:String?):VisitSource? {
+    val town=(city?.ifBlank{null} ?: hint)?.trim()?.removeSuffix("市")
+    val names=listOfNotNull(title.trim(),visit()?.dest?.trim()?.takeIf{it.isNotEmpty()}).distinct()
+    if(!town.isNullOrBlank()) for(name in names){
+        sourceNames["$town|$name"]?.let{return it}
+        sourceNames[town+"|"+name.removePrefix(town)]?.let{return it}
+    }
+    // Require the full city-qualified title when a city was not supplied.
+    return if(town.isNullOrBlank())sourceNames.entries.firstOrNull{(key,_)->
+        val cityName=key.substringBefore("|")
+        val place=key.substringAfter("|")
+        val full=if(place.startsWith(cityName))place else cityName+place
+        full==title
+    }?.value else null
 }
 
 private const val maritime="https://www.quanzhou.gov.cn/lyb/lysy/bwgq/201510/t20151025_176955.htm"

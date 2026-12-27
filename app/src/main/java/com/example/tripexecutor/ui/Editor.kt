@@ -69,14 +69,24 @@ import java.io.File
             if(e.kind=="trip") { values["coverValue"]=it.toString();values["coverType"]="PHOTO" } else values["photoUri"]=it.toString()
         }.onFailure {vm.report("无法保留访问权限，请换一张照片")} }
     }
-    val scope=rememberCoroutineScope()
-    var matches by remember { mutableStateOf(emptyList<PlaceResult>()) }
+    var pickedPoint by rememberSaveable { mutableStateOf(false) }
     fun v(k:String)=values[k].orEmpty()
+    val moneyInputs=rememberSaveable(saver=mapSaver(
+        save={map:SnapshotStateMap<String,String> -> map.toMap()},
+        restore={map->mutableStateMapOf<String,String>().apply {map.forEach{(k,v)->put(k,v as String)}}}
+    )) { mutableStateMapOf<String,String>() }
+    val moneyUnit=v(if(e.kind=="trip")"baseCurrency" else "currency").trim().uppercase()
+        .ifBlank { b?.trip?.baseCurrency ?: "CNY" }
+    fun amount(key:String,raw:String):Long? {
+        val prior=initial[key]?.toLongOrNull()
+        if(prior!=null && raw==moneyAmount(prior,moneyUnit))return prior
+        return moneyMinor(raw,moneyUnit)?.takeIf{it in 0L..1000000000000L}
+    }
     @Composable fun field(k:String) {
         val money=k.endsWith("Minor")
         val num=money || k in listOf("durationMinutes","minDurationMinutes","nights","people","extraMinutes","approach","gate","reminderMinutesBefore","suggestedDurationMinutes")
-        var display by remember(k) { mutableStateOf(if(money) v(k).toBigDecimalOrNull()?.movePointLeft(2)?.toPlainString().orEmpty() else v(k)) }
-        val hint=when(k) { "startLocalTime","lastEntry","closingTime" -> "  HH:mm";"date","startDate","endDate" -> "  YYYY-MM-DD";"timezoneId","defaultTimezoneId" -> "  Asia/Shanghai";else -> if(money) "（主单位）" else "" }
+        val display=if(money)moneyInputs[k] ?: v(k).toLongOrNull()?.let { moneyAmount(it,moneyUnit) }.orEmpty() else v(k)
+        val hint=when(k) { "startLocalTime","lastEntry","closingTime" -> "  HH:mm";"date","startDate","endDate" -> "  YYYY-MM-DD";"timezoneId","defaultTimezoneId","arrivalTimezoneId" -> "  Asia/Shanghai";else -> if(money) "（$moneyUnit）" else "" }
         if(k in listOf("date","startDate","endDate")){
             Row(verticalAlignment=Alignment.CenterVertically){
                 Box(Modifier.weight(1f)){ Field(v(k),fields[k] ?: k){values[k]=it} }
@@ -84,16 +94,34 @@ import java.io.File
             }
             return
         }
-        Field(if(money) display else v(k),(fields[k] ?: k)+hint,if(k=="notes") 3 else 1,numeric=num) {
-            display=it
+        Field(display,(fields[k] ?: k)+hint,if(k=="notes") 3 else 1,numeric=num) {
+            if(money)moneyInputs[k]=it
+            if (pickedPoint && it != v(k) && values.forgetPickedPoint(k)) pickedPoint = false
             if(e.kind=="stop" && k=="title" && e.id.isBlank() && v("type").isBlank() && Regex("面馆|餐厅|早餐|午饭|午餐|晚餐|小吃").containsMatchIn(it))values["type"]="FOOD"
-            values[k]=if(money && it.isNotBlank()) runCatching { it.toBigDecimal().movePointRight(2).longValueExact().toString() }.getOrDefault("无效金额") else it
+            if(!money) values[k]=if(k=="currency" || k=="baseCurrency")it.trim().uppercase() else it
+        }
+        if(money && display.isNotBlank() && amount(k,display)==null){
+            val digits=runCatching{minorUnitDigits(moneyUnit)}.getOrNull()
+            Caption(when {
+                digits==null->"请核对币种代码"
+                digits==0->"$moneyUnit 请填写非负整数"
+                digits>2->"金额最多保留两位小数，完整报价可写入票价备注"
+                else->"请核对金额，最多保留 $digits 位小数"
+            },C.error)
         }
     }
     @Composable fun many(keys:String)=keys.split(" ").forEach { field(it) }
     fun save() {
         if (b!=entryBook) { vm.report("资料已变化，请返回后重开编辑");return }
-        val changes=values.filter { (k,value) -> value!=existing?.str(k).orEmpty() }
+        for((key,raw) in moneyInputs) {
+            val cents=amount(key,raw)
+            if(raw.isNotBlank() && cents==null){
+                vm.report("请核对${fields[key]}的金额和币种 $moneyUnit")
+                return
+            }
+            values[key]=cents?.toString().orEmpty()
+        }
+        val changes=values.filter { (k,value) -> value!=existing?.str(k).orEmpty() }.withPickedPoint(values, pickedPoint)
         if(e.kind=="place" && b==null) {
             vm.runAction {
                 require(v("name").isNotBlank())
@@ -106,9 +134,9 @@ import java.io.File
         }
         if(b==null || changes.isEmpty()) {vm.back();return}
         if(!changes["reminderMinutesBefore"].isNullOrEmpty() && android.os.Build.VERSION.SDK_INT>=33) ask.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-        val ops=runCatching { b.expandDates(listOf(Op(e.kind,e.id,changes))) }
+        val ops=runCatching { b.preserveExpenseUnits(b.expandDates(listOf(Op(e.kind,e.id,changes)))) }
             .getOrElse { return vm.report("请核对日期，使用 YYYY-MM-DD") }
-        vm.change(b,ops,b.stop(e.id)?.protected()==true || ops.size>1 || e.kind=="day" && e.id.isNotEmpty()) {
+        vm.change(b,ops,b.stop(e.id)?.protected()==true || b.stop(e.id)?.actualCostMinor!=null && "currency" in changes || "baseCurrency" in changes || ops.size>1 || e.kind=="day" && e.id.isNotEmpty()) {
             vm.back()
             if(e.kind=="stop" && "dayId" in changes) vm.select(v("dayId").ifBlank { null },e.id.ifBlank { null })
         }
@@ -125,6 +153,8 @@ import java.io.File
                     many("startDate endDate defaultTimezoneId")
                     Band(Icons.Rounded.Group,"同行与偏好")
                     many("people pace theme preferences budgetMinor baseCurrency")
+                    if(!v("baseCurrency").isBlank() && v("baseCurrency")!=b?.trip?.baseCurrency)
+                        Caption("已有项目保留原币金额。请按新币种填写预算并核对汇率。",C.error)
                 }
                 "day" -> {
                     many("primaryCity title date timezoneId")
@@ -167,6 +197,10 @@ import java.io.File
                             Head("车票与衔接",18); field("service")
                             Options(mapOf("" to "待核实","false" to "未买","true" to "已购票"),v("purchased")) { values["purchased"]=it }
                             many("boarding dropoff approach gate extraMinutes")
+                            if(details || v("arrivalTimezoneId").isNotBlank()){
+                                many("timezoneId arrivalTimezoneId")
+                                Caption("前一项为出发时区。跨时区时，请填写到达地时区与实际历时，出发和到达各按当地时间显示。")
+                            }
                         }
                         if(details)field("section")
                     }
@@ -174,35 +208,31 @@ import java.io.File
                     Band(Icons.Rounded.Place,"地点与入口")
                     many("city address")
                     if(e.kind=="stop") {
-                        var osm by remember{mutableStateOf(false)}
-                        var searching by remember{mutableStateOf(false)}
-                        Caption("点击查询将发送地名和城市给所选服务。核对分店、城市后选择。")
-                        Action(if(searching)"查找中" else "用 OpenStreetMap 搜索",Icons.Rounded.Search,enabled=!searching && v("title").isNotBlank()){
-                            searching=true;osm=true
-                            scope.launch {
-                                runCatching{vm.openAtlas.find(v("title")+" "+v("city"))}.onSuccess{
-                                    matches=it
-                                    if(it.isEmpty())vm.report("没有匹配，请更换关键词")
-                                }.onFailure{vm.report("检索暂不可用")}
-                                searching=false
-                            }
-                        }
-                        Caption("© OpenStreetMap contributors · Nominatim")
-                        Action("用高德搜索地点",Icons.Rounded.Search) {
-                            scope.launch {
-                                osm=false;vm.maps.searchPlace(v("title"),v("city")).onSuccess { matches=it;if(it.isEmpty())vm.report("没有匹配地点，请补充城市") }.onFailure {vm.report("搜索不可用，请手动填写地址")}
-                            }
-                        }
-                        matches.forEach { p -> Menu(p.name,p.address.orEmpty()) {
-                            values["title"]=p.name;values["address"]=p.address.orEmpty()
-                            p.point?.let { values["latitude"]=it.latitude.toString();values["longitude"]=it.longitude.toString();values["datum"]=if(osm)"WGS84" else "GCJ-02" }
-                            matches=emptyList()
-                        } }
+                        val city = v("city").ifBlank { b?.day(v("dayId"))?.primaryCity.orEmpty() }
+                        EditorMapLookup(v("title"), city, v("address"),
+                            values.displayedDatum(initial, pickedPoint),
+                            search = { source, name, town ->
+                                when (source) {
+                                    MapSearchSource.OSM -> vm.openAtlas.find((name + " " + town).trim())
+                                    MapSearchSource.AMAP -> vm.maps.searchPlace(name, town).getOrThrow()
+                                }
+                            }, choose = { place ->
+                                values.putAll(place.editorFields())
+                                pickedPoint = true
+                            }, clear = {
+                                values["latitude"] = ""
+                                values["longitude"] = ""
+                                values["datum"] = ""
+                                pickedPoint = false
+                            })
                         if(v("type") !in listOf("TRANSIT","TRANSPORT")) many("boarding dropoff approach")
+                        many("entranceNote bookingNote")
+                        Caption("记录实际入口和预约规则，购票状态请单独填写。")
                         Band(Icons.Rounded.Notifications,"费用与提醒")
                         many("expectedCostMinor actualCostMinor currency payer reminderMinutesBefore")
                         Caption("留空关闭提醒。需设置日期、时区与开始时间，系统可能延后通知。")
-                        many("minDurationMinutes timezoneId")
+                        field("minDurationMinutes")
+                        if(v("type") !in listOf("TRANSIT","TRANSPORT"))field("timezoneId")
                     } else { many("notes suggestedDurationMinutes sourceType sourceText") }
                     many("openingHoursRaw lastEntry closingTime localName countryCode priceNote")
                     }
@@ -265,7 +295,7 @@ import java.io.File
         }
         items(candidates,key={it.id}) { p ->
             Row(Modifier.fillMaxWidth().clickable {if(batch){if(p.id in chosen)chosen.remove(p.id)else chosen.add(p.id)}else item=if(item==p)null else p}.padding(vertical=9.dp),verticalAlignment=Alignment.CenterVertically) {
-                Picture(scene(p.name,region=p.city.orEmpty()),Modifier.size(104.dp,88.dp).clip(Curve))
+                Stamp(ItemType.SIGHTSEEING,p.name,size=76,city=p.city)
                 Space(14)
                 Column(Modifier.weight(1f)){Head(p.name,17);Caption(listOfNotNull(p.city,p.address,p.tags).joinToString("  "))}
                 if(batch)Checkbox(p.id in chosen,null)else Icon(if(p==item)Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,null,tint=Sub)
@@ -324,23 +354,12 @@ import java.io.File
                         Picture(t.art(),Modifier.fillMaxWidth().height(161.dp).clip(Curve),t.mine(),true,true);Gap()
                         Head("走过 ${summary.completed} 站",25)
                         if(summary.completed==0)Caption("在路上确认完成后，足迹会留在这里。")
-                        Caption("${summary.visitedCities} 座城市    /    实付 ${summary.actualBaseMinor/100.0} ${t.baseCurrency}")
+                        Caption("${summary.visitedCities} 座城市    /    ${if(summary.unconvertedActual.isEmpty())"实付" else "已折算部分"} ${moneyAmount(summary.actualBaseMinor,t.baseCurrency)} ${t.baseCurrency}")
                     } else Spending(b,rates,summary)
-                    summary.actualByCurrency.forEach { (k,v)->if(k!=t.baseCurrency)Caption("$k  ${v/100.0}") }
+                    summary.actualByCurrency.forEach { (k,v)->if(k!=t.baseCurrency)Caption("$k  ${moneyAmount(v,k)}"+if(k in summary.unconvertedActual)" · 尚未折算" else " · 已折算") }
                     var open by rememberSaveable {mutableStateOf(false)}
                     if(page=="花费") Menu("汇率快照","${rates.size} 条 · 手动维护",Icons.Rounded.CurrencyExchange){open=!open}
-                    if(page=="花费" && open) {
-                        var cur by remember {mutableStateOf("")};var rate by remember {mutableStateOf("")}
-                        Field(cur,"外币代码"){cur=it.uppercase()}
-                        Field(rate,"1 外币折合 ${t.baseCurrency}",numeric=true){rate=it}
-                        Action("保存汇率快照") {vm.runAction {
-                            val n=rate.toDouble()
-                            require(n.isFinite() && n>0)
-                            vm.repo.saveRate(ExchangeRateEntity(t.id,java.util.Currency.getInstance(cur).currencyCode,t.baseCurrency,n,Instant.now().toString()))
-                            vm.report("已保存")
-                        }}
-                        rates.forEach { Caption("${it.fromCurrency} → ${it.toCurrency}   ${it.rate}") }
-                    }
+                    if(page=="花费" && open) RateEditor(vm,b,rates,summary)
                 }
                 items(b.route.filter { if(page=="回顾") it.status!=ItemStatus.PLANNED else it.actualCostMinor!=null || it.expectedCostMinor!=null }) { s ->
                     Row(verticalAlignment=Alignment.CenterVertically){
@@ -348,9 +367,9 @@ import java.io.File
                             Column(Modifier.width(60.dp).background(Tint,Curve).padding(vertical=7.dp),horizontalAlignment=Alignment.CenterHorizontally){
                                 Caption("第${b.day(s.dayId)?.dayIndex ?: "–"}天");Head(s.startLocalTime ?: "待定",14,Blue)
                             }
-                        } else Picture(s.art(t),Modifier.size(54.dp).clip(Curve),s.photoUri)
+                        } else StationPhoto(s,t,b.day(s.dayId)?.primaryCity,s.stationView(null),Modifier.size(54.dp))
                         Space(12)
-                        Menu(s.title,if(page=="回顾") s.progress() else "${s.payer.orEmpty()}  实付 ${s.actualCostMinor?.let { it/100.0 } ?: "待核"} ${s.currency ?: t.baseCurrency}"){vm.locate(s,"详情")}
+                        Menu(s.title,if(page=="回顾") s.progress() else "${s.payer.orEmpty()}  实付 ${s.actualCostMinor?.let { moneyAmount(it,s.currency ?: t.baseCurrency) } ?: "待核"} ${s.currency ?: t.baseCurrency}"){vm.locate(s,"详情")}
                     }
                 }
             }
@@ -393,7 +412,7 @@ import java.io.File
                         Picture(s.art(t),Modifier.fillMaxWidth().height(112.dp).clip(Curve),s.photoUri,true,true)
                         Caption(listOfNotNull(b.day(s.dayId)?.let { "D${it.dayIndex}" },s.startLocalTime,s.service,if(s.type==ItemType.TRANSIT) if(s.purchased==true) "已购" else "待核票" else null).joinToString("   "),Blue)
                         Head(s.title,17)
-                        Caption(listOfNotNull(s.boarding,s.dropoff,s.nights?.let { "住 $it 晚" },s.actualCostMinor?.let { "实付 ${it/100.0} ${s.currency ?: t.baseCurrency}" }).joinToString("  ·  "))
+                        Caption(listOfNotNull(s.boarding,s.dropoff,s.nights?.let { "住 $it 晚" },s.actualCostMinor?.let { "实付 ${moneyAmount(it,s.currency ?: t.baseCurrency)} ${s.currency ?: t.baseCurrency}" }).joinToString("  ·  "))
                         if(page=="待安排") Action("安排到当天"){vm.edit("stop",s.id,mapOf("dayId" to (vm.dayId ?: b.days.firstOrNull()?.id.orEmpty())))}
                     }
                     Line()
@@ -411,7 +430,7 @@ import java.io.File
 @Composable fun Ticket(b:Book,s:ItemEntity,click:()->Unit) {
     if(s.type==ItemType.HOTEL || s.isStayTask()) {
         Row(Modifier.fillMaxWidth().clickable(onClick=click).padding(vertical=15.dp),verticalAlignment=Alignment.CenterVertically) {
-            Picture(s.art(b.trip),Modifier.size(95.dp,89.dp).clip(Curve),s.photoUri)
+            StationPhoto(s,b.trip,b.day(s.dayId)?.primaryCity,s.stationView(null),Modifier.size(95.dp,89.dp))
             Space(14)
             Column(Modifier.weight(1f)) {
                 val stay=s.stayWindow()
@@ -429,7 +448,7 @@ import java.io.File
                 stay.nights?.let {n->b.day(s.dayId)?.date?.let {date->
                     runCatching{LocalDate.parse(date).plusDays(n.toLong())}.getOrNull()?.let{Caption("预计 $it 退房")}
                 }}
-                s.actualCostMinor?.let{Caption("实付 ${it/100.0} ${s.currency ?: b.trip.baseCurrency}")}
+                s.actualCostMinor?.let{Caption("实付 ${moneyAmount(it,s.currency ?: b.trip.baseCurrency)} ${s.currency ?: b.trip.baseCurrency}")}
             }
         }
     } else {
@@ -449,17 +468,87 @@ import java.io.File
                 }
                 Icon(Icons.Rounded.East,null,Modifier.padding(horizontal=10.dp),Blue)
                 Column(Modifier.weight(1f),horizontalAlignment=Alignment.End){
-                    if(s.finishLabel()!=null)Head(s.finishLabel()!!,20) else Caption("到达待核")
+                    b.ticketArrive(s)?.let{Head(it,20)} ?: Caption("到达待核")
                     Head(s.dropoff ?: "下车点待定",15)
                 }
             }
             Gap(9)
+            s.boardingLabel(b.day(s.dayId))?.let{Caption(it,Blue)}
+            s.clockZones(b.day(s.dayId),b.trip.defaultTimezoneId)?.let{ Caption("两地当地时间  $it") }
             if(s.service!=null && s.sourceVisit==null && s.title!=s.boarding)Caption(s.title)
-            Caption(listOfNotNull(s.approach?.let{"路上约 $it 分"},s.gate?.let{"提前 $it 分进站"},s.actualCostMinor?.let{"实付 ${it/100.0} ${s.currency ?: b.trip.baseCurrency}"}).joinToString("  ·  "))
+            Caption(listOfNotNull(s.approach?.let{"路上约 $it 分"},s.gate?.let{"提前 $it 分进站"},s.actualCostMinor?.let{"实付 ${moneyAmount(it,s.currency ?: b.trip.baseCurrency)} ${s.currency ?: b.trip.baseCurrency}"}).joinToString("  ·  "))
         }
     }
     Line()
 }
+@Composable private fun RateEditor(vm:MainViewModel,b:Book,rates:List<ExchangeRateEntity>,summary:TripSummary) {
+    val trip=b.trip
+    val base=trip.baseCurrency
+    val missing=(summary.unconvertedActual+summary.unconvertedExpected).firstOrNull()
+    var code by rememberSaveable(trip.id,base){mutableStateOf(missing.orEmpty())}
+    var rate by rememberSaveable(trip.id,base){mutableStateOf("")}
+    var pending by remember { mutableStateOf<Pair<ExchangeRateEntity,ExchangeRateEntity>?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    fun commit(value:ExchangeRateEntity,prior:ExchangeRateEntity?=null){
+        if(saving)return
+        saving=true
+        vm.runAction {
+            try{
+                vm.repo.saveRate(value,forceRecalculate=prior!=null,previous=prior)
+                rate=""
+                vm.report(if(prior==null)"汇率已保存" else "已重新换算，原币金额不变")
+            }finally{saving=false}
+        }
+    }
+    Field(code,"外币代码"){code=it.trim().uppercase()}
+    Field(rate,"1 ${code.ifBlank{"单位外币"}} 折合多少 $base",numeric=true){rate=it}
+    Action("保存汇率快照",enabled=!saving) {
+        val unit=runCatching { minorUnitDigits(code) }.getOrNull()
+        val n=rate.toDoubleOrNull()
+        when {
+            unit==null || code==base->vm.report("请填写不同于 $base 的有效外币代码")
+            n==null || !n.isFinite() || n<=0->vm.report("请输入大于零的汇率")
+            else->{
+                val next=ExchangeRateEntity(trip.id,code,base,n,Instant.now().toString())
+                val old=rates.singleOrNull { it.fromCurrency==code && it.toCurrency==base }
+                when {
+                    old==null->commit(next)
+                    old.rate==n->vm.report("这条汇率没有变化")
+                    else->pending=old to next
+                }
+            }
+        }
+    }
+    for(saved in rates){
+        Menu("1 ${saved.fromCurrency} = ${saved.rate} ${saved.toCurrency}",saved.capturedAt.take(10)){
+            code=saved.fromCurrency
+            rate=saved.rate.toString()
+        }
+    }
+    pending?.let { (old,next)->
+        val replacement=rates.map{if(it==old)next else it}
+        val revised=remember(b,replacement) { SummaryCalculator().calculate(b.items,replacement,base,b.days) }
+        val latest=old in rates && next.toCurrency==base
+        AlertDialog(onDismissRequest={pending=null},title={Head("重新换算这次旅行的花费")},
+            text={Column{
+                Text("1 ${next.fromCurrency} 从 ${old.rate} 改为 ${next.rate} $base")
+                Gap()
+                if(!latest)Caption("汇率已有变化，请取消后重新核对",C.error)
+                else if(next.fromCurrency in revised.unconvertedActual || next.fromCurrency in revised.unconvertedExpected)
+                    Caption("这次换算超出可显示的金额范围，请核对汇率",C.error)
+                else{
+                    Text("已折算实付  ${moneyAmount(summary.actualBaseMinor,base)} → ${moneyAmount(revised.actualBaseMinor,base)} $base")
+                    Text("已折算预计  ${moneyAmount(summary.expectedBaseMinor,base)} → ${moneyAmount(revised.expectedBaseMinor,base)} $base")
+                    Gap()
+                    Caption("已完成的行程也会按新汇率重算。每一笔原币金额保留。")
+                }
+            }},
+            confirmButton={Action("确认重算",enabled=latest && !saving && next.fromCurrency !in revised.unconvertedActual &&
+                next.fromCurrency !in revised.unconvertedExpected){pending=null;commit(next,old)}},
+            dismissButton={Action("取消"){pending=null}})
+    }
+}
+
 @Composable fun Spending(b:Book,rates:List<ExchangeRateEntity>,sum:TripSummary){
     val t=b.trip
     val parts=remember(b,rates) {b.items.groupBy {when(it.type){
@@ -470,9 +559,16 @@ import java.io.File
     }}.mapValues {SummaryCalculator().calculate(it.value,rates,t.baseCurrency,b.days).actualBaseMinor}.filterValues {it>0}.toList().sortedByDescending{it.second} }
     val colors=listOf(Blue,Color(0xff11b3a0),Color(0xffffad51),Color(0xff8986cc))
     Column(Modifier.fillMaxWidth().background(Tint,RoundedCornerShape(20.dp)).padding(18.dp)) {
-        Caption("已支付    /    ${t.baseCurrency}")
-        Head(java.math.BigDecimal.valueOf(sum.actualBaseMinor,2).toPlainString(),34)
-        Gap();Caption("预计 ${sum.expectedBaseMinor/100.0}  ·  预算 ${t.budgetMinor?.let { it/100.0 } ?: "未设"}",Ink)
+        Caption((if(sum.unconvertedActual.isEmpty())"已支付" else "实付中已折算的部分")+"    /    "+t.baseCurrency)
+        Head(moneyAmount(sum.actualBaseMinor,t.baseCurrency),34)
+        Gap();Caption((if(sum.unconvertedExpected.isEmpty())"预计" else "预计中已折算的部分")+
+            " ${moneyAmount(sum.expectedBaseMinor,t.baseCurrency)}  ·  预算 ${t.budgetMinor?.let { moneyAmount(it,t.baseCurrency) } ?: "未设"}",Ink)
+        val excluded=sum.unconvertedExpected+sum.unconvertedActual
+        for(code in excluded) {
+            val estimate=sum.expectedByCurrency[code]?.let{"预计 "+moneyAmount(it,code)}
+            val paid=sum.actualByCurrency[code]?.let{"实付 "+moneyAmount(it,code)}
+            Caption("$code "+listOfNotNull(estimate,paid).joinToString(" · ")+" 暂未计入，请核对汇率",C.error)
+        }
         Gap()
         if(parts.isNotEmpty()) {
             Row(Modifier.fillMaxWidth().height(11.dp).clip(CircleShape),horizontalArrangement=Arrangement.spacedBy(3.dp)){
@@ -480,11 +576,10 @@ import java.io.File
             }
             Gap()
             parts.forEachIndexed { i,p ->Row(verticalAlignment=Alignment.CenterVertically){
-                Box(Modifier.size(8.dp).background(colors[i],CircleShape));Space();Caption(p.first,Ink);Spacer(Modifier.weight(1f));Caption("${p.second/100.0}",Ink)
+                Box(Modifier.size(8.dp).background(colors[i],CircleShape));Space();Caption(p.first,Ink);Spacer(Modifier.weight(1f));Caption(moneyAmount(p.second,t.baseCurrency),Ink)
             }}
-        } else Caption("记下第一笔实付后查看花费分布")
+        } else if(sum.actualByCurrency.isEmpty())Caption("记下第一笔实付后查看花费分布")
     }
     Gap()
     Caption("${b.items.count {it.expectedCostMinor!=null && it.actualCostMinor==null}} 笔预计费用待核对 · 无汇率的外币单列")
 }
-

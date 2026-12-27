@@ -2,8 +2,6 @@ package com.example.tripexecutor.data
 
 import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import java.time.Instant
 import java.time.LocalDate
 import java.util.UUID
@@ -20,6 +18,7 @@ class TravelRepository @Inject constructor(
     val drafts: Flow<List<ImportDraftEntity>> = dao.observeDrafts()
     fun trip(id: String) = dao.observeTrip(id)
     fun days(tripId: String) = dao.observeDays(tripId)
+    fun highlights(tripId:String) = dao.watchHighlights(tripId)
     fun tripItems(tripId: String) = dao.observeTripItems(tripId)
     fun dayItems(dayId: String) = dao.observeDayItems(dayId)
     fun checklist(tripId: String) = dao.observeChecklist(tripId)
@@ -43,7 +42,12 @@ class TravelRepository @Inject constructor(
         return tripId
     }
 
-    suspend fun updateTrip(value: TripEntity) = dao.updateTrip(value.copy(updatedAt = now()))
+    suspend fun updateTrip(value: TripEntity) = db.withTransaction {
+        val old=dao.getTrip(value.id)
+        if(old!=null && (old.startDate!=value.startDate || old.endDate!=value.endDate ||
+                old.defaultTimezoneId!=value.defaultTimezoneId))dao.clearTravelWindows(value.id)
+        dao.updateTrip(value.copy(updatedAt = now()))
+    }
     suspend fun setTripStatus(id: String, status: TripStatus) {
         if (status == TripStatus.IN_PROGRESS) dao.activateTrip(id, now())
         else dao.setTripStatus(id, status, status == TripStatus.ARCHIVED, now())
@@ -80,13 +84,19 @@ class TravelRepository @Inject constructor(
         return day.id
     }
 
-    suspend fun updateDay(value: DayEntity) { dao.upsertDay(value); refreshTripRoute(value.tripId) }
+    suspend fun updateDay(value: DayEntity) = db.withTransaction {
+        val old=dao.getDay(value.id)
+        if(old!=null && (old.date!=value.date || old.timezoneId!=value.timezoneId ||
+                old.dayIndex!=value.dayIndex || old.primaryCity!=value.primaryCity))dao.clearDayTravelWindows(value.id)
+        dao.upsertDay(value)
+        refreshTripRoute(value.tripId)
+    }
     suspend fun deleteDay(value: DayEntity) { dao.deleteDay(value); normalizeDays(value.tripId) }
     suspend fun duplicateDay(dayId: String): String = db.withTransaction {
         val source = requireNotNull(dao.getDay(dayId)); val newId = addDay(source.tripId, source.primaryCity, null, source.timezoneId)
         val timestamp = now()
         dao.upsertItems(dao.getDayItems(dayId).mapIndexed { index, item ->
-            item.copy(id = id(), dayId = newId, status = ItemStatus.PLANNED, actualCompletedAt = null, skippedAt = null, arrivedAt=null, purchased=null, actualCostMinor=null, reminderEnabled=false,
+            item.copy(id = id(), dayId = newId, travelWindow=null, status = ItemStatus.PLANNED, actualCompletedAt = null, skippedAt = null, arrivedAt=null, purchased=null, actualCostMinor=null, reminderEnabled=false,
                 sortOrder = (index + 1) * 1000, createdAt = timestamp, updatedAt = timestamp)
         })
         newId
@@ -94,6 +104,7 @@ class TravelRepository @Inject constructor(
     suspend fun reorderDays(tripId: String, ids: List<String>) = db.withTransaction {
         val map = dao.getDays(tripId).associateBy { it.id }
         require(ids.toSet() == map.keys && ids.size == map.size)
+        ids.forEachIndexed { i, id -> if(map.getValue(id).dayIndex!=i+1)dao.clearDayTravelWindows(id) }
         dao.upsertDays(map.values.mapIndexed { i, day -> day.copy(dayIndex = -1-i) })
         dao.upsertDays(ids.mapIndexedNotNull { i, id -> map[id]?.copy(dayIndex = i + 1, sortOrder = (i + 1) * 1000) })
     }
@@ -104,7 +115,12 @@ class TravelRepository @Inject constructor(
             "Hard Fixed 项目必须设置开始时间"
         }
         val completedAt = if (value.status == ItemStatus.COMPLETED) value.actualCompletedAt ?: now() else null
-        dao.upsertItem(value.copy(actualCompletedAt = completedAt, updatedAt = now()))
+        val window=value.travelWindow?.takeIf { raw->
+            value.suggestedBoarding()!=null && dao.getItem(value.id)?.let { previous->
+                previous.travelWindow==raw && value.matchesBoardingContext(previous)
+            }!=false
+        }
+        dao.upsertItem(value.copy(actualCompletedAt = completedAt, updatedAt = now(),travelWindow=window))
     }
     suspend fun newItem(
         tripId: String, dayId: String?, title: String, type: ItemType, start: String? = null,
@@ -121,7 +137,8 @@ class TravelRepository @Inject constructor(
     suspend fun duplicateItem(itemId: String): String {
         val item = requireNotNull(dao.getItem(itemId)); val timestamp = now(); val newId = id()
         dao.upsertItem(item.copy(id = newId, title = "${item.title}（副本）", status = ItemStatus.PLANNED,
-            actualCompletedAt = null, skippedAt = null, sortOrder = item.sortOrder + 10, createdAt = timestamp, updatedAt = timestamp))
+            actualCompletedAt = null, skippedAt = null, arrivedAt=null, purchased=null, actualCostMinor=null,
+            travelWindow=null, reminderEnabled=false, sortOrder = item.sortOrder + 10, createdAt = timestamp, updatedAt = timestamp))
         return newId
     }
     suspend fun deleteItem(id: String) { dao.getItem(id)?.let { dao.deleteItem(it) } }
@@ -186,33 +203,73 @@ class TravelRepository @Inject constructor(
         val map = dao.getChecklist(tripId).associateBy { it.id }
         dao.upsertChecklists(ids.mapIndexedNotNull { index, id -> map[id]?.copy(sortOrder = (index + 1) * 1000) })
     }
-    suspend fun saveRate(value: ExchangeRateEntity, forceRecalculate: Boolean = false) {
-        val existing = dao.getRates(value.tripId).any { it.fromCurrency == value.fromCurrency && it.toCurrency == value.toCurrency }
+    suspend fun saveRate(value: ExchangeRateEntity, forceRecalculate: Boolean = false,
+                         previous: ExchangeRateEntity? = null) = db.withTransaction {
+        require(value.rate.isFinite() && value.rate>0) { "请输入有效的正汇率" }
+        require(value.fromCurrency!=value.toCurrency) { "请选择与本位币不同的外币" }
+        java.util.Currency.getInstance(value.fromCurrency)
+        require(value.toCurrency==dao.getTrip(value.tripId)?.baseCurrency) { "本位币已变化，请重新核对汇率" }
+        val existing = dao.getRates(value.tripId).find { it.fromCurrency == value.fromCurrency && it.toCurrency == value.toCurrency }
+        require(previous==null || previous==existing) { "汇率已变化，请重新查看换算结果" }
+        if(existing?.rate==value.rate)return@withTransaction
         val affectsCompleted = dao.getTripItems(value.tripId).any { it.status == ItemStatus.COMPLETED && it.currency == value.fromCurrency && it.actualCostMinor != null }
-        require(forceRecalculate || !existing || !affectsCompleted) { "该汇率已用于已完成 Summary；请勾选主动重算后再保存" }
+        require(forceRecalculate || existing==null || !affectsCompleted) { "已有实付使用该汇率，请确认后重新换算" }
         dao.upsertRate(value.copy(capturedAt = now()))
     }
     suspend fun saveDraft(value: ImportDraftEntity) = dao.upsertDraft(value)
 
-    suspend fun importItinerary(value: StructuredItinerary, selected: Set<Pair<Int, Int>>? = null, targetTripId: String? = null): String = db.withTransaction {
+    suspend fun importItinerary(
+        value: StructuredItinerary, selected: Set<Pair<Int, Int>>? = null,
+        targetTripId: String? = null, source: String? = null,
+    ): String = db.withTransaction {
         require(value.schemaVersion == 1) { "不支持 schemaVersion ${value.schemaVersion}" }
         val tripId = targetTripId ?: createTrip(value.tripName, value.startDate ?: value.days.firstOrNull()?.date,
             value.days.lastOrNull()?.date,timezone=value.timezone,
             cities=value.days.mapNotNull { it.city?.trim()?.takeIf(String::isNotEmpty) }.distinct().joinToString(" → "))
         if(targetTripId==null) updateTrip(requireNotNull(dao.getTrip(tripId)).copy(
             people=value.people,budgetMinor=value.budgetMinor,preferences=value.preferences,baseCurrency=value.currency))
+        // Allocate each position once. Reading all previous rows after each
+        // insertion made imports quadratic and needlessly re-encoded every day.
+        val destination=requireNotNull(dao.getTrip(tripId))
+        // Appending days to an existing trip must not reinterpret their
+        // expenses or their clock readings in the destination's defaults.
+        val fallbackCurrency=value.currency.takeIf{it!=destination.baseCurrency}
+        val fallbackZone=value.timezone.takeIf{it!=destination.defaultTimezoneId}
+        val existing=dao.getDays(tripId)
+        var nextIndex=existing.maxOfOrNull{it.dayIndex} ?: 0
+        var dayOrder=existing.maxOfOrNull{it.sortOrder} ?: 0
+        var poolOrder=if(targetTripId==null)0 else
+            dao.getTripItems(tripId).filter{it.dayId==null}.maxOfOrNull{it.sortOrder} ?: 0
+        val stamp=now()
+        val days=ArrayList<DayEntity>(value.days.size)
+        val rows=ArrayList<ItemEntity>()
         value.days.forEachIndexed { dayPosition, parsedDay ->
-            val dayId = addDay(tripId, parsedDay.city, parsedDay.date)
+            dayOrder=Math.addExact(dayOrder,1000)
+            val day=DayEntity(id(),tripId,++nextIndex,date=parsedDay.date,
+                primaryCity=parsedDay.city?.ifBlank{null},sortOrder=dayOrder,
+                timezoneId=parsedDay.timezoneId ?: fallbackZone)
+            days+=day
+            var itemOrder=0
+            var previous:ParsedItem?=null
+            var previousRow:ItemEntity?=null
             parsedDay.items.forEachIndexed { itemPosition, item ->
-                if (selected?.contains(dayPosition to itemPosition) ?: item.selected) {
-                    val key=newItem(tripId, dayId.takeUnless{item.alternative}, item.title, item.type, item.startTime.takeUnless{item.alternative}, item.durationMinutes,
-                        fixed=if(item.locked) FixedLevel.HARD else FixedLevel.FLEXIBLE, notes = item.notes ?: item.sourceText)
-                    saveItem(requireNotNull(dao.getItem(key)).copy(city=item.city ?: parsedDay.city,
-                        approach=item.approach,expectedCostMinor=item.cost,sourceText=item.sourceText,
-                        editedSteps=item.guidance.takeIf{it.isNotEmpty() && !item.alternative}?.let{Json.encodeToString(it)}))
+                val included=selected?.contains(dayPosition to itemPosition) ?: item.selected
+                if (included) {
+                    if(item.alternative)poolOrder=Math.addExact(poolOrder,1000)
+                    else itemOrder=Math.addExact(itemOrder,1000)
+                    rows+=item.itineraryRow(id(),tripId,day,if(item.alternative)poolOrder else itemOrder,stamp,source,
+                        fallbackCurrency,destination.defaultTimezoneId,previous,previousRow)
+                }
+                // Preserve the researched origin even if it was deselected.
+                if(!item.alternative){
+                    previous=item
+                    previousRow=if(included)rows.last() else null
                 }
             }
         }
+        dao.upsertDays(days)
+        dao.upsertItems(rows)
+        refreshTripRoute(tripId)
         tripId
     }
 
@@ -228,7 +285,7 @@ class TravelRepository @Inject constructor(
         }
         val itemIdMap = mutableMapOf<String, String>()
         dao.upsertItems(dao.getTripItems(sourceTripId).map { item -> val newItemId = id(); itemIdMap[item.id] = newItemId; item.copy(id = newItemId, tripId = newTripId,
-            dayId = item.dayId?.let(dayIdMap::get), status = ItemStatus.PLANNED, actualCompletedAt = null, skippedAt = null,
+            dayId = item.dayId?.let(dayIdMap::get), travelWindow=item.travelWindow.takeIf{keepDates}, status = ItemStatus.PLANNED, actualCompletedAt = null, skippedAt = null,
             actualCostMinor = null, purchased = null, arrivedAt = null, reminderEnabled = false, createdAt = timestamp, updatedAt = timestamp) })
         dao.upsertChecklists(dao.getChecklist(sourceTripId).map { it.copy(id = id(), tripId = newTripId, itemId = it.itemId?.let(itemIdMap::get), checked = false) })
         dao.upsertSnapshots(dao.getSnapshots(sourceTripId).map { it.copy(id = id(), tripId = newTripId, capturedAt = timestamp) })

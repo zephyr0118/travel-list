@@ -1,0 +1,33 @@
+{
+  "byHighway": {
+    "footway": 18436,
+    "living_street": 3485,
+    "pedestrian": 4423,
+    "primary": 501,
+    "residential": 26926,
+    "secondary": 534,
+    "steps": 3262,
+    "tertiary": 81736,
+    "unclassified": 8829
+  },
+  "bytes": 8034477,
+  "files": {
+    "streetkeys.bin": "52425be01c4edb60cc52fbaa414640af27935284e27eda93b9ee6c513b0af35e",
+    "streets.bin": "1543f0ec6d541c6beceaf4afea9861b8106a6ec2951d14ff4c9b08486f286b31"
+  },
+  "gazetteerWays": 254981,
+  "keyBytes": 666616,
+  "license": "© OpenStreetMap contributors, ODbL 1.0",
+  "licenseUrl": "https://opendatacommons.org/licenses/odbl/1-0/",
+  "links": 1136180,
+  "nameKeys": 41663,
+  "originalCityPacks": true,
+  "pages": 926,
+  "parts": 148192,
+  "poiWays": 105063,
+  "referencedWays": 278681,
+  "sha256": "4e8717ff78b8676f526e86797587ec25397da69e45c45bfabce41e1c3d878da6",
+  "source": "https://download.geofabrik.de/asia/china/china-261225.osm.pbf",
+  "version": "2026-12-25T21:21:35Z",
+  "ways": 148132
+}

@@ -45,11 +45,15 @@ fun ItemEntity.stayWindow():StayWindow {
 fun ItemEntity.departureTask()=beats().lastOrNull {
     Regex("联系司机|叫车|返回入口|回到入口|返回街边|退房|取包|检票|出发前").containsMatchIn(it.action)
 }
+internal fun ItemEntity.isAiSuggestion()=when(sourceType?.substringBefore("｜抵达")){
+    "ALONG","导入｜ALONG"->true
+    else->false
+}
 fun ItemEntity.displayNote():String? {
     val raw=notes?.trim()?.takeIf{it.isNotBlank()} ?: return null
     if(raw.removePrefix(startLocalTime.orEmpty()).trimStart(' ','　','·','-')==title || raw==title)return null
     // Keep the raw text in the editor. A geographic index is not evidence of admission or exhibits.
-    if(sourceType=="ALONG" && Regex("""\[R\d+]""").containsMatchIn(raw))
+    if(isAiSuggestion() && Regex("""\[R\d+]""").containsMatchIn(raw))
         return "规划建议 · "+raw.split(Regex("""\[R\d+]""")).joinToString("").trim()
     return raw
 }
@@ -71,5 +75,6 @@ fun travelConditions(q:String,solo:Boolean)=listOfNotNull(
     if("走不远" in q || "少走" in q)"少步行 · 留休息" else if(overridesSolo(q))"按本次节奏" else if(solo)"单人快游" else null,
     "不自驾".takeIf{"不自驾" in q},Regex("[0-9]+元").find(q)?.value)
 
-fun ItemEntity.isStayTask()=type !in setOf(ItemType.TRANSIT,ItemType.TRANSPORT) &&
-    Regex("退房|寄存行李|行李寄存|取行李|取包|续住").containsMatchIn(title)
+private val luggageAction=Regex("退房|寄存行李|行李寄存|取行李|取包|续住")
+
+fun ItemEntity.isStayTask()=type!=ItemType.TRANSIT && type!=ItemType.TRANSPORT && luggageAction.containsMatchIn(title)

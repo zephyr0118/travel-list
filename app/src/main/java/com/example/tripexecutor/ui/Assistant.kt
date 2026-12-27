@@ -10,6 +10,7 @@ import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.AltRoute
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -35,11 +36,30 @@ import kotlinx.serialization.json.*
 import java.time.*
 import java.io.File
 
+internal fun Book.moneyChanges(revised:Book):List<String>{
+    fun totals(book:Book)=book.route.asSequence().filter{it.status!=ItemStatus.SKIPPED}
+        .groupingBy{it.currency ?: book.trip.baseCurrency}
+        .fold(0L){total,item->total+(item.actualCostMinor ?: item.expectedCostMinor ?: 0L)}
+    val before=totals(this)
+    val after=totals(revised)
+    return (before.keys+after.keys).mapNotNull{unit->
+        val change=(after[unit] ?: 0L)-(before[unit] ?: 0L)
+        if(change==0L)null else (if(change>0)"+" else "")+moneyAmount(change,unit)+" "+unit
+    }
+}
+
 @Composable fun Diff(vm:MainViewModel) {
     val r=vm.review ?: return
     val selected=remember(r){mutableStateListOf<String>().apply { addAll(r.changes.map {it.id}) }}
-    val revised=remember(r,selected.toList()){r.book.withChanges(r.changes.filter { it.id in selected })}
-    val issues=remember(revised){revised.issues()-r.book.issues().toSet()}
+    val chosen=remember(r,selected.toList()){r.changes.filter{it.id in selected}}
+    val revised=remember(r,chosen){r.book.withChanges(chosen)}
+    val issues=remember(r,revised){revised.issues()-r.book.issues().toSet()}
+    val protection=remember(r,chosen){
+        if(!r.ai || chosen.isEmpty())null else
+            try{r.book.requirePlannerSafe(chosen);null}
+            catch(e:IllegalArgumentException){e.message?.takeIf(::safeText) ?: "这组改动涉及受保护的安排"}
+            catch(_:IllegalStateException){"这组改动涉及受保护的安排"}
+    }
     Column {
         LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(18.dp)) {
             item {
@@ -47,17 +67,19 @@ import java.io.File
                 if(r.changes.size>1)Caption(if(r.coupled) "关联的日期或时段需要一起采纳" else "还未写入 · 取消勾选即可保留原安排")
                 if(r.note.isNotBlank()) Caption(r.note)
                 issues.forEach { Caption(it,C.error) }
-                if(issues.isNotEmpty() && r.ai){
+                if(protection!=null)Caption(protection,C.error)
+                if(issues.isNotEmpty() && r.ai && protection==null && !r.readOnly){
                     Action("按路程顺延未锁定站",Icons.Rounded.Schedule){
                         vm.runAction{
-                            val changes=r.book.repair(r.changes.filter{it.id in selected})
+                            val changes=r.book.repair(chosen)
                             vm.review=r.copy(changes=changes,note="本机已顺延有冲突的后续时段，未改锁定项。请核对以下变化。")
                         }
                     }
                 }
-                val money=revised.money()-r.book.money()
+                val money=remember(r.book,revised){r.book.moneyChanges(revised)}
                 val minutes=revised.items.sumOf{it.durationMinutes ?: 0}-r.book.items.sumOf{it.durationMinutes ?: 0}
-                Caption("停留变化 ${if(minutes>0)"+" else ""}$minutes 分钟"+if(money!=0L)" · 费用变化 ${money/100.0} ${r.book.trip.baseCurrency}" else "",Blue)
+                Caption("停留变化 ${if(minutes>0)"+" else ""}$minutes 分钟"+if(money.isNotEmpty())
+                    " · 费用变化 "+money.joinToString("，") else "",Blue)
                 r.book.items.filter{it.fixedLevel==FixedLevel.HARD && it.id !in selected}.take(4).forEach{Caption("保留 ${it.startLocalTime} ${it.title}")}
 
                 val affected=r.changes.mapNotNull {r.book.stop(it.id)?.dayId}.distinct()
@@ -65,7 +87,7 @@ import java.io.File
                     val train=r.book.on(affected.first()).firstOrNull {s->s.type==ItemType.TRANSIT && r.changes.none {it.id==s.id} && s.sortOrder>=(r.changes.mapNotNull {r.book.stop(it.id)?.sortOrder}.minOrNull() ?: 0)}
                     if(train!=null) {
                         val before=revised.on(train.dayId).lastOrNull {it.sortOrder<train.sortOrder && it.status!=ItemStatus.SKIPPED}
-                        val slack=before?.let {revised.gapTo(it,train)}?.let {if(train.gate!=null && train.approach!=null)it-train.gate-train.approach else null}
+                        val slack=before?.let {revised.gapTo(it,train)}?.let {if(train.gate!=null && train.approach!=null)it-train.gate-train.approach-(train.extraMinutes ?: 0) else null}
                         Gap();Band(Icons.Rounded.Lock,"保留 ${train.startLocalTime.orEmpty()} ${train.service ?: train.title}",revised.connectionTo(train,Instant.now())?.let {"最晚 ${it.leave.toLocalTime()} 出发"+(slack?.let{m->if(m>=0)" · 原估算余 "+humanMinutes(m) else " · 缺 ${-m} 分"} ?: "")} ?: "出发时间或接驳待核实")
                     }
                 }
@@ -75,7 +97,7 @@ import java.io.File
                 Row(Modifier.fillMaxWidth().clickable(enabled=r.changes.size>1) {if(r.coupled) { if(selected.isEmpty()) selected.addAll(r.changes.map { it.id }) else selected.clear() } else if(d.id in selected) selected.remove(d.id) else selected.add(d.id)}.padding(vertical=15.dp)) {
                     if(r.changes.size>1) Checkbox(d.id in selected,null,Modifier.padding(end=12.dp))
                     Column(Modifier.weight(1f)) {
-                        if(r.book.stop(d.id)?.protected()==true) Caption("涉及保护项",C.error)
+                        if(r.book.stop(d.id)?.let{it.protected() || it.actualCostMinor!=null}==true) Caption("涉及保护项",C.error)
                         val old=r.book.stop(d.id)
                         val new=r.book.withChanges(listOf(d)).stop(d.id)
                         if(d.kind=="stop") {
@@ -143,7 +165,7 @@ import java.io.File
             Action("放弃"){if(r.ai)vm.studio.decision("已拒绝"); vm.back()}
             val single=r.changes.singleOrNull()
             val to=single?.after?.str("title")?.takeIf {it.length<=9 && single.before?.str("title")!=it && single.before!=null}
-            Action(if(r.readOnly)"仅供预览" else if(to!=null)"换成$to" else if(single?.after==null && single!=null)"确认删除" else "确认调整",filled=true,enabled=!r.readOnly && !vm.saving && selected.isNotEmpty() && (!r.ai || issues.isEmpty())){vm.applyReview(r,selected.toSet())}
+            Action(if(r.readOnly || protection!=null)"仅供预览" else if(to!=null)"换成$to" else if(single?.after==null && single!=null)"确认删除" else "确认调整",filled=true,enabled=!r.readOnly && protection==null && !vm.saving && selected.isNotEmpty() && (!r.ai || issues.isEmpty())){vm.applyReview(r,selected.toSet())}
         }
     }
 }
@@ -151,7 +173,7 @@ import java.io.File
     var delay by rememberSaveable { mutableStateOf("30") }
     val d=b.day(vm.dayId) ?: return
     Sheet {
-        Band(Icons.Rounded.AltRoute,"晚了多久？",dayLabel(d))
+        Band(Icons.AutoMirrored.Rounded.AltRoute,"晚了多久？",dayLabel(d))
         Caption("从 ${b.stop(vm.focus)?.title ?: "当天第一站"} 开始")
         Strip {listOf(15,30,45,60).forEach{m->Action("$m 分",filled=delay==m.toString()){delay=m.toString()}}}
         var more by rememberSaveable {mutableStateOf(false)}

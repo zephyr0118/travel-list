@@ -101,8 +101,15 @@ fun TripEntity.span():String {
         }
         return
     }
-    if(trips.isEmpty()) { Create(vm);return }
+    if(trips.isEmpty()) {
+        Column(Modifier.fillMaxSize()) { PlanningResume(vm); Box(Modifier.weight(1f)) { Create(vm) } }
+        return
+    }
     LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(bottom=28.dp)) {
+        if(!archive && !search) item("planning") {
+            PlanningResume(vm)
+            NextTripInput(vm)
+        }
         if(!archive && !search && main!=null) item("cover") {
             val now by produceState(vm.journeyClock.instant(),main.id) {while(true){delay(30000);value=vm.journeyClock.instant()}}
             val current=b.current
@@ -116,41 +123,13 @@ fun TripEntity.span():String {
                     Action("全部",Icons.Rounded.Sort){search=true}
                 }
                 Gap(5)
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Tint).clickable { vm.go("日程") }){
-                    Box(Modifier.fillMaxWidth().height(if(live)108.dp else 204.dp)){
-                        Picture(main.art(),Modifier.matchParentSize(),main.cover(),true,true)
-                        Box(Modifier.padding(12.dp).background(C.surface,CircleShape).padding(horizontal=11.dp,vertical=5.dp)){
-                            Caption(when{live->"旅途中";main.archived->"已归档";main.startDate==null->"待出发";main.startDate>today.toString()->"还有 "+java.time.temporal.ChronoUnit.DAYS.between(today,LocalDate.parse(main.startDate))+" 天";else->"旅行计划"},Ink)
-                        }
-                    }
-                    Column(Modifier.padding(17.dp)){
-                        Row(verticalAlignment=Alignment.CenterVertically){
-                            Box(Modifier.weight(1f)){Head(main.name,21)}
-                            IconButton(onClick={vm.pinTrip(main.id.takeUnless{it==pinned})}){
-                                Icon(Icons.Rounded.PushPin,if(pinned==main.id)"取消置顶" else "置顶",tint=if(pinned==main.id)Blue else Sub)
-                            }
-                            DeleteTripButton(vm,main)
-                        }
-                        Caption(main.span()+"   ·   "+b.days.size+" 天",Ink)
-                        val towns=b.days.mapNotNull{it.primaryCity}.distinct()
-                        if(towns.isNotEmpty()){Gap(6);Head(towns.joinToString(" → "),15,Blue)}
-                        Gap(12)
-                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                            Action(if(live)"查看当前站" else "继续行程",Icons.Rounded.East,true){
-                                if(live && current!=null)vm.locate(current,"跟走") else vm.go("日程")
-                            }
-                            Spacer(Modifier.weight(1f))
-                            Action("票宿"){vm.go("票宿")}
-                            Action("清单"){vm.go("清单")}
-                        }
-                    }
-                }
+                TripHero(vm,b,today,live,pinned==main.id)
                 TravelHint(vm,b)
-                if(live && current!=null) {
-                    val ticket=b.route.dropWhile{it.id!=current.id}.firstOrNull { it.type==ItemType.TRANSIT && it.status in setOf(ItemStatus.ACTIVE,ItemStatus.PLANNED) }
+                if(live) {
+                    val ticket=b.route.dropWhile{it.id!=current.id}.firstOrNull { it.type in setOf(ItemType.TRANSIT,ItemType.TRANSPORT) && it.status in setOf(ItemStatus.ACTIVE,ItemStatus.PLANNED) }
                     val guide=ticket?.let { b.guide(current,it,now) }
                     Row(Modifier.fillMaxWidth().clickable { vm.locate(current,"跟走") }.padding(vertical=15.dp),verticalAlignment=Alignment.CenterVertically) {
-                        Picture(current.art(main),Modifier.size(66.dp).clip(Curve),current.photoUri)
+                        StationPhoto(current,main,day?.primaryCity,current.stationView(0),Modifier.size(66.dp))
                         Space(14)
                         Column(Modifier.weight(1f)){
                             Caption(if(current.status==ItemStatus.ACTIVE)"正在这里" else "今天的下一站    "+current.startLocalTime.orEmpty(),Blue)
@@ -183,7 +162,8 @@ fun TripEntity.span():String {
         }
         items(places,key={it.id}) { t->
             Row(Modifier.fillMaxWidth().clickable {vm.choose(t.id);vm.go("日程")}.padding(horizontal=18.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
-                Picture(t.art(),Modifier.size(80.dp,72.dp).clip(Curve),t.cover());Space(12)
+                ShelfPicture(vm,t)
+                Space(12)
                 Column(Modifier.weight(1f)){Head(t.name,17);Gap(4);Caption((if(t.theme=="虚构演练")"示例  ·  " else "")+t.span())}
                 if(!archive)IconButton(onClick={vm.pinTrip(t.id);vm.choose(t.id);search=false}){
                     Icon(Icons.Rounded.PushPin,"置顶"+t.name,tint=if(t.id==pinned)Blue else Sub)

@@ -67,14 +67,18 @@ fun Book.local(words:String, focus:String?, dayId:String?): Suggestions {
         val from=if(target!=null) candidates.find{it.id==target.id}
             else outdoor.singleOrNull() ?: candidates.singleOrNull() ?: outdoor.singleOrNull { (it.startLocalTime ?: "") in "12:00".."17:59" }
         if(from==null)return answer("请点开想换的景点再问我。已完成、必去和锁定的安排会保留。")
-        val region=listOfNotNull(from.city,day.primaryCity,trip.cities,trip.name).joinToString()
-        val indoor=when {
-            "万宁" in region || "海南" in region -> "椰雕体验馆"
-            "太原" in region -> "晋商博物馆"
-            Regex("福建|厦门|泉州").containsMatchIn(region) -> "闽南木偶剧场"
-            else -> "室内展览（场馆待选）"
+        // The offline demo already carries an indoor alternative. A real trip never inherits it.
+        val example=starterJourneys.singleOrNull{row->
+            trip.theme=="虚构演练" && trip.name==row.name && row.stops.any{it.title==from.title}
         }
-        return Suggestions(listOf(Op("stop",from.id,mapOf("title" to indoor,"type" to "ACTIVITY"))),"保留原时段。场馆、开放时间与新路线还需核实。")
+        if(example!=null)return Suggestions(
+            listOf(Op("stop",from.id,mapOf("title" to example.indoors,"type" to "ACTIVITY"))),
+            "仅调整本地示例，保留原时段和车次。")
+        val city=from.city ?: day.primaryCity
+        val alternatives=on(null).filter{it.city==city && city!=null && it.id!=from.id &&
+            it.type in setOf(ItemType.SIGHTSEEING,ItemType.ACTIVITY) && !it.protected()}
+        return answer(if(alternatives.isEmpty())"未找到同城备选。请用在线助手核对室内场馆、开放时间和接驳。原安排已保留。"
+            else "待计划中有"+alternatives.joinToString("、"){it.title}+"。请先核对室内开放情况和接驳。原安排已保留。")
     }
     if(day!=null && Regex("睡晚|晚点出门|晚出门|晚起").containsMatchIn(q)){
         val morning=on(day.id).filter { !it.protected() && it.type !in setOf(ItemType.HOTEL,ItemType.TRANSIT) && (it.startLocalTime ?: "99")<"12" }

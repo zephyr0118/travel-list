@@ -4,21 +4,29 @@ import com.example.tripexecutor.data.*
 import java.time.*
 import java.time.format.DateTimeFormatter
 
-fun Book.at(s:ItemEntity):ZonedDateTime? = runCatching {
-    val d=day(s.dayId)!!
-    val local=LocalDate.parse(d.date).plusDays(s.dateShift?.toLong() ?: 0).atTime(LocalTime.parse(s.startLocalTime))
-    val zone=ZoneId.of(s.timezoneId ?: d.timezoneId ?: trip.defaultTimezoneId)
-    require(zone.rules.getValidOffsets(local).size==1)
-    local.atZone(zone)
-}.getOrNull()
+fun Book.at(s:ItemEntity):ZonedDateTime? {
+    val d=day(s.dayId) ?: return null
+    if(d.date==null || (s.timezoneId ?: d.timezoneId ?: trip.defaultTimezoneId)==null)return null
+    return s.clockStart(d,trip.defaultTimezoneId)
+}
 
 fun Book.gapTo(a:ItemEntity,z:ItemEntity):Long? {
     val duration=a.durationMinutes ?: return null
     val from=at(a)
     val to=at(z)
     if(from!=null && to!=null) return Duration.between(from,to).toMinutes()-duration
-    if(a.dayId!=z.dayId || day(a.dayId)?.date!=null || a.timezoneId!=z.timezoneId) return null
-    return runCatching {Duration.between(LocalTime.parse(a.startLocalTime),LocalTime.parse(z.startLocalTime)).toMinutes()-duration}.getOrNull()
+    if(a.dayId!=z.dayId)return null
+    val d=day(a.dayId)
+    if(d?.date!=null)return null
+    val zone=d?.timezoneId ?: trip.defaultTimezoneId
+    val left=a.timezoneId ?: zone
+    val right=z.timezoneId ?: zone
+    if((left==null)!=(right==null))return null
+    if(left!=null && right!=null && left!=right &&
+        runCatching{ZoneId.of(left).uncertainAcross(ZoneId.of(right))}.getOrDefault(true))return null
+    val first=a.clockStart(d,zone) ?: return null
+    val last=z.clockStart(d,zone) ?: return null
+    return Duration.between(first,last).toMinutes()-duration
 }
 
 data class ClockGuide(val tripTime:ZonedDateTime,val live:Boolean,val margin:Connection?,val via:ItemEntity?) {

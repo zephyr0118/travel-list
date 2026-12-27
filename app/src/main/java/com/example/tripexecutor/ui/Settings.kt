@@ -29,6 +29,7 @@ import androidx.core.content.FileProvider
 import com.example.tripexecutor.data.*
 import com.example.tripexecutor.domain.*
 import com.example.tripexecutor.provider.*
+import com.example.tripexecutor.platform.DepartureChecks
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.serialization.json.*
@@ -82,6 +83,7 @@ import android.view.WindowManager
         Head("沿途 AI   ·   Astra",17)
         Caption("$ALONG  ·  $ASTRA")
         Caption("此网关需独立授权。旧服务密钥、发送许可都不会转移。")
+        Caption("长截图可先在设备上用 ML Kit 识别。SDK 可能上报使用和性能指标。发送前请核对选中的文字和图片范围，避免包含私人票号或证件。")
         Action(if(secret)"收起密钥输入" else "管理个人密钥",Icons.Rounded.Lock){secret=!secret;token="";map=""}
         if(secret) {
             Caption("密钥通过 Android Keystore 加密，仅用于上方网关。")
@@ -93,6 +95,7 @@ import android.view.WindowManager
             Strip { Action("保存密钥",enabled=token.isNotBlank()){save(token.trim())}; Action("删除密钥"){save("")} }
         }
         }
+        PublicInfoPreferences(vm)
         Menu("备份与恢复","导出旅行、导入或恢复本地副本",Icons.Rounded.Inventory2){recover=!recover}
         if(recover){
         Caption("完整备份含私人内容，请妥善保管。")
@@ -108,6 +111,13 @@ import android.view.WindowManager
         Menu("地点照片与数据来源","Wikimedia Commons · Wikidata · OpenStreetMap"){showCredits=!showCredits}
         if(showCredits){
             Caption("沿途插画由 AI 创作。城市离线矢量数据由 Geofabrik 提供，衍生数据采用 ODbL 1.0。HTML 解析使用 jsoup（MIT）。地标坐标 · Wikidata CC0。地图与路线 © OpenStreetMap contributors · openstreetmap.org/copyright。下列照片为 Wikimedia Commons 原缩略图，仅界面裁切显示。各自遵循原授权。")
+            Caption("城市与地物索引 © GeoNames · CC BY 4.0。世界轮廓来自 Natural Earth 公有领域数据。离线步道和地点的开放数据均由本地索引读取。在线实景图按每张原图单独标注作者、来源和许可。")
+            Strip {
+                Action("GeoNames"){ctx.openSource("https://www.geonames.org/")}
+                Action("CC BY 4.0"){ctx.openSource("https://creativecommons.org/licenses/by/4.0/")}
+                Action("OpenStreetMap"){ctx.openSource("https://www.openstreetmap.org/copyright")}
+                Action("Wikidata CC0"){ctx.openSource("https://www.wikidata.org/wiki/Wikidata:Licensing")}
+            }
             (credits.values+wayPhotos.values).forEach{entry->
                 androidx.compose.foundation.text.selection.SelectionContainer{Column {
                     Head(entry.name,16)
@@ -116,5 +126,55 @@ import android.view.WindowManager
             }
         }
 
+    }
+}
+
+@Composable private fun PublicInfoPreferences(vm:MainViewModel) {
+    val ctx=vm.context
+    val prefs=remember(ctx){ctx.getSharedPreferences("layers04",0)}
+    var open by rememberSaveable { mutableStateOf(false) }
+    var reset by remember { mutableStateOf(false) }
+    val consentVersion by DepartureChecks.changes.collectAsState()
+    val research=remember(consentVersion){ctx.publicInfoEnabled()}
+    val weather=remember(consentVersion){DepartureChecks.enabled(ctx)}
+    var network by remember { mutableStateOf(ctx.autoRoutesEnabled()) }
+    var tiles by remember { mutableStateOf(prefs.getBoolean("tiles",prefs.getBoolean("online",false))) }
+    Menu("地图和公开资料",listOfNotNull("地点检索".takeIf{research},"路网".takeIf{network},
+        "在线街道".takeIf{tiles}).joinToString(" · ").ifBlank{"使用本地资料"},Icons.Rounded.Map){open=!open}
+    if(open) {
+        @Composable fun option(title:String,summary:String,active:Boolean,on:(Boolean)->Unit) {
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)){Head(title,16)}
+                Switch(active,on)
+            }
+            Caption(summary)
+            Gap()
+        }
+        option("查找公开地点和实景图","使用城市和公开景点名查询 Wikimedia、Openverse 等公开来源。城市天气使用城市中心坐标。关闭后仍可查看已保存的资料。",research){
+            prefs.edit().putBoolean("research",it).apply()
+            if(!it)vm.researchQueue(emptyList())
+        }
+        if(research){
+            option("出发前核查天气","仅在网络可用、电量充足时，每约 6 小时用城市中心坐标向 Open-Meteo 查询今明后三天的出行天气。仅检查已安排的非导入行程，结果在首页和跟走中提示，不调用 AI 或修改行程。",weather){
+                DepartureChecks.set(ctx,it)
+            }
+            if(weather)DepartureDetails(vm)
+            PublicSourceStatus()
+        }
+        option("自动核对公开路网","向 routing.openstreetmap.de 提交公共地点之间的坐标和出行方式。只对符合条件的地点启用，服务会记录请求。",network){
+            prefs.edit().putBoolean("routes61",it).apply()
+            network=it
+        }
+        option("在线街道","OpenFreeMap 将收到当前显示区域的地图请求。",tiles){
+            prefs.edit().putBoolean("tiles",it).apply()
+            tiles=it
+        }
+        Action("清理公开图片缓存",Icons.Rounded.DeleteOutline){reset=true}
+        if(reset)AlertDialog(onDismissRequest={reset=false},title={Head("清理已下载的公开图片？")},text={
+            Text("保留个人照片、旅行资料、已选位置和应用自带图片。如果继续允许公开检索，下次查看地点时会重新加载。")
+        },confirmButton={Action("清理"){reset=false;vm.runAction{
+            val bytes=PublicData.clearMedia(ctx)
+            vm.report("已清理 "+String.format(java.util.Locale.ROOT,"%.1f",bytes/1048576.0)+" MB")
+        }}},dismissButton={Action("取消"){reset=false}})
     }
 }

@@ -54,24 +54,38 @@ internal class Updater(private val ctx:Context,private val scope:CoroutineScope,
     }
     fun resume(){
         if(busy)return
-        if(prefs.getInt("pending",Int.MAX_VALUE)<=BuildConfig.VERSION_CODE){
-            clear();status="已更新至 "+BuildConfig.VERSION_NAME
+        val installed=BuildConfig.VERSION_CODE
+        if(prefs.getInt("pending",Int.MAX_VALUE)<=installed ||
+            ((apk.exists() || part.exists()) && prefs.getInt("highest",Int.MAX_VALUE)<=installed)){
+            clear()
+            offer=null
+            showHint=false
+            status="已更新至 "+BuildConfig.VERSION_NAME
         }
         if(awaiting){
             awaiting=false
             if(ctx.packageManager.canRequestPackageInstalls())install() else status="未授予安装权限，可稍后重试"
-        }else if(!BuildConfig.DEBUG && System.currentTimeMillis()>=prefs.getLong("next",0))checkNow(false)
-        else if(offer==null && (part.exists() || apk.exists()))restore()
+        }else{
+            if(offer==null && (part.exists() || apk.exists()))restore()
+            if(!BuildConfig.DEBUG && System.currentTimeMillis()>=prefs.getLong("next",0))checkNow(false)
+        }
     }
     private fun runTask(onFailure:String,work:suspend()->Unit){
         if(busy)return
         busy=true;discard=false
-        job=scope.launch{
+        // Enter try/finally before exposing the job to an immediate pause.
+        job=scope.launch(start=CoroutineStart.UNDISPATCHED){
             try{work()}
             catch(e:CancellationException){status="已暂停";throw e}
             catch(_:Exception){status=onFailure}
             finally{
                 if(discard){clear();status="已取消"}
+                else offer?.let { v->
+                    // An invalid digest or a changed ETag can discard the part.
+                    // A link failure can also happen before the next progress tick.
+                    ready=apk.isFile && apk.length()==v.sizeBytes
+                    progress=((if(ready)apk else part).length().toFloat()/v.sizeBytes).coerceIn(0f,1f)
+                }
                 busy=false
             }
         }
@@ -118,8 +132,9 @@ internal class Updater(private val ctx:Context,private val scope:CoroutineScope,
     private fun present(v:UpdateManifest,manual:Boolean){
         if(v.sha256!=prefs.getString("artifact",null))clear()
         offer=v
-        ready=apk.exists()
-        progress=(if(ready)apk else part).length().toFloat()/v.sizeBytes
+        ready=apk.isFile && apk.length()==v.sizeBytes
+        if(!ready && apk.exists())apk.delete()
+        progress=((if(ready)apk else part).length().toFloat()/v.sizeBytes).coerceIn(0f,1f)
         status=if(ready)"已下载，安装前将重新校验" else "发现新版本 "+v.versionName
         showHint=manual || prefs.getInt("skip",0)!=v.versionCode && prefs.getLong("later",0)<System.currentTimeMillis()
     }

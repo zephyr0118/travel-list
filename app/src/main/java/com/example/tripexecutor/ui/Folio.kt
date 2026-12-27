@@ -38,128 +38,111 @@ import java.io.File
 import kotlinx.serialization.encodeToString
 import java.time.temporal.ChronoUnit
 
-data class Photo(val uri:String,val label:String)
+data class Photo(val uri:String,val label:String,val specific:Boolean=true,
+    val source:String?=null,val licenseUrl:String?=null,val width:Int=0,val height:Int=0)
 fun ItemEntity.gallery(ctx:android.content.Context,t:TripEntity,cityHint:String?):List<Photo> = buildList {
  val v=visit()
  val g=t.guide()
- val q=address.orEmpty()
- val text=listOfNotNull(v?.type?.takeIf{v.title==title},title,service).joinToString()
- photoUri?.let{add(Photo(it,if("ai-" in it)"AI 创作" else "个人照片"))}
- fun original(key:String?,region:Boolean=false){
-  if(key?.matches(Regex("M[0-9]+"))==true)return
-  g?.assets?.get(key)?.let{hash->add(Photo(ctx.photoLink(hash),if(region)"原攻略 · 片区参考" else "原攻略 · 随文图片"))}
+ photoUri?.let{add(Photo(it,if("ai-" in it)"AI 创作" else "个人照片","ai-" !in it))}
+ attachments().forEach { add(Photo(it,"个人备注照片")) }
+ val key=lookupKey(cityHint)
+ fun credited(id:String,folder:String,c:Credit){
+  add(Photo("asset://$folder/$id.jpg","${c.name} · © ${c.author} · ${c.license}",true,c.source,c.terms))
  }
- fun pack(vararg list:String){
-  list.forEach{key->
-   val c=wayPhotos[key] ?: credits[key]
-   val label=if(c==null)"AI 创作 · 氛围示意" else (if(key.startsWith("Q") || key in setOf("25","41","50","51","52","54","58","59"))c.name else "通用素材")+" · © "+c.author+" · "+c.license
-   add(Photo("asset://"+(if(key.startsWith("Q"))"landmarks" else "ways")+"/$key.jpg",label))
-  }
+ landmark(cityHint)?.source?.let{ id -> credits[id]?.let{credited(id,"landmarks",it)} }
+ waySubject(title,city ?: cityHint)?.let{ id -> wayPhotos[id]?.let{credited(id,"ways",it)} }
+ val cover=publicCover(cityHint)
+ cover?.let{photo->
+    if(none{it.source?.samePublicSource(photo.source)==true})add(photo.creditedPhoto())
  }
- val evidence=PublicData.cached(ctx,lookupKey(cityHint))
- landmark(cityHint)?.source?.takeIf{it in credits}?.let{pack(it)}
- if(evidence?.image!=null && evidence.entity !in credits && ctx.guideAsset(evidence.image).isFile)
-    add(Photo(ctx.photoLink(evidence.image),"共享资源 · © ${evidence.artist} · ${evidence.license}"))
- val transit=type==ItemType.TRANSIT || type==ItemType.TRANSPORT
- val stopPhoto=when{
-  "琼海站" in q->"52";"海口东站" in q->"50";"海口站" in q || "海口火车站" in q->"51"
-  "文昌站" in q->"58";"广州白云站" in q->"25";"神州站" in q->"59";else->null
+ if(key!=null)PublicData.media(ctx,key).forEach { media ->
+    if(cover?.samePicture(media)!=true && none { it.source?.samePublicSource(media.page)==true })
+        add(Photo(media.uri(ctx),"© ${media.artist} · ${media.license}",true,
+            media.page,media.terms,media.width,media.height))
  }
- fun generic(){
-  fun has(vararg words:String)=words.any{it in text}
-  when{
-   type==ItemType.FOOD->pack("28","diner")
-   has("寄存","行李")->pack("10","42")
-   v!=null && v.type.startsWith("步行") && type==ItemType.TRANSPORT->pack("47","7")
-   type==ItemType.HOTEL || has("入住","酒店")->pack("12","57")
-   has("卧铺","硬卧","软卧")->pack("56","sleep")
-   has("公交","巴士","专线")->pack("44","1")
-   has("地铁","市郊")->pack("38","metro")
-   has("高铁") || service?.startsWith("G")==true->pack("49","14")
-   has("动车") || service?.firstOrNull() in listOf('C','D')->pack("45","49")
-   has("机场","航站楼")->pack("23","2")
-   has("飞机","航班","机票","飞往")->pack("27","21")
-   has("轮渡","渡轮","游船","渡船")->pack("55","8")
-   has("快车","打车","出租车","网约车","预约车")->if((v?.id ?: 0)%2==0)pack("taxi","43") else pack("43","taxi")
-   has("餐厅","午饭","晚餐")->pack("28","diner")
-   type==ItemType.TRANSIT || has("火车","铁路")->pack("5","16")
-   has("步行","散步","徒步")->pack("47","7")
-  }
- }
- if(v!=null && v.title==title){
-  if(type==ItemType.TRANSIT || transit && stopPhoto==null && !("南海博物馆" in q || "淇水湾" in q || "灯塔" in q || "铜鼓岭" in q || "图书馆" in q || "石头公园" in q))generic()
-  if(type==ItemType.FOOD && ("日月湾" in q || v.dest.startsWith("@")))pack("diner","28")
-  when{
-   "南海博物馆" in q->pack("41")
-   "淇水湾" in q->pack("qishui")
-   "玉带滩" in q->{original(v.img,true);pack("yudai")}
-   "凤凰九里书屋" in q->{original("sm0");original("sh2",true)}
-   stopPhoto!=null->{
-    if("广州白云站" in q && type!=ItemType.TRANSIT)original(v.img)
-    pack(stopPhoto)
-    if((v.img!="east1" || "海口东" in q) && (v.img!="hk1" || "海口东" in q))original(v.img)
-   }
-   else->{
-    if(!v.img.matches(Regex("M[0-9]+")))original(v.img,v.dest.startsWith("@"))
-    when{
-     "日月湾" in q->pack("54")
-     "灯塔" in q->{original("wanimg0");original("wanimg2")}
-     "石梅湾" in q->original("sh2",true)
-     "骑楼" in q->{original("ql0");original("ql3")}
-     "海的故事" in q->{original("bo4");original("bo1")}
-     "铜鼓岭" in q->{original("tg0");original("tg4")}
+ if(v!=null && v.title==title && g!=null) {
+    // A shared region or map is part of the original guide, never a POI photograph.
+    val attached=g.assets[v.img]?.takeIf{v.img.isNotBlank()}
+    if(attached!=null) {
+        val region=v.dest.startsWith("@") || v.img.matches(Regex("M[0-9]+"))
+        add(Photo(ctx.photoLink(attached),if(region)"原攻略 · 片区参考" else "原攻略 · 随文图片",!region))
     }
-   }
-  }
- }else if(stopPhoto!=null)pack(stopPhoto)
- if(isEmpty() || transit || type==ItemType.HOTEL || v==null)generic()
+    if(isEmpty()){
+        // Legacy offline guide illustrations are preserved for its archive, separate from site pictures.
+        val art=when(type){
+            ItemType.HOTEL->"12"
+            ItemType.FOOD->"28"
+            ItemType.TRANSIT,ItemType.TRANSPORT->"5"
+            else->"47"
+        }
+        wayPhotos[art]?.let { c->
+            add(Photo("asset://ways/$art.jpg","通用素材 · © ${c.author} · ${c.license}",false,c.source,c.terms))
+        }
+    }
+ }
 }.distinctBy{it.uri}.let{photos->
  if(photos.size<2 || photoUri!=null)photos else {
   val pinned=ctx.getSharedPreferences("gallery_lead",0).getString(id,null)
   if(pinned==null)photos else photos.sortedByDescending{it.uri==pinned}
  }
 }
+internal suspend fun ItemEntity.loadGallery(ctx:android.content.Context,t:TripEntity,cityHint:String?):List<Photo> {
+    if(type==ItemType.SIGHTSEEING || type==ItemType.ACTIVITY) ensureCoverReady(ctx,city ?: cityHint)
+    return gallery(ctx,t,cityHint)
+}
 @Composable fun StopPicture(s:ItemEntity,t:TripEntity,city:String?,modifier:Modifier){
  val ctx=LocalContext.current
- val revision by PublicData.revision.collectAsState()
- val photo=remember(s,t,city,revision,ctx.getSharedPreferences("gallery_lead",0).getString(s.id,null)){s.gallery(ctx,t,city).firstOrNull()}
+ val lookup=remember(s,city){s.lookupKey(city)}
+ val revision by remember(lookup){PublicData.revisionFor(lookup)}.collectAsState(initial=0L)
+ val pinned=ctx.getSharedPreferences("gallery_lead",0).getString(s.id,null)
+ val photo by key(s.id){produceState<Photo?>(null,s,t,city,revision,pinned) {
+    value=withContext(Dispatchers.IO){s.loadGallery(ctx,t,city).firstOrNull{it.specific}}
+ }}
  if(photo==null)Box(modifier.background(Tint),contentAlignment=Alignment.Center){
     Icon(Icons.Rounded.Place,"暂无核实照片",tint=Sub)
- }else Box(modifier){
-    Picture(s.art(t),Modifier.fillMaxSize(),photo.uri)
-    val tag=when{
-        photo.label.startsWith("AI")->"AI 示意"
-        photo.label.startsWith("通用")->"通用"
-        "片区参考" in photo.label->"周边"
-        else->null
-    }
-    if(tag!=null)Text(tag,Modifier.align(Alignment.BottomCenter).background(Color.Black.copy(.58f),CircleShape).padding(horizontal=5.dp,vertical=1.dp),fontSize=10.sp,lineHeight=14.sp,color=Color.White)
- }
+ }else photo?.let{RealImage(it.uri,it.label,modifier)}
 }
 @Composable fun Folio(vm:MainViewModel,b:Book,s:ItemEntity){
  val v=remember(s){s.visit()}
  val g=remember(b.trip){b.trip.guide()}
  val sourceGuide=s.visitSource(b.day(s.dayId)?.primaryCity)
  val suggested=sourceGuide?.steps(s.startLocalTime,s.durationMinutes ?: 0).orEmpty()
- val beats=remember(s,sourceGuide){s.beats(v).ifEmpty{suggested.ifEmpty{if(v==null)s.pacing() else emptyList()}}}
+ val beats=remember(s,sourceGuide){s.beats(v).ifEmpty{suggested}}
  val prefs=remember{vm.context.getSharedPreferences("gallery_lead",0)}
  var pinned by remember(s.id){mutableStateOf(prefs.getString(s.id,null))}
  val city=s.city ?: b.day(s.dayId)?.primaryCity
- val revision by PublicData.revision.collectAsState()
- val photos=remember(s,b.trip,city,pinned,revision){s.gallery(vm.context,b.trip,city)}
+ val key=remember(s,city){s.lookupKey(city)}
+ val revision by remember(key){PublicData.revisionFor(key)}.collectAsState(initial=0L)
+ val resolved by key(s.id) { produceState<List<Photo>?>(null,s,b.trip,city,pinned,revision) {
+  value=withContext(Dispatchers.IO) {
+   s.loadGallery(vm.context,b.trip,city).filter { it.specific || it.uri==s.photoUri }
+  }
+ } }
+ val photos=resolved.orEmpty()
+ val enabled=vm.context.publicInfoEnabled()
+ var checking by remember(key){mutableStateOf(false)}
+ var query by remember(key){mutableIntStateOf(0)}
+ LaunchedEffect(key,enabled,query){
+  if(key!=null && enabled) {
+   checking=true
+   try {
+    val known=withContext(Dispatchers.Default){s.confirmedPoint(vm.context,city)}
+    PublicData.find(vm.context,key,known,wanted=4)
+   } catch (e:CancellationException){throw e}
+   catch (_:Exception) { if(query>0)vm.report("暂时无法获取公开资料，已保留本地内容") }
+   finally {checking=false}
+  }
+ }
  var zoom by remember{mutableStateOf<Photo?>(null)}
  var editing by remember{mutableStateOf<Beat?>(null)}
  var source by remember{mutableStateOf(false)}
  var at by rememberSaveable(s.id){mutableIntStateOf(0)}
  zoom?.let{image->
-  val canPin=photos.size>1 && s.photoUri==null && image in photos
-  val label=if(!canPin)null else if(pinned==image.uri)"取消首图锁定" else "锁定为首图"
-  ZoomPhoto(image.uri,image.label,label,{
-   val value=if(pinned==image.uri)null else image.uri
+  val series=remember(image){if(image in photos)photos else listOf(image)}
+  PhotoViewer(series,series.indexOf(image),pinned,if(s.photoUri==null) { {value:String? ->
    prefs.edit().putString(s.id,value).apply()
    pinned=value
-   zoom=null
-  }){zoom=null}
+  } } else null){zoom=null}
  }
  editing?.let{e->
   var time by remember{mutableStateOf(e.time)}
@@ -171,61 +154,31 @@ fun ItemEntity.gallery(ctx:android.content.Context,t:TripEntity,cityHint:String?
    editing=null;vm.change(b,listOf(Op("stop",s.id,mapOf("editedSteps" to Json.encodeToString(list)))),true)
   }},dismissButton={Action("取消"){editing=null}})
  }
- Gap(2)
- IslandWalk(s)
- val task=s.departureTask()
- if(task!=null){Head(task.time+"   "+task.action,15,Blue);Gap(8)}
- if(photos.isEmpty() && s.type==ItemType.SIGHTSEEING){
-  val key=s.lookupKey(city)
-  val status=remember(key,revision){PublicData.status(vm.context,key)}
-  Caption(when{
-   key==null -> "暂无核实实景图"
-   !vm.context.publicInfoEnabled() -> "暂无实景图 · 公开资料检索已关闭"
-   else -> status ?: "暂无核实实景图"
-  })
+ val local=remember(city,s.title){atlas.find{it.name==s.title && it.city==city?.removeSuffix("市")}}
+ val lead=v?.paragraphs?.firstOrNull()?.takeIf(String::isNotBlank) ?: v?.intro?.takeIf(String::isNotBlank)
+     ?: s.displayNote()?.removePrefix("规划建议 · ")?.takeUnless{it=="建议"} ?: sourceGuide?.why ?: local?.why
+ GuideLead(s,city,lead)
+ if(photos.isNotEmpty()) {
+  Gap(10)
+  GalleryRail(photos){zoom=it}
+ }else if(resolved==null && (s.photoUri!=null || !s.notePhotos.isNullOrBlank() ||
+        s.landmark(city)?.source!=null || waySubject(s.title,city)!=null || s.sourceVisit!=null)) {
+  Gap(10)
+  Spacer(Modifier.fillMaxWidth().height(144.dp).background(Tint,RoundedCornerShape(18.dp)))
  }
- else LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-  items(photos,key={it.uri}){photo->
-   Column(Modifier.width(if(photos.size==1)310.dp else 220.dp).clickable{zoom=photo}){
-    Picture(s.art(b.trip),Modifier.fillMaxWidth().height(124.dp).clip(Curve),photo.uri,true)
-    Text(photo.label,color=Sub,fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
-   }
-  }
- }
- Gap(10)
- val evidence=remember(s,city,revision){PublicData.cached(vm.context,s.lookupKey(city))}
- evidence?.let{e->
-  var expanded by remember(s.id){mutableStateOf(false)}
-  Action("查看地点依据",Icons.Rounded.Info){expanded=!expanded}
-  if(expanded){
-   val url=e.reference.ifBlank{"https://www.wikidata.org/wiki/"+e.entity}
-   Menu(if(e.reference.isBlank())"Wikidata · 地点中心" else "维基百科 · 地点坐标","核对于 "+Instant.ofEpochMilli(e.checked).atZone(ZoneId.systemDefault()).toLocalDate()){
-    vm.context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-   }
-   if(e.image!=null){
-    Menu("Wikimedia Commons · 原图","© ${e.artist} · 界面按比例裁切"){vm.context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(e.page)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))}
-    Menu(e.license){vm.context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(e.terms)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))}
-   }
-  }
- }
- s.address?.let{Caption(it)}
- if(s.sourceType=="ALONG" && v==null){
-  s.displayNote()?.takeIf{it.isNotBlank() && it!="建议"}?.let{Caption(it)}
-  if(s.editedSteps!=null)Caption("AI 分时建议 · 开放、交通和现场指引请临行核对",Blue)
- }
- Head(listOfNotNull(s.startLocalTime?.let{s.dayLabel()+it+(s.finishLabel()?.let{end->" – "+end} ?: "")},s.durationMinutes?.let{humanMinutes(it.toLong())}).joinToString("   "),17)
- val clock by produceState(vm.journeyClock.instant(),s.id){while(true){delay(30000);value=vm.journeyClock.instant()}}
- b.at(s)?.let{start->
-  val remaining=Duration.between(clock,start.plusMinutes(s.durationMinutes?.toLong() ?:0).toInstant()).toMinutes()
-  if(start.toInstant()<=clock && remaining>=0)Caption("距计划离开还有 $remaining 分钟",Blue)
- }
+ Gap(22)
+ Practical(vm,b,s)
  if(v!=null){
-  if(s.durationMinutes!=v.minutes || s.startLocalTime!=v.start.substringAfter('T').take(5)){
-   Caption("原攻略  ·  "+v.type)
-  }else Caption(v.type)
-  g?.ticket(s)?.let{r->Gap();Text(r[4]);Caption("原计划参考 ¥${r[5]} · 班次、余票与价格待核")}
+  Caption(if(s.durationMinutes!=v.minutes || s.startLocalTime!=v.start.substringAfter('T').take(5))"原攻略 · "+v.type else v.type)
+  g?.ticket(s)?.takeIf{it.size>=6}?.let{r->Gap();Text(r[4]);Caption("原计划参考 ¥${r[5]} · 班次、余票与价格待核")}
+ }
+ LocalWalk(s,city)
+ SiteWalk(vm,b,s)
+ if(s.face()!=StopFace.NOTE) PlaceEvidence(vm,b,s,city,key,checking,photos.size,revision){query++}
+ if(local!=null && sourceGuide==null) {
   Gap(12)
-  v.paragraphs.firstOrNull()?.let{Text(it,fontSize=16.sp,lineHeight=25.sp)}
+  if(lead!=local.why)Text(local.why,fontSize=14.sp,lineHeight=23.sp)
+  Text(local.slow,fontSize=14.sp,lineHeight=23.sp)
  }
  if(sourceGuide!=null){
   Gap(12)
@@ -238,14 +191,14 @@ fun ItemEntity.gallery(ctx:android.content.Context,t:TripEntity,cityHint:String?
     val arrival=s.startLocalTime?.let{runCatching{LocalTime.parse(it)}.getOrNull()}
     if(arrival!=null && arrival>=LocalTime.parse(entry.last))Caption("计划到达已到或晚于常规截止时间，请核对预约",C.error)
     Action("查看官网须知",Icons.Rounded.OpenInNew){
-     runCatching{vm.context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(entry.url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))}
+     vm.context.openSource(entry.url)
     }
    }
    Gap(12)
   }
-  Text(sourceGuide.why,fontSize=16.sp,lineHeight=24.sp)
+  if(lead!=sourceGuide.why)Text(sourceGuide.why,fontSize=14.sp,lineHeight=24.sp)
   Menu(sourceGuide.name,"查看资料原文 · 分时顺序为游览建议"){
-    vm.context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(sourceGuide.link)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    vm.context.openSource(sourceGuide.link)
   }
   var preview by remember(s){mutableIntStateOf(0)}
   Strip{listOf(40,45,90).forEach{n->Action("$n 分钟",filled=preview==n){preview=if(n==preview)0 else n}}}
@@ -283,8 +236,8 @@ fun ItemEntity.gallery(ctx:android.content.Context,t:TripEntity,cityHint:String?
     Text(beat.time,Modifier.width(62.dp),fontSize=15.sp,color=Blue,fontWeight=FontWeight.Bold)
     Column(Modifier.weight(1f).padding(vertical=10.dp)){
      Text(beat.action,fontSize=15.sp,lineHeight=22.sp)
-     val start=s.elapsedStep(beat.time)
-     val end=if(i==beats.lastIndex)s.durationMinutes else beats.getOrNull(i+1)?.let{s.elapsedStep(it.time)}
+     val start=b.elapsedStep(s,beat.time)
+     val end=if(i==beats.lastIndex)s.durationMinutes else beats.getOrNull(i+1)?.let{b.elapsedStep(s,it.time)}
      if(i==at)Caption(beat.origin+if(start!=null && end!=null && end>start)" · ${end-start} 分钟" else "")
 
     }

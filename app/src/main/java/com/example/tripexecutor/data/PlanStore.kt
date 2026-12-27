@@ -43,6 +43,7 @@ class PlanStore @Inject constructor(private val db: AppDatabase, private val dao
         require(changes.isNotEmpty())
         db.withTransaction {
             require(book==read(book.trip.id)) { "预览后行程已改动，请重新计算" }
+            if(ai)book.requirePlannerSafe(changes)
             val revised=book.withChanges(changes)
             require(revised.items.all { it.dayId==null || revised.day(it.dayId)!=null } && revised.checks.all { it.itemId==null || revised.stop(it.itemId)!=null })
             if(ai) require((revised.issues()-book.issues().toSet()).isEmpty()) { "新方案产生冲突，请修改后再试" }
@@ -58,9 +59,16 @@ class PlanStore @Inject constructor(private val db: AppDatabase, private val dao
             val current=read(id)
             val all=Json.decodeFromString<List<Delta>>(rev.changes)
             val (chosen,keep)=all.partition { target==null || it.id==target }
+            require(keep.isEmpty() || all.none(Delta::clearsLeg)) { "站间接驳与这次改动需要一起撤销" }
+            require(keep.isEmpty() || all.none{it.kind=="trip" && it.before?.str("baseCurrency")!=it.after?.str("baseCurrency")}) {
+                "本位币和原币金额需要一起撤销"
+            }
             require(chosen.isNotEmpty()) { "上次修改不包含此项" }
+            val indexed=chosen.map{it.kind}.distinct().associateWith{kind->
+                current.rows(kind).associateBy{it.str("id")}
+            }
             val inverse=chosen.map { d ->
-                val row=current.rows(d.kind).find { it.str("id")==d.id }
+                val row=indexed.getValue(d.kind)[d.id]
                 val before=if(d.kind=="stop")d.before?.entity<ItemEntity>()?.row() else d.before
                 val after=if(d.kind=="stop")d.after?.entity<ItemEntity>()?.row() else d.after
                 val conflict="${d.label} 后来被修改过，请手动核对"
@@ -81,7 +89,25 @@ class PlanStore @Inject constructor(private val db: AppDatabase, private val dao
                     Delta(d.kind,d.id,row,JsonObject(merged))
                 }
             }
+            val newer=ai && dao.revisionHead(id,false)?.seq?.let { it>rev.seq }==true
+            if(rev.assistant)current.requireSafeUndo(inverse,chosen)
             val restored=current.withChanges(inverse)
+            if(keep.isNotEmpty() || newer){
+                for(delta in inverse)if(delta.kind=="stop" && delta.after!=null){
+                    val row=requireNotNull(restored.stop(delta.id))
+                    val old=current.stop(delta.id)
+                    if(old==null || old.dayId!=row.dayId || old.sortOrder!=row.sortOrder) {
+                        require(restored.on(row.dayId).none{it.id!=row.id && it.sortOrder==row.sortOrder}){
+                            if(newer)"原位置已安排其他行程，请先核对顺序" else "这次调整的顺序相互关联，请整次撤销"
+                        }
+                    }
+                }
+            }
+            if(keep.isNotEmpty()){
+                require(all.none{it.kind in setOf("trip","day")} || all.none{it.kind=="stop" && it.before?.str("travelWindow")!=it.after?.str("travelWindow")}) {
+                    "乘车建议与日期需要一起撤销"
+                }
+            }
             require(restored.items.count { it.status==ItemStatus.ACTIVE }<=1 && restored.items.all { it.dayId==null || restored.day(it.dayId)!=null }) { "当前进度已改变" }
             persist(inverse)
             if(keep.isEmpty()) dao.removeRevision(rev) else dao.saveRevision(rev.copy(changes=Json.encodeToString(keep)))

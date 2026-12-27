@@ -35,5 +35,5 @@ val credits=mapOf(
     "Q6202606" to Credit("锦里","xiquinhosilva","CC BY 2.0","https://creativecommons.org/licenses/by/2.0","https://commons.wikimedia.org/wiki/File:Jinli_Street_35201-Chengdu_(49068150581).jpg"),
     "Q1005878" to Credit("青岛站","Li Chao","CC BY-SA 3.0","https://creativecommons.org/licenses/by-sa/3.0","https://commons.wikimedia.org/wiki/File:%E9%9D%92%E5%B2%9B%E7%AB%99%E4%B8%9C%E4%BE%A7%E5%85%A8%E6%99%AF.jpg"),
     "Q97352144" to Credit("青岛邮电博物馆","StefanTsingtauer","CC BY-SA 4.0","https://creativecommons.org/licenses/by-sa/4.0","https://commons.wikimedia.org/wiki/File:%E9%9D%92%E5%B2%9B%E9%82%AE%E7%94%B5%E5%8D%9A%E7%89%A9%E9%A6%86%E8%83%B6%E6%BE%B3%E5%B8%9D%E5%9B%BD%E9%82%AE%E5%B1%80%E6%97%A7%E5%9D%80.jpg"),
-    "Q11173165" to Credit("鲁迅故里","Siyuwj","CC BY-SA 4.0","https://creativecommons.org/licenses/by-sa/4.0","https://commons.wikimedia.org/wiki/File:%E7%BB%8D%E5%85%B4%E9%B2%81%E8%BF%85%E6%95%85%E5%B1%85%E5%9B%BD%E4%BF%9D%E7%A2%91,_2020-09-26_04.jpg"),
+    "Q11173165" to Credit("鲁迅故里 · 戏台","wanghongliu","CC BY-SA 3.0","https://creativecommons.org/licenses/by-sa/3.0/","https://commons.wikimedia.org/wiki/File:%E9%B2%81%E8%BF%85%E6%95%85%E9%87%8C-%E6%88%8F%E5%8F%B0_stage,_Lu_Xun%E2%80%98s_hometown_-_panoramio.jpg"),
 )

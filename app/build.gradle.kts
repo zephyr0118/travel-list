@@ -11,12 +11,15 @@ android {
     namespace = "com.example.tripexecutor"
     compileSdk = 35
 
+    // These assets already contain individually compressed blocks for random access.
+    androidResources { noCompress += listOf("atlas","bin") }
+
     defaultConfig {
         applicationId = "com.example.tripexecutor"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "6.0.1"
+        versionCode = 14
+        versionName = "6.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
     }
@@ -36,6 +39,9 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true; buildConfig = true }
+    // Ship one universal APK. Android extracts just the device's ABI at
+    // install time, so unused map and OCR libraries need not travel uncompressed.
+    packaging.jniLibs.useLegacyPackaging = true
     packaging.resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
     testOptions { unitTests.isIncludeAndroidResources = true }
     sourceSets.getByName("androidTest").assets.srcDir("$projectDir/schemas")
@@ -44,7 +50,7 @@ android {
 // Isolated upgrade rehearsal only. Release numbering never follows a test flag.
 androidComponents.onVariants(androidComponents.selector().withBuildType("debug")) { variant ->
     if (providers.gradleProperty("upgradeFixture").orNull == "true") {
-        variant.outputs.forEach { it.versionCode.set(13); it.versionName.set("6.0.2") }
+        variant.outputs.forEach { it.versionCode.set(15); it.versionName.set("6.1.1") }
     }
 }
 
@@ -54,7 +60,9 @@ kapt {
 }
 
 dependencies {
-    implementation("org.maplibre.gl:android-sdk:11.13.5")
+    implementation(libs.maplibre)
+    implementation(libs.mlkit.chinese)
+    implementation(libs.androidx.exif)
     implementation(files("libs/jsoup-1.21.2.jar"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)

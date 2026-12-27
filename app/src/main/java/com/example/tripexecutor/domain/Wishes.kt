@@ -2,21 +2,36 @@ package com.example.tripexecutor.domain
 
 import com.example.tripexecutor.data.*
 import java.time.LocalDate
+import com.example.tripexecutor.provider.CityAtlas
+import com.example.tripexecutor.provider.PoiCatalogue
+import com.example.tripexecutor.provider.landmarks
 
 fun looksLikeGuide(text:String)=Regex("""→|->|[0-9]:[0-9]|第[一二1-9]天""").containsMatchIn(text) ||
     ('\n' in text && !Regex("想|希望|别太|少走|帮我").containsMatchIn(text))
 
-// Suggestions only. Never assign a ticket, a street address, coordinates or live availability.
-private val walks=mapOf(
-    "泉州" to listOf("开元寺|西街小吃|西街茶馆|泉州钟楼","承天寺|面线糊|中山路骑楼|金鱼巷"),
-    "太原" to listOf("晋祠|刀削面|太原古县城","山西博物院|过油肉|汾河公园"),
-    "海口" to listOf("水巷口早餐|骑楼老街|海口钟楼","万绿园|海南粉|假日海滩"),
-    "万宁" to listOf("石梅湾沙滩|海鲜午餐|凤凰九里书屋","兴隆咖啡|南洋小吃|神州半岛"),
-    "厦门" to listOf("南普陀寺|沙茶面|沙坡尾","八市|花生汤|中山路"),
-    "福州" to listOf("三坊七巷|鱼丸|林则徐纪念馆","西湖公园|肉燕|福建博物院"),
-    "西安" to listOf("西安城墙|肉夹馍|钟楼","大雁塔|油泼面|大唐芙蓉园"),
-    "成都" to listOf("人民公园|担担面|宽窄巷子","武侯祠|钟水饺|锦里")
-)
+/** Purely offline candidates, separate from the online planner. An unknown town
+ * never borrows the attractions of a better-covered town in the same province. */
+internal fun offlineTowns(text:String):List<String> {
+    val known=CityAtlas.options.filter{it in text}
+    val parts=text.split(Regex("[→、，,。/\\s]+")).mapNotNull{part->
+        val place=part.removePrefix("周末").removePrefix("我想").removePrefix("想").removePrefix("去")
+        CityAtlas.city(place)?.takeIf{place.startsWith(it)}
+    }
+    return (known+parts).distinct().sortedWith(compareBy<String>{text.indexOf(it)}.thenByDescending{it.length})
+        .filter{city->(known+parts).none{it.length>city.length && it.startsWith(city) && text.indexOf(it)==text.indexOf(city)}}
+}
+
+private fun offlineOptions(town:String,raw:String):List<Pair<String,String>> {
+    val curated=curatedPlaces(town).map{(place,source)->place to source.why}
+    val sites=PoiCatalogue.names(town).orEmpty().values.asSequence().flatten()
+        .filter{it.kind in setOf("museum","attraction","gallery","park","historic","viewpoint") && it.name.isNotBlank()}
+        .distinctBy{it.id}.sortedByDescending{it.rank}.map{it.name to "离线地图候选，开放时间和入口待核实"}
+    val named=landmarks.asSequence().filter{it.city==town && !it.name.endsWith("站")}
+        .map{it.name to "离线地标，开放时间和交通待核实"}
+    return (curated.asSequence()+named+sites).distinctBy{it.first}.toList()
+        .sortedByDescending{(name,_)->name in raw}
+}
+
 fun LocalParser.arrange(raw:String,guide:Boolean):StructuredItinerary {
     if(guide) {
         val parsed=parse(raw.replace(Regex("""→|->|[；;]|(?<=[^\d\s])、"""),"\n"))
@@ -38,36 +53,32 @@ fun LocalParser.arrange(raw:String,guide:Boolean):StructuredItinerary {
     }
     val days=Regex("""(\d{1,3}|[一二两三四五六七八九十])\s*[天日]""").find(raw)?.groupValues?.get(1)
     val n=days?.let { it.toIntOrNull() ?: "一二三四五六七八九十".indexOf(it.replace("两","二"))+1 } ?: if("周末" in raw) 2 else 1
-    require(n in 1..31) {"请先安排 1 到 31 天，长线可以分段补充"}
-    val regions=walks.keys.filter { it in raw }.sortedBy {raw.indexOf(it)}.ifEmpty {
-        when {
-            "海南" in raw -> listOf("海口","万宁")
-            "福建" in raw -> listOf("泉州","厦门")
-            else -> emptyList()
-        }
-    }
+    require(n in 1..366) { "请在一年内选择旅行天数" }
+    val regions=offlineTowns(raw)
     val label=regions.joinToString("与").ifEmpty {
-        raw.replace(Regex("^(我想|帮我安排|周末|想去|去|计划去|我想去|打算去)+"),"").split(Regex("""[，。！,\s]|[一二两三四五六七八九十\d]+[天日]""")).first().take(15).ifBlank {"我的旅行"}
+        raw.removePrefix("我想").removePrefix("周末").removePrefix("去")
+            .split(Regex("""[，。！,\s]|[一二两三四五六七八九十\d]+[天日]""")).first().take(28).ifBlank {"我的旅行"}
     }
-    val relaxed=Regex("少走|别走|不赶|别太赶|慢|长辈|轻松").containsMatchIn(raw)
-    val coast=Regex("海边|看海|沙滩|海岛").containsMatchIn(raw)
+    val relaxed=Regex("少走|别走|不赶|别太赶|慢游|长辈|轻松").containsMatchIn(raw)
     val start=Regex("""20\d\d-\d\d-\d\d""").find(raw)?.value?.let(LocalDate::parse)
-    return StructuredItinerary(tripName="$label · "+if("周末" in raw && n==2)"周末漫游" else "${n}日游",startDate=start?.toString(),days=List(n) { i ->
-        val city=regions.getOrNull(i*regions.size/n) ?: label
-        val localDay=(0 until i).count {regions.getOrNull(it*regions.size/n)==city}
-        val itinerary=walks[city]?.getOrNull(localDay)
-        val stops=itinerary?.split("|") ?: when {
-            coast -> listOf("海边散步","当地小吃","看日落")
-            "山" in raw -> listOf("山间步道","当地午餐","山脚休息")
-            else -> listOf("街区漫步","当地小吃","下午茶")
+    val available=regions.associateWith{offlineOptions(it,raw).toMutableList()}
+    val schedule=List(n){i->regions.getOrNull(i*regions.size/n) ?: label}
+    val remaining=schedule.groupingBy{it}.eachCount().toMutableMap()
+    return StructuredItinerary(tripName="$label · ${n}日游",startDate=start?.toString(),days=schedule.mapIndexed { i,city ->
+        val choices=available[city].orEmpty()
+        val daysLeft=remaining.getValue(city)
+        remaining[city]=daysLeft-1
+        val count=if(choices.isEmpty())0 else ((choices.size+daysLeft-1)/daysLeft).coerceAtMost(if(relaxed)2 else 4)
+        val candidates=List(count){available.getValue(city).removeAt(0)}
+        val items=buildList{
+            candidates.forEachIndexed { j,(name,why) ->
+                if(j==1)add(ParsedItem("午餐 · 餐馆待选",ItemType.FOOD,"12:00",durationMinutes=60,
+                    notes="预留用餐时间，未选定门店",sourceText="本机建议",confidence=Confidence.LOW))
+                val slot=if(j==0){if(relaxed)"10:00" else "09:00"}else java.time.LocalTime.of(13,30).plusHours((j-1)*2L).toString()
+                add(ParsedItem(name,ItemType.SIGHTSEEING,slot,durationMinutes=80,
+                    notes=why,sourceText="离线候选",confidence=Confidence.MEDIUM,city=city))
+            }
         }
-        ParsedDay(i+1,start?.plusDays(i.toLong())?.toString(),city,stops.take(if(relaxed)3 else 4).mapIndexed { j,name ->
-            val food=j==1 || Regex("茶馆|早餐|咖啡|下午茶").containsMatchIn(name)
-            val time=if(name=="看日落") "17:00" else listOf(if(relaxed)"10:00" else "09:00","12:00","14:30","16:30")[j]
-            ParsedItem(name,if(food)ItemType.FOOD else ItemType.SIGHTSEEING,time,durationMinutes=if(food)60 else 80,
-                notes=if(itinerary==null)"活动建议，具体地点待选" else if(relaxed)"留足休息时间，步行距离与交通待核实" else "开放时间与交通待核实",
-                sourceText="建议",confidence=Confidence.MEDIUM)
-        })
-    })
+        ParsedDay(i+1,start?.plusDays(i.toLong())?.toString(),city,items)
+    },warnings=listOf("离线候选未核验营业和接驳。无匹配的日期留空。"))
 }
-

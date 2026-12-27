@@ -31,7 +31,6 @@ import com.example.tripexecutor.domain.*
 import com.example.tripexecutor.provider.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.serialization.json.*
 import java.time.*
 import java.io.File
 
@@ -67,7 +66,7 @@ fun humanMinutes(m:Long):String=if(m<60)"$m 分钟" else "${m/60} 小时"+if(m%6
     Sheet {
         (starterJourneys.map { it.name }+"沿海到东港").forEachIndexed { i,name->
             Box(Modifier.fillMaxWidth().height(155.dp).clip(Curve).clickable {vm.sample=i;vm.go("示例预览")}) {
-                Picture(if(i==3)Scene.DAWN else coverScene(name),Modifier.matchParentSize(),large=true)
+                Picture(if(i==3)Scene.DAWN else coverScene(name),Modifier.matchParentSize(),large=true,mark=true)
                 DarkFoot()
                 Column(Modifier.align(Alignment.BottomStart).padding(16.dp)){
                     Caption(if(i==3)"三天   /   54 站    ·    车船换乘" else starterJourneys[i].cities.distinct().joinToString(" → "),Color.White)
@@ -87,7 +86,7 @@ fun humanMinutes(m:Long):String=if(m<60)"$m 分钟" else "${m/60} 小时"+if(m%6
                 item {Gap();Head(dayLabel(d)+"   "+d.title.orEmpty(),17,Blue)}
                 items(items.filter {it.dayId==d.id}) { s->
                     Row(Modifier.padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
-                        Picture(s.art(t),Modifier.size(61.dp).clip(Curve));Space(14)
+                        StationPhoto(s,t,d.primaryCity,s.stationView(null),Modifier.size(61.dp));Space(14)
                         Column {Caption(s.startLocalTime.orEmpty());Head(s.title,16)}
                     }
                 }
@@ -101,77 +100,121 @@ fun humanMinutes(m:Long):String=if(m<60)"$m 分钟" else "${m/60} 小时"+if(m%6
 
 @Composable fun Draft(vm:MainViewModel,b:Book?) {
     val draft=vm.draft ?: return
+    PlanningDraftVisible(vm.studio)
     val guide=vm.picking
     val keys=remember(draft) { draft.days.flatMapIndexed { i,d-> d.items.indices.map { i to it } } }
-    val selected=remember {mutableStateListOf<Pair<Int,Int>>().apply{if(!guide)addAll(keys)}}
-    var day by rememberSaveable {mutableIntStateOf(0)}
+    val selected=remember(guide) {mutableStateListOf<Pair<Int,Int>>()}
+    if(draft.days.isEmpty()){ Sheet { Caption(vm.studio.live.ifBlank{"尚无可预览的日期"}); Action("返回"){vm.back()} }; return }
+    val chosen=if(guide) selected.filter { it in keys } else keys
+    var selectedDay by rememberSaveable(vm.studio.activeProposal) {mutableIntStateOf(vm.studio.previewDayAfterSettings())}
+    val day=selectedDay.coerceIn(0,draft.days.lastIndex)
     var editing by remember {mutableStateOf<Pair<Int,Int>?>(null)}
     val drafts by vm.repo.drafts.collectAsState(emptyList())
     val scroll=rememberLazyListState()
     val today=draft.days[day]
+    val source=vm.draftSource
+    val preview=remember(draft.tripName,draft.timezone,draft.currency,today,source){
+        val t=TripEntity("preview",draft.tripName,TripStatus.DRAFT,defaultTimezoneId=draft.timezone,
+            baseCurrency=draft.currency,createdAt="",updatedAt="")
+        val d=DayEntity("previewDay",t.id,today.dayIndex,primaryCity=today.city,date=today.date,
+            timezoneId=today.timezoneId,sortOrder=day)
+        var previous:ParsedItem?=null
+        var previousRow:ItemEntity?=null
+        Book(t,listOf(d),today.items.mapIndexed{i,item->
+            val row=item.itineraryRow(i.toString(),t.id,d,i,"",source,fallbackCurrency=t.baseCurrency,
+                defaultZoneId=t.defaultTimezoneId,previous=previous,previousRow=previousRow)
+            if(!item.alternative){
+                previous=item
+                previousRow=row
+            }
+            row
+        })
+    }
+    val suggested=remember(preview){
+        preview.items.filter{it.dayId!=null}.zipWithNext().mapNotNull{(from,to)->
+            to.arrivalGuideFrom(from,preview.days.first())?.let{to.id to it}
+        }.toMap()
+    }
+    val previewNumbers=remember(preview){preview.items.filter{it.dayId!=null}.stationNumbers()}
+    val density=LocalDensity.current
+    val compact=LocalWindowInfo.current.containerSize.height<620*density.density || density.fontScale>1.4f
+    var showMap by rememberSaveable(compact){mutableStateOf(!compact)}
+    var alternate by remember(day,vm.studio.activeProposal){mutableStateOf<ParsedItem?>(null)}
+    val selectedOption=alternate?.let{chosenItem->
+        today.items.indexOfFirst{it.alternative && it==chosenItem}.takeIf{it>=0}
+    }
+    val mapped=remember(preview,selectedOption){
+        if(selectedOption==null)preview.items.filter{it.dayId!=null}
+        else listOf(preview.items[selectedOption].copy(dayId=preview.days.single().id,poolState=PoolState.UNSCHEDULED_DAY))
+    }
+    fun editEntry(k:Pair<Int,Int>) { vm.studio.pauseForEdit(); editing=k }
     Column {
         if(!guide) {
             Row(Modifier.fillMaxWidth().padding(horizontal=18.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
                 Column(Modifier.weight(1f)){
                     Text(draft.tripName,fontWeight=FontWeight.Bold,fontSize=20.sp,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                    Caption(listOfNotNull(if(vm.studio.credit==ParserType.LOCAL)"离线整理" else "AI 草案",draft.people?.let{"$it 人"},draft.budgetMinor?.let{"总预算 ${it/100.0} ${draft.currency}"}).joinToString(" · "))
+                    Caption(listOfNotNull(if(vm.studio.credit==ParserType.LOCAL)"离线整理" else "AI 草案",
+                        draft.people?.let{"$it 人"},draft.budgetMinor?.let{"总预算 ${moneyAmount(it,draft.currency)} ${draft.currency}"},
+                        (today.timezoneId ?: draft.timezone).takeIf{it!="Asia/Shanghai" || draft.timezone!=it}).joinToString(" · "))
                     draft.preferences?.let{Text(it,fontSize=13.sp,color=Sub,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)}
                 }
 
             }
+            DraftVersionNotice(vm.studio,day,!vm.saving)
             if(vm.studio.busy)Row(Modifier.fillMaxWidth().padding(horizontal=18.dp),verticalAlignment=Alignment.CenterVertically){
-                Column(Modifier.weight(1f)){Caption(vm.studio.live.takeIf{it.startsWith("正在补充")} ?: "已可编辑 · 正在整理游览建议",Blue)}
+                Column(Modifier.weight(1f)){
+                    Text(vm.studio.live.ifBlank { "已可编辑" },fontSize=13.sp,lineHeight=19.sp,color=Blue,
+                        maxLines=2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                }
                 Action("暂停"){vm.studio.stopDetail()}
             }
-            if(!vm.studio.busy && vm.studio.activeProposal!=null && today.items.any{!it.alternative && it.guidance.isEmpty() &&
-                it.type in setOf(ItemType.SIGHTSEEING,ItemType.ACTIVITY,ItemType.SHOPPING) && (it.durationMinutes ?: 0) in 15..360 && it.startTime!=null}){
+            if(!vm.studio.busy && vm.studio.canCompletePreview && draft.gaps(day).isNotEmpty()){
                 var retry by remember{mutableStateOf(false)}
                 Action("补齐当天分时建议",Icons.Rounded.Refresh){retry=true}
-                if(retry)AlertDialog(onDismissRequest={retry=false},title={Head("继续补充第 ${day+1} 天？")},
-                    text={Text("向已配置的 AI 发送当天地点、时长、偏好与公开资料，请求一次。已完成步骤及手动修改保留。")},
+                if(retry && vm.studio.configured)AlertDialog(onDismissRequest={retry=false},title={Head("继续补充第 ${day+1} 天？")},
+                    text={Text("向已配置的 AI 发送当天地点、时长、偏好与公开资料，只补缺失的时段。保留手动修改和已完成的步骤，可能产生费用。")},
                     confirmButton={Action("继续"){retry=false;vm.studio.retryDay(day)}},dismissButton={Action("取消"){retry=false}})
+                else if(retry)AlertDialog(onDismissRequest={retry=false},title={Head("连接个人 AI 服务")},
+                    text={Text("请在设置里的「AI 和地图服务」配置服务密钥。当前草案和未发送的输入会保留，也可以继续离线查看和编辑。")},
+                    confirmButton={Action("去设置",filled=true){retry=false;vm.studio.openPreviewSettings(day)}},
+                    dismissButton={Action("继续离线编辑"){retry=false}})
             }
-            val warnings=draft.warnings.filter{it.contains("D${day+1} ")}
-            var risks by remember(day){mutableStateOf(false)}
-            if(warnings.isNotEmpty()){
-                Row(Modifier.fillMaxWidth().clickable{risks=true}.padding(horizontal=18.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
-                    Icon(Icons.Rounded.Info,null,tint=C.error,modifier=Modifier.size(17.dp));Space()
-                    Text("当天有 ${warnings.size} 处需要核对",color=C.error,fontSize=14.sp)
-                    Spacer(Modifier.weight(1f));Caption("查看",Blue)
+            DraftTimeReview(draft,today,vm.studio.credit!=ParserType.LOCAL)
+            key(vm.studio.activeProposal){
+                LazyRow(state=rememberLazyListState(initialFirstVisibleItemIndex=day),
+                    contentPadding=PaddingValues(horizontal=10.dp)){
+                    itemsIndexed(draft.days){i,d-> DayTab(friendly(d.date,i+1),day==i){selectedDay=i} }
                 }
-                if(risks)AlertDialog(onDismissRequest={risks=false},title={Head("行程提醒")},text={Column(Modifier.verticalScroll(rememberScrollState())){
-                    warnings.forEach{Text(it,lineHeight=23.sp);Gap()}
-                    Caption("直线只用于筛查，不能代替实际交通和场馆公告。")
-                }},confirmButton={Action("知道了"){risks=false}})
             }
-            LazyRow(contentPadding=PaddingValues(horizontal=10.dp)){
-                itemsIndexed(draft.days){i,d-> DayTab(friendly(d.date,i+1),day==i){day=i} }
-            }
-            val preview=remember(draft,day){
-                val t=TripEntity("preview",draft.tripName,TripStatus.DRAFT,createdAt="",updatedAt="")
-                val d=DayEntity("previewDay",t.id,day+1,primaryCity=today.city,sortOrder=1)
-                Book(t,listOf(d),today.items.mapIndexed{i,item->
-                    ItemEntity(i.toString(),t.id,d.id,PoolState.SCHEDULED,item.type,item.title,city=item.city ?: today.city,sortOrder=i,createdAt="",updatedAt="")
-                })
-            }
-            Box(Modifier.fillMaxWidth().height(174.dp)){
-                World(vm,preview,preview.items,210,"draft$day"){editing=day to it.id.toInt()}
+            if(selectedOption!=null)Row(Modifier.fillMaxWidth().padding(start=18.dp),
+                verticalAlignment=Alignment.CenterVertically){
+                Text("备选 · "+today.items[selectedOption].title,Modifier.weight(1f),fontSize=14.sp,
+                    color=Blue,maxLines=1,overflow=TextOverflow.Ellipsis)
+                Action("返回当天地图"){alternate=null}
+            }else if(compact)Action(if(showMap)"收起地图" else "查看地图",Icons.Rounded.Map){showMap=!showMap}
+            if(showMap)Box(Modifier.fillMaxWidth().height(if(compact)112.dp else 174.dp)){
+                val scope=if(selectedOption==null)"draft$day" else "draft$day-option$selectedOption"
+                World(vm,preview,mapped,if(compact)112 else 174,scope){editEntry(day to it.id.toInt())}
             }
             LaunchedEffect(day){scroll.scrollToItem(0)}
         }
         if(drafts.any { it.rawText.trim()==vm.wish.trim() }) Box(Modifier.padding(horizontal=15.dp)){Caption("已经保存过这段内容，再次保存会新增一份",C.error)}
-        LazyColumn(Modifier.weight(1f),state=scroll,contentPadding=PaddingValues(horizontal=16.dp,vertical=4.dp)) {
+        LazyColumn(Modifier.weight(1f).testTag("draft-stops"),state=scroll,contentPadding=PaddingValues(horizontal=16.dp,vertical=4.dp)) {
             items(if(guide)keys else today.items.indices.map { day to it }) { k->
                 val d=draft.days[k.first]
                 val s=d.items[k.second]
                 if(guide && k.second==0 && draft.days.size>1) Head(friendly(d.date,k.first+1)+"  "+d.city.orEmpty(),16,Blue)
                 if(!guide && !s.alternative){
-                    val trip=TripEntity("preview",draft.tripName,TripStatus.DRAFT,createdAt="",updatedAt="")
-                    val date=DayEntity("previewDay",trip.id,d.dayIndex,date=d.date,primaryCity=d.city,sortOrder=day)
-                    val row=ItemEntity(k.second.toString(),trip.id,date.id,PoolState.SCHEDULED,s.type,s.title,
-                        startLocalTime=s.startTime,durationMinutes=s.durationMinutes,notes=s.notes,sourceType="ALONG",
-                        city=s.city ?: d.city,sortOrder=k.second,createdAt="",updatedAt="")
-                    StopCard(row,trip,date,k.second+1,false,{editing=k},{editing=k})
+                    val row=preview.items[k.second]
+                    suggested[row.id]?.let{direction->
+                        Row(Modifier.fillMaxWidth().padding(start=9.dp,end=8.dp,top=8.dp,bottom=5.dp),
+                            verticalAlignment=Alignment.CenterVertically){
+                            Icon(Icons.Rounded.Route,null,Modifier.size(17.dp),tint=Sub)
+                            Space(8)
+                            Text("建议 · $direction",Modifier.weight(1f),fontSize=13.sp,lineHeight=19.sp,color=Sub)
+                        }
+                    }
+                    StopCard(row,preview.trip,preview.days.first(),previewNumbers[row.id] ?: 0,false,{editEntry(k)},{editEntry(k)})
                     if(s.guidance.isNotEmpty()){
                         var show by rememberSaveable(day,k.second){mutableStateOf(false)}
                         Column(Modifier.fillMaxWidth().clickable{show=!show}.padding(horizontal=6.dp,vertical=9.dp)){
@@ -181,7 +224,7 @@ fun humanMinutes(m:Long):String=if(m<60)"$m 分钟" else "${m/60} 小时"+if(m%6
                     }
                     Line()
                 }else Row(Modifier.fillMaxWidth().clickable {
-                    if(!guide)editing=k else if(k in selected)selected.remove(k) else selected.add(k)
+                    if(!guide)editEntry(k) else if(k in selected)selected.remove(k) else selected.add(k)
                 }.padding(vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
                     if(guide)Checkbox(k in selected,null,Modifier.padding(end=10.dp)) else {
                         Node(k.second+1);Space(10)
@@ -193,21 +236,31 @@ fun humanMinutes(m:Long):String=if(m<60)"$m 分钟" else "${m/60} 小时"+if(m%6
                         val note=s.notes ?: s.sourceText
                         if(guide && note!=s.title) Caption(note)
                         else if(!guide) {
-                            Caption(listOfNotNull(s.city?.takeIf{it!=d.city},s.durationMinutes?.let {"停留 "+humanMinutes(it.toLong())} ?: types[s.type],s.approach?.takeIf{it>0}?.let{"转场约 ${it} 分"},s.guidance.size.takeIf{it>0}?.let{"${it} 步攻略"}).joinToString(" · "))
+                            val travel=s.type==ItemType.TRANSPORT || s.type==ItemType.TRANSIT
+                            Caption(listOfNotNull(s.city?.takeIf{it!=d.city},s.durationMinutes?.let {
+                                (if(travel)"参考用时 " else "停留 ")+humanMinutes(it.toLong())
+                            } ?: types[s.type],s.approach?.takeIf{it>0}?.let{"转场约 ${it} 分"},s.guidance.size.takeIf{it>0}?.let{"${it} 步攻略"}).joinToString(" · "))
+                            if(travel && s.boarding!=null && s.dropoff!=null)Caption("${s.boarding} → ${s.dropoff}")
+                            if(!s.notes.isNullOrBlank())Text(s.notes,fontSize=14.sp,lineHeight=21.sp)
                             if(s.guidance.isNotEmpty()) Caption(s.guidance.first().action)
+                            if(s.type !in setOf(ItemType.NOTE,ItemType.BUFFER,ItemType.FREE_TIME))
+                                Action(if(selectedOption==k.second)"回到主线" else "查看备选地图",Icons.Rounded.Map){
+                                    alternate=if(selectedOption==k.second)null else s
+                                    showMap=true
+                                }
                         }
                     }
-                    IconButton(onClick={editing=k}){Icon(Icons.Rounded.Edit,"修改地点",Modifier.size(18.dp),Sub)}
+                    IconButton(onClick={editEntry(k)}){Icon(Icons.Rounded.Edit,"修改地点",Modifier.size(18.dp),Sub)}
                 }
             }
         }
         Row(Modifier.fillMaxWidth().padding(12.dp),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
             if(guide)Action(if(selected.size==keys.size)"清空选择" else "全选"){val all=selected.size==keys.size;selected.clear();if(!all)selected.addAll(keys)}
             else Action("改改想法"){vm.back()}
-            Action(if(!guide)"保存行程" else if(vm.appendTo!=null)"添加到行程" else "安排 ${selected.size} 个地点",filled=true,enabled=selected.isNotEmpty()&&!vm.saving){vm.adopt(selected.toSet(),vm.appendTo!=null,day)}
+            Action(if(!guide)"保存行程" else if(vm.appendTo!=null)"添加到行程" else "安排 ${selected.size} 个地点",filled=true,enabled=chosen.isNotEmpty()&&!vm.saving){vm.adopt(chosen.toSet(),vm.appendTo!=null,day)}
         }
     }
-    editing?.let { k->
+    editing?.takeIf { it in keys }?.let { k->
         val d=draft.days[k.first]
         val s=d.items[k.second]
         var name by remember {mutableStateOf(s.title)}
@@ -215,24 +268,59 @@ fun humanMinutes(m:Long):String=if(m<60)"$m 分钟" else "${m/60} 小时"+if(m%6
         var notes by remember {mutableStateOf(s.notes.orEmpty())}
         var minutes by remember {mutableStateOf(s.durationMinutes?.toString().orEmpty())}
         var alt by remember{mutableStateOf(s.alternative)}
+        var keepWindow by remember { mutableStateOf(s.travelWindow!=null) }
         var leg by remember{mutableStateOf(s.approach?.toString().orEmpty())}
-        var expense by remember{mutableStateOf(s.cost?.let{(it/100.0).toString()}.orEmpty())}
-        val cents=runCatching{expense.toBigDecimal().movePointRight(2).longValueExact()}.getOrNull()
+        val unit=s.currency ?: draft.currency
+        val rawExpense=s.cost?.let{moneyAmount(it,unit)}.orEmpty()
+        var expense by remember{mutableStateOf(rawExpense)}
+        val cents=if(expense==rawExpense)s.cost else moneyMinor(expense,unit)
+        val requiresElapsed=s.arrivalTimezoneId!=null && name==s.title && !alt
+        val timed=(!requiresElapsed || keepWindow && time.isBlank() && s.travelWindow!=null ||
+            time.isNotBlank() && minutes.toIntOrNull() in 1..1440) &&
+            (alt || (s.dateShift ?: 0)==0 || time.isNotBlank())
         AlertDialog(onDismissRequest={editing=null},title={Head("编辑地点")},text={Column(Modifier.verticalScroll(rememberScrollState())){
             Field(name,"名称"){name=it};Gap();Field(time,"开始时间  HH:mm"){time=it};Gap()
-            Field(minutes,"停留分钟",numeric=true){minutes=it}; Gap()
+            s.travelWindow?.let{window->
+                Caption(window.display(d.date!=null))
+                if(name!=s.title || alt)Caption("改名或改为备选后将移除建议时段。")
+                else Row(verticalAlignment=Alignment.CenterVertically){
+                    Checkbox(keepWindow,{keepWindow=it})
+                    Text("保留选车参考，已有票面可取消")
+                }
+            }
+            Field(minutes,if(s.type in setOf(ItemType.TRANSPORT,ItemType.TRANSIT))"实际车程分钟" else "停留分钟",numeric=true){minutes=it}; Gap()
             Field(leg,"路程分钟",numeric=true){leg=it};Gap()
-            Field(expense,"同行总费用（${draft.currency}）"){expense=it};Gap()
+            Field(expense,"同行总费用（$unit）"){expense=it}
+            if(expense.isNotBlank() && cents==null)Caption(
+                if(runCatching{minorUnitDigits(unit)}.getOrNull()==0)"$unit 只能填写整数金额"
+                else "请用十进制金额，最多可准确记录两位小数。更精确的报价可记在备注里。",C.error)
+            if(cents!=null && cents !in 0..1_000_000_000_000L)Caption("请核对金额，应为非负且不超过 100 亿 $unit",C.error)
+            s.priceNote?.let{Caption(it)}
+            val zone=s.timezoneId ?: d.timezoneId ?: draft.timezone
+            if((s.dateShift ?: 0)!=0)Caption(localDayPrefix(s.dateShift?.toLong() ?: 0,d.date?.let(LocalDate::parse))+"按当地日期安排")
+            Caption(if(s.arrivalTimezoneId!=null)
+                if(keepWindow && time.isBlank())"抵达目标用 ${s.arrivalTimezoneId} 当地时间，选定班次后才计算实际抵达。"
+                else "出发按 $zone 当地时刻，分钟填实际历时。抵达按 ${s.arrivalTimezoneId} 换算。"
+                else "时间按 $zone 当地时刻填写")
+            if(requiresElapsed && !timed)Caption("请填写票面出发时刻和实际车程分钟。"+
+                if(s.travelWindow!=null && (s.dateShift ?: 0)==0)"班次未定时可清空时刻并保留选车参考。" else "",C.error)
+            Gap()
             if(!s.locked)Row(verticalAlignment=Alignment.CenterVertically){Checkbox(alt,{alt=it});Text("放进备选，不占用行程时间")}
             Field(notes,"资料与建议",2){notes=it}
-        }},confirmButton={Action("完成",enabled=(!s.locked||time.isNotBlank()) && (expense.isBlank() || cents!=null && cents in 0..1000000000000L) && (leg.isBlank() || leg.toIntOrNull() in 0..1440) && (minutes.isBlank() || minutes.toIntOrNull() in 0..1440) && safeText(notes) && name.isNotBlank() && safeText(name) && (time.isBlank() || runCatching {LocalTime.parse(time)}.isSuccess)){
+        }},confirmButton={Action("完成",enabled=timed && (!s.locked||time.isNotBlank()) && (expense.isBlank() || cents!=null && cents in 0..1000000000000L) && (leg.isBlank() || leg.toIntOrNull() in 0..1440) && (minutes.isBlank() || minutes.toIntOrNull() in 0..1440) && safeText(notes) && name.isNotBlank() && safeText(name) && (time.isBlank() || runCatching {LocalTime.parse(time)}.isSuccess)){
             val items=d.items.toMutableList()
-            items[k.second]=s.copy(title=name,alternative=alt,approach=leg.toIntOrNull(),cost=cents,notes=notes,durationMinutes=minutes.toIntOrNull(),startTime=time.ifBlank {null},
-                guidance=if(!alt && name==s.title && time==s.startTime && minutes.toIntOrNull()==s.durationMinutes)s.guidance else emptyList())
+            val base=if(name==s.title) s else s.copy(
+                subtype=null,address=null,boarding=null,dropoff=null,service=null,arrivalTimezoneId=null,placeHints=emptyList(),
+                bookingNote=null,entranceNote=null,arrivalHint=null,travelWindow=null,evidence=emptyList(),
+                lastEntry=null,closingTime=null,priceNote=null,openingHoursRaw=null,gate=null,extraMinutes=null)
+            val unchanged=!alt && time==s.startTime.orEmpty() && minutes.toIntOrNull()==s.durationMinutes
+            items[k.second]=base.copy(title=name,alternative=alt,approach=leg.toIntOrNull(),cost=cents,notes=notes,durationMinutes=minutes.toIntOrNull(),startTime=time.ifBlank {null},
+                dateShift=s.dateShift.takeUnless{alt},arrivalTimezoneId=base.arrivalTimezoneId.takeUnless{alt},
+                travelWindow=base.travelWindow.takeIf{keepWindow && !alt},
+                endTime=s.endTime.takeIf{unchanged},currency=s.currency ?: unit.takeIf{cents!=null},
+                guidance=if(unchanged && name==s.title)s.guidance else emptyList())
             vm.studio.keepDraft(draft.copy(days=draft.days.toMutableList().apply{set(k.first,d.copy(items=items))}))
             editing=null
         }},dismissButton={Action("取消"){editing=null}})
     }
 }
-
-

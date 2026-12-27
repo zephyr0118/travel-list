@@ -8,39 +8,47 @@ import kotlinx.serialization.json.*
 
 data class Book(val trip: TripEntity, val days: List<DayEntity>, val items: List<ItemEntity>,
     val checks: List<ChecklistEntity> = emptyList(), val places: List<PlaceEntity> = emptyList()) {
-    fun day(id: String?) = days.find { it.id == id }
-    fun stop(id: String?) = items.find { it.id == id }
-    fun on(id: String?) = items.filter { it.dayId == id }.sortedBy { it.sortOrder }
+    // One set of indexes per immutable Room snapshot. Reordering creates a
+    // new snapshot, so map, detail and summary always see the same order.
+    private val dates by lazy { days.associateBy { it.id } }
+    private val stops by lazy { items.associateBy { it.id } }
+    private val grouped by lazy { items.groupBy { it.dayId }.mapValues { (_,rows)->rows.sortedBy { it.sortOrder } } }
+    fun day(id: String?) = dates[id]
+    fun stop(id: String?) = stops[id]
+    fun on(id: String?) = grouped[id].orEmpty()
     val route by lazy { items.filter { it.dayId != null }.sortedWith(compareBy<ItemEntity> { day(it.dayId)?.dayIndex }.thenBy { it.sortOrder }) }
-    val current get() = route.firstOrNull { it.status == ItemStatus.ACTIVE } ?: route.firstOrNull { it.status == ItemStatus.PLANNED }
+    val current by lazy { route.firstOrNull { it.status == ItemStatus.ACTIVE } ?: route.firstOrNull { it.status == ItemStatus.PLANNED } }
     fun issues(): List<String> = buildList {
-        val grouped = items.groupBy { it.dayId }
         var finish: Instant? = null
         var previous = ""
         for (d in days.sortedBy { it.dayIndex }) {
-            val stops = grouped[d.id].orEmpty().filter { it.status != ItemStatus.SKIPPED }.sortedBy { it.sortOrder }
+            var previousZone:ZoneId?=null
+            val stops = on(d.id).filter { it.status != ItemStatus.SKIPPED }
             if (d.date == null) finish = null
             for (s in stops) {
-                val start = s.startLocalTime ?: continue
-                val instant = runCatching {
-                    val date = d.date?.let(LocalDate::parse) ?: LocalDate.of(2000,1,1)
-                    val local = date.plusDays(s.dateShift?.toLong() ?: 0).atTime(LocalTime.parse(start))
-                    val zone = ZoneId.of(s.timezoneId ?: d.timezoneId ?: trip.defaultTimezoneId ?: "UTC")
-                    require(zone.rules.getValidOffsets(local).size == 1)
-                    local.atZone(zone).toInstant()
-                }.getOrNull()
-                if (instant == null) { add("${s.title} 时间或时区需确认"); continue }
+                if(s.startLocalTime==null)continue
+                val local=s.clockStart(d,trip.defaultTimezoneId)
+                if (local==null) { add("${s.title} 时间或时区需确认"); continue }
+                if(s.arrivalTimezoneId!=null && ticketArrive(s)==null) {
+                    add("${s.title} 到达时间待核，请确认日期、两地时区和实际历时")
+                }
+                val instant=local.toInstant()
                 val need = s.requiredTravel()
-                val window=VisitWindow(s.lastEntry?.let(LocalTime::parse),s.closingTime?.let(LocalTime::parse))
-                window.check(LocalTime.parse(start),s.durationMinutes ?: 0)?.let{add("${s.title} · $it")}
-                val shortage = finish?.let { Duration.between(instant.minusSeconds(60L*need), it).toMinutes() } ?: 0
+                val window=runCatching { VisitWindow(s.lastEntry?.let(LocalTime::parse),s.closingTime?.let(LocalTime::parse)) }
+                if(window.isFailure)add("${s.title} · 开放时限需确认")
+                window.getOrNull()?.check(local,s.durationMinutes ?: 0)?.let{add("${s.title} · $it")}
+                val regional=ZoneId.of(s.timezoneId ?: d.timezoneId ?: trip.defaultTimezoneId ?: "UTC")
+                val needsDate=d.date==null && previousZone?.uncertainAcross(regional)==true
+                if(needsDate)add("$previous → ${s.title} 跨时区，请先确认日期")
+                previousZone=regional
+                val shortage = finish?.takeUnless { needsDate }?.let { Duration.between(instant.minusSeconds(60L*need), it).toMinutes() } ?: 0
                 if (shortage > 0) add("$previous → ${s.title} 缺 $shortage 分钟")
                 finish = instant.plusSeconds(60L*(s.durationMinutes ?: 0))
                 previous = s.title
             }
         }
         val cost = money()
-        trip.budgetMinor?.let { if (cost > it) add("已超预算 ${(cost-it)/100.0} ${trip.baseCurrency}") }
+        trip.budgetMinor?.let { if (cost > it) add("已超预算 ${moneyAmount(cost-it,trip.baseCurrency)} ${trip.baseCurrency}") }
     }
 }
 
@@ -94,14 +102,24 @@ fun Book.connectionTo(s: ItemEntity, now: Instant) = runCatching {
                 "SIGHTSEEING"->"景点";"FOOD"->"美食";"HOTEL"->"住宿";"TRANSIT"->"车船";"TRANSPORT"->"市内交通"
                 "SHOPPING"->"购物";"ACTIVITY"->"活动";"FREE_TIME"->"休息";"BUFFER"->"机动";"NOTE"->"笔记";else->t
             }
-            if(k in listOf("photoUri","coverValue"))return "已关联"
+            if(k=="travelWindow")return TravelWindow.decode(t)?.display() ?: "需重新核对"
+            if(k=="arrivalContext")return "已关联"
+            if(k=="travelEvidence"){
+                val data=runCatching{StationSources.decode(t)}.getOrNull() ?: return "需复核"
+                return "${data.entries.size} 条"+if(data.edited)" · 需复核" else ""
+            }
+            if(k in listOf("photoUri","coverValue","notePhotos"))return "已关联"
             if(k in listOf("status","coverType","fixedLevel","priority")) return when(t){
                 "DRAFT"->"草案";"UPCOMING"->"待出发";"IN_PROGRESS"->"在途中";"ARCHIVED"->"已归档"
                 "COMPLETED"->"已完成";"ACTIVE"->"已到达";"PLANNED"->"计划";"SKIPPED"->"已跳过"
                 "FLEXIBLE"->"灵活";"SOFT"->"尽量不动";"HARD"->"锁定";"OPTIONAL"->"可舍弃"
                 "PREFER"->"想去";"MUST_GO"->"必去";"PHOTO"->"我的照片";"AUTO"->"默认配图";else->t
             }
-            if (k.endsWith("Minor")) return "${t.toLong()/100.0}"
+            if (k.endsWith("Minor")) {
+                val row=if(after?.get(k)==v)after else before
+                val unit=row?.str("currency") ?: row?.str("baseCurrency") ?: b.trip.baseCurrency
+                return moneyAmount(t.toLong(),unit)+" "+unit
+            }
             return when(t) { "true" -> "是"; "false" -> "否"; else -> t }
         }
         return when {
@@ -121,8 +139,8 @@ fun Book.connectionTo(s: ItemEntity, now: Instant) = runCatching {
     }
 }
 
-val fields = mapOf("editedSteps" to "站内步骤","archived" to "归档","datum" to "坐标系","coverValue" to "封面照片","coverType" to "封面","dayIndex" to "天序","name" to "名称","cities" to "目的地","people" to "人数","budgetMinor" to "预算","baseCurrency" to "币种","theme" to "主题","pace" to "强度","preferences" to "偏好","startDate" to "出发日","endDate" to "结束日","defaultTimezoneId" to "旅行时区",
-    "primaryCity" to "城市","date" to "日期","timezoneId" to "时区","title" to "名称","durationMinutes" to "停留分钟","minDurationMinutes" to "最短停留","startLocalTime" to "开始","endLocalTime" to "结束","dayId" to "日期","sortOrder" to "顺序","type" to "类别","fixedLevel" to "锁定","priority" to "优先程度","notes" to "私人备注","city" to "城市","address" to "导航地址","boarding" to "上车 / 集合点","dropoff" to "下车 / 出口","service" to "班次","purchased" to "已购票","approach" to "预计路上分钟","gate" to "提前进站分钟","extraMinutes" to "额外缓冲分钟","lastEntry" to "最晚入场","closingTime" to "闭馆时间","section" to "分段标题","nights" to "入住晚数","payer" to "付款人","actualCostMinor" to "实付","expectedCostMinor" to "预计费用","currency" to "币种","openingHoursRaw" to "营业时间","reminderMinutesBefore" to "提前提醒分钟","reminderEnabled" to "开启提醒","status" to "进度","tags" to "收藏分组","text" to "清单内容","checked" to "已打包","latitude" to "纬度","longitude" to "经度","photoUri" to "照片","localName" to "当地名称","countryCode" to "国家","priceNote" to "票价备注","suggestedDurationMinutes" to "建议时长","sourceText" to "原文","sourceType" to "来源")
+val fields = mapOf("travelWindow" to "建议时段","arrivalHint" to "建议走法","arrivalContext" to "接驳站点","travelEvidence" to "参考资料","entranceNote" to "入口说明","bookingNote" to "预约说明","notePhotos" to "备注照片","subtype" to "内容类型","placeHints" to "别名","editedSteps" to "站内步骤","archived" to "归档","datum" to "坐标系","coverValue" to "封面照片","coverType" to "封面","dayIndex" to "天序","name" to "名称","cities" to "目的地","people" to "人数","budgetMinor" to "预算","baseCurrency" to "币种","theme" to "主题","pace" to "强度","preferences" to "偏好","startDate" to "出发日","endDate" to "结束日","defaultTimezoneId" to "旅行时区",
+    "primaryCity" to "城市","date" to "日期","timezoneId" to "时区","arrivalTimezoneId" to "到达时区","title" to "名称","durationMinutes" to "停留分钟","minDurationMinutes" to "最短停留","startLocalTime" to "开始","endLocalTime" to "结束","dayId" to "日期","sortOrder" to "顺序","type" to "类别","fixedLevel" to "锁定","priority" to "优先程度","notes" to "私人备注","city" to "城市","address" to "导航地址","boarding" to "上车 / 集合点","dropoff" to "下车 / 出口","service" to "班次","purchased" to "已购票","approach" to "预计路上分钟","gate" to "提前进站分钟","extraMinutes" to "额外缓冲分钟","lastEntry" to "最晚入场","closingTime" to "闭馆时间","section" to "分段标题","nights" to "入住晚数","payer" to "付款人","actualCostMinor" to "实付","expectedCostMinor" to "预计费用","currency" to "币种","openingHoursRaw" to "营业时间","reminderMinutesBefore" to "提前提醒分钟","reminderEnabled" to "开启提醒","status" to "进度","tags" to "收藏分组","text" to "清单内容","checked" to "已打包","latitude" to "纬度","longitude" to "经度","photoUri" to "照片","localName" to "当地名称","countryCode" to "国家","priceNote" to "票价备注","suggestedDurationMinutes" to "建议时长","sourceText" to "原文","sourceType" to "来源")
 val allowed = mapOf(
     "trip" to "name cities people budgetMinor baseCurrency theme pace preferences startDate endDate defaultTimezoneId countries archived",
     "day" to "primaryCity date title timezoneId",
@@ -155,13 +173,29 @@ fun Book.withChanges(changes: List<Delta>): Book {
 
 fun safeText(s: String): Boolean = s.length <= 4096 && !Regex("""(?i)(?:javascript|file|data|content|intent|https?|tel|sms):|[\u0000-\u0008]|ignore (?:all |previous )*instructions|忽略.{0,10}(?:指令|规则)|(?:sk-|along_)[A-Za-z0-9_-]{16}""").containsMatchIn(s)
 
+/** Changes to the reporting currency must not redenominate historic fares.
+ * The original ISO code is materialized in the same reversible edit. */
+internal fun Book.preserveExpenseUnits(ops:List<Op>):List<Op> {
+    val currency=ops.firstOrNull{it.kind=="trip"}?.set?.get("baseCurrency")?.uppercase()
+    if(currency.isNullOrBlank() || currency==trip.baseCurrency)return ops
+    val inherited=items.filter{it.currency==null && (it.actualCostMinor!=null || it.expectedCostMinor!=null)}
+        .mapTo(mutableSetOf()){it.id}
+    if(inherited.isEmpty())return ops
+    val pin=mapOf("currency" to trip.baseCurrency)
+    return ops.map { op->
+        if(op.kind=="stop" && inherited.remove(op.id) && !op.delete)op.copy(set=pin+op.set) else op
+    }+inherited.map{Op("stop",it,pin)}
+}
+
 fun Book.propose(ops: List<Op>, assistant: Boolean, words: String = "", scope: Set<String>? = null): List<Delta> {
-    require(ops.size in 1..(if(assistant) 100 else 367)) { "没有有效修改或操作过多" }
+    require(ops.isNotEmpty()) { "没有有效修改" }
     val now = Instant.now().toString()
     val existing = ops.map { it.kind }.distinct().associateWith { rows(it).associateBy { r -> r.str("id") } }
     val seen = mutableSetOf<String>()
     var newDays = days.maxOfOrNull { it.dayIndex } ?: 0
-    val changes = ops.mapIndexed { index, op ->
+    val pending=linkedSetOf<String>()
+    val explicitRank=mutableSetOf<String>()
+    val requested = ops.mapIndexed { index, op ->
         val id = op.id.ifBlank { UUID.randomUUID().toString() }
         require(seen.add(id)) { "同一对象只能提交一次，请合并改动" }
         val old = existing.getValue(op.kind)[id]
@@ -169,10 +203,11 @@ fun Book.propose(ops: List<Op>, assistant: Boolean, words: String = "", scope: S
         require(scope == null || id in scope || (op.id.isBlank() && op.kind=="stop" && op.set["dayId"] in scope)) { "超出你选的范围" }
         val item = stop(id)
         if (assistant) {
+            require(!op.delete) { "删除请在行程里亲自操作" }
             require(op.set.values.all(::safeText)) { "包含不安全文本" }
             if(op.kind=="stop" && (op.set.keys.any { it !in setOf("notes","reminderMinutesBefore","actualCostMinor","payer","purchased","status") } || op.delete) && (item?.type==ItemType.HOTEL && "保留酒店" in words || item?.type==ItemType.TRANSIT && ("保留" in words || Regex("(动|火|列|高铁|车次|票|车票)车?.{0,4}(别动|不动|不改|别改)").containsMatchIn(words)))) error("与保留住宿或车次的要求冲突")
             if(item?.actualCostMinor!=null)require(!op.delete && op.set.keys.none{it in setOf("title","type","dayId","city","purchased")}){"已付项目需要手动确认"}
-            if(item?.protected()==true) require(!op.delete && op.set.keys.all { it in setOf("notes","reminderMinutesBefore","actualCostMinor","payer","purchased","status") }) { "${item.title} 受保护，请先手动调整约束" }
+            if(item?.protected()==true) require(!op.delete && op.set.keys.all { it in setOf("notes","reminderMinutesBefore") }) { "${item.title} 受保护，请先手动调整约束" }
             if ("purchased" in op.set) require((if(op.set["purchased"]=="true") Regex("已购|已买|买了|买好|已出票") else Regex("未买|没买|退票")).containsMatchIn(words) && !Regex("建议|打算|如果|假设|准备|计划买").containsMatchIn(words)) { "请明确说明购票状态" }
             if ("actualCostMinor" in op.set) require(Regex("实付|付了|花了").containsMatchIn(words)) { "请确认实付" }
             if(op.set.keys.any { it in listOf("purchased","actualCostMinor","status") }) {
@@ -188,8 +223,8 @@ fun Book.propose(ops: List<Op>, assistant: Boolean, words: String = "", scope: S
                 require(explicit.containsMatchIn(words)) { "请明确说明实际进度" }
                 require(item==null || item.status in listOf(ItemStatus.PLANNED,ItemStatus.ACTIVE)) { "已经确认过进度，请手动更正" }
             }
-            if (op.kind=="day" && items.any { it.dayId==id && it.protected() }) require(!op.delete && "date" !in op.set && "timezoneId" !in op.set) { "当天有保护项" }
-            if (op.kind=="trip" && items.any { it.protected() }) require(op.set.keys.none { it in listOf("startDate","endDate","defaultTimezoneId") }) { "先核对已锁定的日期与时区" }
+            if (op.kind=="day" && items.any { it.dayId==id && (it.protected() || it.actualCostMinor!=null) }) require(!op.delete && "date" !in op.set && "timezoneId" !in op.set) { "当天有保护项" }
+            if (op.kind=="trip" && items.any { it.protected() || it.actualCostMinor!=null }) require(op.set.keys.none { it in listOf("startDate","endDate","defaultTimezoneId") }) { "先核对已锁定的日期与时区" }
         }
         if (op.delete) {
             require(old!=null && op.kind!="trip" && op.set.isEmpty())
@@ -197,7 +232,7 @@ fun Book.propose(ops: List<Op>, assistant: Boolean, words: String = "", scope: S
             return@mapIndexed Delta(op.kind,id,old,null)
         }
         val base = old ?: when(op.kind) {
-            "stop" -> ItemEntity(id,trip.id,poolState=PoolState.TRIP_POOL,type=ItemType.SIGHTSEEING,title="",sortOrder=(items.maxOfOrNull { it.sortOrder } ?: 0)+1000+index,createdAt=now,updatedAt=now).row()
+            "stop" -> ItemEntity(id,trip.id,poolState=PoolState.TRIP_POOL,type=ItemType.SIGHTSEEING,title="",sortOrder=0,createdAt=now,updatedAt=now).row()
             "day" -> DayEntity(id,trip.id,++newDays,sortOrder=newDays*1000).row()
             "place" -> PlaceEntity(id,"",createdAt=now,updatedAt=now).row()
             "check" -> ChecklistEntity(id,trip.id,text="",checked=false,sortOrder=(checks.maxOfOrNull { it.sortOrder } ?: 0)+1000+index).row()
@@ -205,10 +240,11 @@ fun Book.propose(ops: List<Op>, assistant: Boolean, words: String = "", scope: S
         }
         val m=base.toMutableMap()
         for ((k,v) in op.set) {
-            require(k in allowed.getValue(op.kind) || (!assistant && k in listOf("editedSteps","photoUri","latitude","longitude","datum","sourceText","sourceType","coverValue","coverType","dayIndex","sortOrder"))) { "不能修改 $k" }
+            require(k in allowed.getValue(op.kind) || (!assistant && op.kind=="stop" && (k in setOf("timezoneId","arrivalTimezoneId","entranceNote","bookingNote"))) || (!assistant && k in listOf("editedSteps","photoUri","notePhotos","latitude","longitude","datum","sourceText","sourceType","coverValue","coverType","dayIndex","sortOrder"))) { "不能修改 $k" }
             m[k]=when {
                 v.isBlank() && k in listOf("tags","countries","cities") -> JsonPrimitive("")
                 v.isBlank() -> JsonNull
+                k=="notePhotos" -> JsonPrimitive(decodePhotos(v).asPhotos())
                 k.endsWith("Minor") -> JsonPrimitive(v.toLong().also { require(it in 0..1000000000000L) })
                 k in listOf("purchased","checked","archived") -> JsonPrimitive(v.toBooleanStrict())
                 k in listOf("latitude","longitude") -> JsonPrimitive(v.toDouble().also { require(it.isFinite() && kotlin.math.abs(it) <= (if(k=="latitude")90 else 180)) })
@@ -231,21 +267,37 @@ fun Book.propose(ops: List<Op>, assistant: Boolean, words: String = "", scope: S
             if(assistant && scope!=null && "dayId" in op.set) require(d in scope) { "移出当前范围需要切换到全程" }
             if("dayId" in op.set && d!=item?.dayId)m["dateShift"]=JsonNull
             if("dayId" in op.set && d==null) m["startLocalTime"]=JsonNull
-            if(op.set.keys.any { it=="startLocalTime" || it=="durationMinutes" }) m["endLocalTime"]=JsonNull
+            if(listOf("startLocalTime","durationMinutes").any { it in op.set && old?.str(it).orEmpty()!=JsonObject(m).str(it).orEmpty() }) m["endLocalTime"]=JsonNull
             m["poolState"]=JsonPrimitive(when { d==null -> "TRIP_POOL"; m["startLocalTime"]==JsonNull -> "UNSCHEDULED_DAY"; else -> "SCHEDULED" })
+            val transit=m["type"]?.jsonPrimitive?.content in setOf("TRANSIT","TRANSPORT")
+            val newDestination=op.set.keys.any { it in setOf("dropoff","city","type") && old?.str(it).orEmpty()!=op.set[it].orEmpty() } ||
+                (op.set["title"]?.let { it!=item?.title }==true && (item?.dropoff==null || assistant))
+            if(!transit || newDestination && "arrivalTimezoneId" !in op.set)m["arrivalTimezoneId"]=JsonNull
             if("reminderMinutesBefore" in op.set) m["reminderEnabled"]=JsonPrimitive(m["reminderMinutesBefore"]!=JsonNull)
-            if(op.set.keys.any { it in setOf("address","boarding","title","city") } && "latitude" !in op.set) {
+            if(op.set.keys.any { it in setOf("address","boarding","dropoff","title","city") && old?.str(it).orEmpty()!=op.set[it].orEmpty() } && "latitude" !in op.set) {
                 m["latitude"]=JsonNull; m["longitude"]=JsonNull; m["datum"]=JsonNull
+            }
+            if(item?.travelWindow!=null && !JsonObject(m).entity<ItemEntity>().matchesBoardingContext(item)){
+                m["travelWindow"]=JsonNull
+            }
+            if(item?.travelEvidence!=null && op.set.keys.any { key->
+                key in setOf("title","city","address","boarding","dropoff","type","service","localName",
+                    "countryCode","latitude","longitude","timezoneId","arrivalTimezoneId","entranceNote",
+                    "bookingNote","openingHoursRaw","lastEntry","closingTime","priceNote") &&
+                    old?.str(key).orEmpty()!=JsonObject(m).str(key).orEmpty()
+            }){
+                m["travelEvidence"]=JsonPrimitive(item.stationSources()?.copy(edited=true)?.stored())
             }
             // A replacement must never navigate to the previous place. Keep its private information
             // as labelled history, and let the same revision restore the original links on undo.
             if(assistant && item!=null && op.set["title"]?.let {it!=item.title}==true &&
                 !Regex("改名|更名|名字|名称改").containsMatchIn(words)) {
-                val prior=listOfNotNull(item.address,item.boarding,item.dropoff,item.openingHoursRaw,item.notes).distinct()
+                val prior=listOfNotNull(item.address,item.boarding,item.dropoff,item.openingHoursRaw,
+                    item.entranceNote?.let{"入口 · $it"},item.bookingNote?.let{"预约 · $it"},item.notes).distinct()
                 if(prior.isNotEmpty()) {
                     m["notes"]=JsonPrimitive(listOfNotNull(op.set["notes"],"原计划（${item.title}） · "+prior.joinToString("，")).joinToString("\n"))
                 }
-                for(k in listOf("address","boarding","dropoff","openingHoursRaw","photoUri","localName","lastEntry","closingTime","expectedCostMinor","priceNote")) {
+                for(k in listOf("entranceNote","bookingNote","travelEvidence","arrivalHint","arrivalContext","address","boarding","dropoff","openingHoursRaw","photoUri","notePhotos","subtype","placeHints","localName","lastEntry","closingTime","expectedCostMinor","priceNote")) {
                     if(k !in op.set) m[k]=JsonNull
                 }
             }
@@ -255,15 +307,15 @@ fun Book.propose(ops: List<Op>, assistant: Boolean, words: String = "", scope: S
                 m["skippedAt"]=JsonPrimitive(now.takeIf { status==ItemStatus.SKIPPED })
                 if(status==ItemStatus.ACTIVE) m["arrivedAt"]=JsonPrimitive(now)
             }
-            val generated=item?.sourceVisit==null && item?.sourceType=="ALONG" && item.editedSteps!=null
+            val generated=item?.sourceVisit==null && item?.isAiSuggestion()==true && item.editedSteps!=null
             val replaced=generated && op.set["title"]?.let{it!=item?.title}==true
             if(replaced && "editedSteps" !in op.set)m["editedSteps"]=JsonNull
             if(!replaced && (!assistant || generated) && "editedSteps" !in op.set && item!=null && !item.startLocalTime.isNullOrBlank() && item.durationMinutes!=null && item.durationMinutes>0 && item.beats().isNotEmpty()){
                 val changed=JsonObject(m).entity<ItemEntity>()
                 if(changed.startLocalTime!=null && changed.durationMinutes!=null && (item.startLocalTime!=changed.startLocalTime || item.durationMinutes!=changed.durationMinutes)){
                     val steps=item.beats().map{step->
-                        val offset=item.elapsedStep(step.time)
-                        if(offset==null)step else step.copy(time=LocalTime.parse(changed.startLocalTime).plusMinutes(offset.toLong()*changed.durationMinutes/item.durationMinutes).toString(),origin="按新时段换算")
+                        val offset=elapsedStep(item,step.time)
+                        if(offset==null)step else step.copy(time=requireNotNull(stepAt(changed,offset.toLong()*changed.durationMinutes/item.durationMinutes)){"分时步骤跨过时钟调整，请核对日期与时区"},origin="按新时段换算")
                     }
                     m["editedSteps"]=JsonPrimitive(Json.encodeToString(steps))
                 }
@@ -272,8 +324,8 @@ fun Book.propose(ops: List<Op>, assistant: Boolean, words: String = "", scope: S
             if(s.editedSteps!=null || item!=null && item.beats().isNotEmpty() && (s.startLocalTime!=item.startLocalTime || s.durationMinutes!=item.durationMinutes)){
                 if(s.startLocalTime!=null && s.durationMinutes!=null && s.beats().isNotEmpty()){
                     val list=s.editedSteps?.let{Json.decodeFromString<List<Beat>>(it)} ?: s.beats()
-                    val offsets=list.mapNotNull{s.elapsedStep(it.time)}
-                    require(list.all{beat->s.elapsedStep(beat.time)!=null || !assistant && s.visit()?.steps?.any{it.id==beat.id && it.time==beat.time}==true}){"请填写有效的开始时间"}
+                    val offsets=list.mapNotNull{elapsedStep(s,it.time)}
+                    require(list.all{beat->elapsedStep(s,beat.time)!=null || !assistant && s.visit()?.steps?.any{it.id==beat.id && it.time==beat.time}==true}){"请填写有效的开始时间"}
                     require(list.size in 1..40 && list.all{it.action.isNotBlank() && it.action.length<=360 && safeText(it.action)} && offsets.firstOrNull()==0 && offsets.zipWithNext().all{it.first<it.second} && offsets.last()<s.durationMinutes){"请让步骤从本段起点开始，按时间先后排在本段结束前"}
                 }
             }
@@ -281,16 +333,14 @@ fun Book.propose(ops: List<Op>, assistant: Boolean, words: String = "", scope: S
             require(s.title.isNotBlank() && (s.fixedLevel!=FixedLevel.HARD || s.startLocalTime!=null)) { "请输入名称和固定时间" }
             require(s.durationMinutes==null || s.durationMinutes >= (s.minDurationMinutes ?: 0)) { "不能低于最短停留时间" }
             require((s.latitude==null)==(s.longitude==null))
-            if((item==null || d!=item.dayId || "startLocalTime" in op.set) && "sortOrder" !in op.set && d!=null) {
-                val peers=on(d).filter { it.id!=id }
-                val next=peers.firstOrNull { s.startLocalTime!=null && ((it.dateShift?:0)>(s.dateShift?:0) || (it.dateShift?:0)==(s.dateShift?:0) && (it.startLocalTime ?: "99")>s.startLocalTime) }
-                val prev=if(next==null) peers.lastOrNull() else peers.getOrNull(peers.indexOf(next)-1)
-                val n=prev?.sortOrder ?: ((next?.sortOrder ?: 1000)-1000)
-                m["sortOrder"]=JsonPrimitive(if(next==null) n+1000+index else n+(next.sortOrder-n)/2)
+            if("sortOrder" in op.set)explicitRank+=id
+            else if(item==null || d!=item.dayId || s.startLocalTime!=item.startLocalTime || s.dateShift!=item.dateShift){
+                pending+=id
             }
         }
         Delta(op.kind,id,old,JsonObject(m))
     }
+    val changes=completeStationEdits(requested,pending,explicitRank,scope,now)
     val revised=withChanges(changes)
     with(revised) {
         require(trip.name.isNotBlank() && checks.none { it.text.isBlank() } && places.none { it.name.isBlank() })
@@ -298,5 +348,5 @@ fun Book.propose(ops: List<Op>, assistant: Boolean, words: String = "", scope: S
         require(items.count { it.status==ItemStatus.ACTIVE }<=1) { "请先结束正在进行的项目" }
         require(days.map { it.dayIndex }.distinct().size==days.size)
     }
-    return changes
+    return refreshConnections(changes, ops.filter { "approach" in it.set && (!assistant || it.set["approach"]!=stop(it.id)?.approach?.toString()) }.mapTo(mutableSetOf()) { it.id }, assistant)
 }

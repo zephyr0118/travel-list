@@ -6,6 +6,7 @@ import androidx.activity.compose.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.KeyboardOptions
@@ -21,6 +22,10 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.input.*
 import androidx.compose.ui.text.style.*
@@ -30,7 +35,6 @@ import com.example.tripexecutor.data.*
 import com.example.tripexecutor.domain.*
 import com.example.tripexecutor.provider.*
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.serialization.json.*
 import java.time.*
 import java.io.File
@@ -47,15 +51,37 @@ import androidx.compose.ui.draw.shadow
 }
 @Composable fun Navigation(vm:MainViewModel,page:String) {
     Surface(color=C.surface) {
-        Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal=20.dp),verticalAlignment=Alignment.CenterVertically){
-            Shortcut("旅行",Icons.Rounded.Explore,page=="旅行"){vm.go("旅行",true)}
-            Shortcut("沿途 AI",Icons.Rounded.AutoAwesome){vm.openAssistant()}
-            Shortcut("我的",Icons.Rounded.Person,page=="我的"){vm.go("我的",true)}
+        Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal=6.dp).selectableGroup(),
+            verticalAlignment=Alignment.CenterVertically){
+            val large=LocalDensity.current.fontScale>1.35f
+            @Composable fun RowScope.tab(name:String,label:String,icon:ImageVector) {
+                val current=name==page
+                val ink=if(current)Blue else Sub
+                Column(Modifier.weight(1f).clip(Curve).selectable(current,role=Role.Tab){
+                    when {
+                        current->Unit
+                        name!="助手"->vm.go(name,true)
+                        vm.studio.busy->vm.studio.returnToTask()
+                        else->vm.openAssistant()
+                    }
+                }.heightIn(min=62.dp).padding(vertical=6.dp),horizontalAlignment=Alignment.CenterHorizontally,
+                    verticalArrangement=Arrangement.Center) {
+                    Icon(icon,null,Modifier.size(23.dp),ink)
+                    Gap(3)
+                    Text(label,fontSize=12.sp,lineHeight=16.sp,maxLines=1,overflow=TextOverflow.Ellipsis,color=ink,
+                        fontWeight=if(current)FontWeight.Bold else FontWeight.Medium)
+                }
+            }
+            tab("旅行","计划",Icons.Rounded.Explore)
+            tab("收藏","收藏",Icons.Rounded.BookmarkBorder)
+            tab("助手",if(large)"AI" else "沿途 AI",Icons.Rounded.AutoAwesome)
+            tab("行囊","行囊",Icons.Rounded.WorkOutline)
+            tab("我的","我的",Icons.Rounded.Person)
         }
     }
 }
 
-@Composable private fun VoiceButton(onWords:(String)->Unit){
+@Composable internal fun VoiceButton(onWords:(String)->Unit){
     val ctx=LocalContext.current
     val voice=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()){result->
         result.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let(onWords)
@@ -68,17 +94,20 @@ import androidx.compose.ui.draw.shadow
     }){Icon(Icons.Rounded.Mic,"语音输入",tint=Blue)}
 }
 
-@Composable fun Composer(text:String,hint:String,large:Boolean,busy:Boolean,update:(String)->Unit,send:()->Unit){
+@Composable fun Composer(text:String,hint:String,large:Boolean,busy:Boolean,update:(String)->Unit,allowSupplement:Boolean=false,send:()->Unit){
+    val supplement=busy && allowSupplement && text.isNotBlank()
     val shape=RoundedCornerShape(if(large)24.dp else 19.dp)
     val focus=LocalFocusManager.current
     Column(Modifier.fillMaxWidth()
-        .background(C.surface,shape).border(1.dp,if(large)Blue.copy(.54f) else C.outlineVariant,shape).padding(10.dp)){
+        .then(if(large)Modifier.shadow(12.dp,shape,spotColor=Blue.copy(.17f),ambientColor=Blue.copy(.10f)) else Modifier)
+        .background(C.surface,shape).border(1.dp,if(large)Blue.copy(.25f) else C.outlineVariant,shape).padding(10.dp)){
         Row(verticalAlignment=Alignment.CenterVertically) {
             BasicTextField(text,update,Modifier.weight(1f).heightIn(min=if(large)82.dp else 40.dp,max=128.dp).padding(8.dp),
-                enabled=!busy,cursorBrush=SolidColor(Blue),textStyle=LocalTextStyle.current.copy(fontSize=16.sp,lineHeight=24.sp,color=Ink),
+                enabled=!busy || allowSupplement,cursorBrush=SolidColor(Blue),textStyle=LocalTextStyle.current.copy(fontSize=16.sp,lineHeight=24.sp,color=Ink),
                 decorationBox={inner->Box(Modifier.fillMaxWidth()){if(text.isEmpty())Text(hint,fontSize=15.sp,lineHeight=23.sp,color=Sub);inner()}})
-            if(!large && !busy)VoiceButton{update(text+it)}
-            if(!large)RoundIcon(if(busy)Icons.Rounded.Stop else Icons.Rounded.ArrowUpward,if(busy)"停止" else "发送",Blue,C.onPrimary,48){focus.clearFocus();send()}
+            if(!large && (!busy || allowSupplement && !supplement))VoiceButton{update(text+it)}
+            if(!large)RoundIcon(if(busy && !supplement)Icons.Rounded.Stop else Icons.Rounded.ArrowUpward,
+                when{supplement->"补充要求";busy->"停止";else->"发送"},Blue,C.onPrimary,48){focus.clearFocus();send()}
         }
         if(large) Row(verticalAlignment=Alignment.CenterVertically) {
             VoiceButton{update(text+it)}
@@ -94,21 +123,26 @@ import androidx.compose.ui.draw.shadow
     val preferences=remember{vm.context.getSharedPreferences("travel-style",0)}
     var solo by remember { mutableStateOf(preferences.getBoolean("solo",false)) }
     val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){uris->
-        if(uris.isNotEmpty())vm.studio.open(null,text=vm.wish,category="导入",fresh=true,photos=uris.take(3))
+        if(uris.isNotEmpty())vm.studio.open(null,text=vm.wish,category="导入",fresh=true,photos=uris.distinct())
     }
     val typing=WindowInsets.ime.getBottom(LocalDensity.current)>0
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=19.dp)) {
-        Gap(if(typing)4 else 30)
-        Head(if(guide)"把攻略变成路线" else "想去哪儿？",34)
-        Gap(7);Caption(if(guide)"支持文字、图片和公开链接。受限笔记可补充截图。" else "告诉我目的地和想做的事，路上随时改。")
-        Gap(18)
+        Gap(if(typing)4 else 20)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            if(!guide && !typing && maxWidth>=314.dp && LocalDensity.current.fontScale<=1.15f)
+                TravelRibbon(Modifier.size(98.dp,78.dp).align(Alignment.TopEnd))
+            Column(Modifier.fillMaxWidth()) {
+                Gap(if(typing)0 else 16)
+                Head(if(guide)"把攻略变成路线" else "想去哪儿？",32)
+                Gap(10)
+                Text(if(guide)"可粘贴文字、公开链接，或选择截图。" else "说说你想去的地方，路上随时能改。",fontSize=14.sp,lineHeight=21.sp,color=Sub)
+            }
+        }
+        Gap(20)
         Composer(vm.wish,if(guide)"粘贴攻略，用换行或 → 分隔地点" else "输入目的地、天数和愿望…",true,vm.busy,{vm.wish=it}){
             if(vm.wish.isBlank()) vm.studio.open(null)
             else if(guide)vm.request(false,true)
-            else {
-                val style=if(solo && !overridesSolo(vm.wish))"\n默认偏好（以本次明确要求为先）一个人特种兵旅行，早出晚归，尽量详细，保留三餐和返程余量，按片区少走回头路。" else ""
-                vm.studio.open(null,text=vm.wish+style,send=true,fresh=true)
-            }
+            else vm.planWish(vm.wish,solo)
         }
         var more by rememberSaveable{mutableStateOf(false)}
         if(!guide && !typing){
@@ -174,6 +208,8 @@ import androidx.compose.ui.draw.shadow
     var history by remember {mutableStateOf(false)}
     var setting by remember {mutableStateOf(false)}
     val scroll=rememberLazyListState()
+    val jumping=rememberCoroutineScope()
+    val dragging by scroll.interactionSource.collectIsDraggedAsState()
     val copy=LocalClipboardManager.current
     val app=LocalContext.current
     var pictureToSave by rememberSaveable {mutableStateOf<String?>(null)}
@@ -206,10 +242,24 @@ import androidx.compose.ui.draw.shadow
             editing=null
         }})
     }
-    val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){list->if(list.isNotEmpty()) {s.images=list.take(3);if(scope==null)s.mode="导入"}}
+    val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){list->if(list.isNotEmpty()) {s.images=list.distinct();if(scope==null)s.mode="导入"}}
     val typing=WindowInsets.ime.getBottom(LocalDensity.current)>0
-    LaunchedEffect(turns.size,s.busy,typing) {
-        if(turns.isNotEmpty() && !scroll.isScrollInProgress)scroll.scrollToItem(if(s.busy || stop!=null && turns.last().target!=stop.id)turns.size else turns.lastIndex)
+    // A newly inserted request can be shorter than the viewport. The first
+    // scroll is then clamped to part of the preceding answer. Follow its
+    // measured growth until the request header is visible, unless the user
+    // explicitly navigated back through history.
+    val last=turns.lastOrNull()
+    LaunchedEffect(last?.at,s.thread.id,last?.task?.lastSeq,s.busy) {
+        if(last!=null && !s.readingHistory){
+            withFrameNanos{}
+            if(!s.readingHistory && !scroll.isScrollInProgress){
+                val target=if(!s.busy && stop!=null && last.target!=stop.id)turns.size else turns.lastIndex
+                if(scroll.firstVisibleItemIndex<target)scroll.scrollToItem(target)
+            }
+        }
+    }
+    LaunchedEffect(dragging,s.thread.id) {
+        if(dragging && s.busy)s.readingHistory=true
     }
     Column(Modifier.fillMaxSize()){
         Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -236,13 +286,20 @@ import androidx.compose.ui.draw.shadow
             itemsIndexed(turns,key={_,t->t.at}){_,t->
                 Column {
                     Box(Modifier.align(Alignment.End).padding(start=28.dp).background(C.primaryContainer,RoundedCornerShape(18.dp,18.dp,3.dp,18.dp)).padding(13.dp)){
-                        Text(t.question,fontSize=16.sp,lineHeight=24.sp)
+                        var fullQuestion by rememberSaveable(t.at){mutableStateOf(false)}
+                        val long=t.question.length>100 || t.question.count{it=='\n'}>4
+                        Column{
+                            Text(t.question,fontSize=16.sp,lineHeight=24.sp,
+                                maxLines=if(fullQuestion || !long)Int.MAX_VALUE else 4,overflow=TextOverflow.Ellipsis)
+                            if(long)Action(if(fullQuestion)"收起" else "完整要求"){fullQuestion=!fullQuestion}
+                        }
                     }
                     Gap(14)
+                    if(t.task!=null)TaskCard(s,t,t.at==turns.lastOrNull()?.at,scope)
                     if(t.research.isNotEmpty()){
                         var show by remember(t.at){mutableStateOf(false)}
                         Action(if(show)"收起依据" else "查看资料与试算"){show=!show}
-                        if(show)Text(t.research.replace("getOpenFacts","看点").replace("resolvePoi","地点").replace("checkSchedule","日程").replace("getForecast","天气").replace("findLicensedPhotos","图片"),fontSize=14.sp,lineHeight=22.sp)
+                        if(show)ResearchNotes(t)
                     }
                     t.calculation?.let { proof->
                         Column(Modifier.fillMaxWidth().background(Tint,Curve).padding(14.dp)){Caption("按你给的数值复算",Blue);Text(proof,lineHeight=23.sp)}
@@ -250,7 +307,11 @@ import androidx.compose.ui.draw.shadow
                     }
                     if(t.source=="本地试算")Caption("根据已保存步骤试算",Blue)
                     if(t.answer.isNotEmpty()){
-                        androidx.compose.foundation.text.selection.SelectionContainer{Text(t.answer.replace("**","").replace("### ",""),fontSize=16.sp,lineHeight=26.sp)}
+                        val answer=remember(t.answer){plainAnswer(t.answer)}
+                        val measured=t.task?.takeIf{!it.running && t.at==turns.lastOrNull()?.at}
+                        androidx.compose.foundation.text.selection.SelectionContainer{
+                            Text(answer,Modifier.planningVisibility(s,measured,result=true),fontSize=16.sp,lineHeight=26.sp)
+                        }
                         Gap(8)
                     }
                     t.image?.let {image->
@@ -262,7 +323,7 @@ import androidx.compose.ui.draw.shadow
                         Action("分享图片"){app.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("image/*").putExtra(Intent.EXTRA_STREAM,Uri.parse(image)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),"分享 AI 创作"))}
                         if(scope?.trip?.coverValue==image)Caption("当前封面 · 在日程可撤销上次操作") else if(scope!=null)Action("设为封面"){vm.change(scope,listOf(Op("trip",scope.trip.id,mapOf("coverType" to "PHOTO","coverValue" to image))),true)}
                     }
-                    if(!s.busy && t.state !in listOf("已回答","已生成"))Caption(t.state)
+                    if(!s.busy && t.state !in listOf("已回答","已生成") && t.state!=t.task?.state?.label)Caption(t.state)
                     if(!s.busy && t.at==turns.lastOrNull()?.at && t.choices.size==2 &&
                         t.target==vm.assistantTarget && t.state=="已回答"){
                         Caption("先看时间和步骤的变化，确认后才更新行程")
@@ -272,12 +333,13 @@ import androidx.compose.ui.draw.shadow
                         }
                     }
                     if(!s.busy)Strip {
+                        val pinned=t.at==turns.lastOrNull()?.at && t.patch.isNotEmpty()
                         if(t.state=="已采纳" && t.patch.isNotEmpty() && s.thread.turns.lastOrNull{it.patch.isNotEmpty() && it.state=="已采纳"}==t)Action("撤销上次调整",Icons.Rounded.Undo){vm.undo(true)}
-                        if(t.state=="待确认")Action(if(t.plan!=null)"查看草案" else "看改动",Icons.Rounded.CompareArrows,true){s.preview(t)}
-                        if(t.answer.isNotBlank())Action("复制"){copy.setText(androidx.compose.ui.text.AnnotatedString(t.answer))}
+                        if(t.state=="待确认" && !pinned && (t.plan==null || t.task==null || t.at!=turns.lastOrNull()?.at))Action(if(t.plan!=null)"查看草案" else "看改动",Icons.Rounded.CompareArrows,true){s.preview(t)}
+                        if(t.answer.isNotBlank())Action("复制"){copy.setText(androidx.compose.ui.text.AnnotatedString(plainAnswer(t.answer)))}
                         if(t.answer.isNotBlank() && t.image==null)Action("编辑分享"){editing=t}
                         Action("改写提问"){s.input=t.question;s.mode=t.category}
-                        if(t.state=="待确认")Action("拒绝"){s.activeProposal=t.at;s.decision("已拒绝")}
+                        if(t.state=="待确认" && !pinned)Action("拒绝"){s.activeProposal=t.at;s.decision("已拒绝")}
                     }
                 }
             }
@@ -285,35 +347,28 @@ import androidx.compose.ui.draw.shadow
                 Head(stop.title,17)
                 stop.visitIdeas().take(2).forEach{q->Menu(q,icon=Icons.Rounded.NorthWest){s.input=q;s.ask()}}
             }
-            if(s.busy)item {
-                if(s.live.isBlank())Caption("正在整理这次需求…",Blue)
-                LinearProgressIndicator(Modifier.fillMaxWidth());Gap()
-                Text(s.live.ifBlank{if(s.mode=="绘图")"等待图片服务…" else "正在等待回复…"},lineHeight=25.sp)
-                turns.lastOrNull()?.plan?.let{plan->
-                    plan.days.forEach{d->
-                        val sights=d.items.filter{it.type==ItemType.SIGHTSEEING}
-                        Gap(8)
-                        Column(Modifier.fillMaxWidth().background(Tint,Curve).padding(12.dp)){
-                            Head("D${d.dayIndex}   ${d.city.orEmpty()}   ·   ${d.items.size} 段",15)
-                            Text(sights.joinToString(" → "){it.title},fontSize=14.sp,lineHeight=21.sp)
-                            val ready=sights.count{it.guidance.isNotEmpty()}
-                            if(ready>0)Caption("已补充 $ready 站分时步骤",Blue)
-                        }
-                    }
-                }
+        }
+        if(s.busy && turns.isNotEmpty()){
+            ActivePlanningBar(s,turns.last()){
+                s.readingHistory=false
+                jumping.launch{scroll.animateScrollToItem(turns.lastIndex)}
             }
         }
         if(!s.busy && turns.lastOrNull()?.state=="待确认" && turns.last().patch.isNotEmpty()){
             val t=turns.last()
-            Row(Modifier.fillMaxWidth().padding(horizontal=15.dp),verticalAlignment=Alignment.CenterVertically){
+            Row(Modifier.fillMaxWidth().planningVisibility(s,t.task,result=true,editable=true)
+                .padding(horizontal=15.dp),verticalAlignment=Alignment.CenterVertically){
                 Box(Modifier.weight(1f)){Caption("${t.patch.size} 处调整 · 还未写入")}
+                Action("拒绝"){s.activeProposal=t.at;s.decision("已拒绝")}
                 Action("核对方案",Icons.Rounded.CompareArrows,true){s.preview(t)}
             }
         }
-        if(s.lastError.isNotEmpty())Box(Modifier.padding(horizontal=16.dp)){Caption(s.lastError,C.error)}
-        if(s.images.isNotEmpty() && !s.busy)Strip {
-            s.images.forEach {u->Picture(Scene.CRAFT,Modifier.size(56.dp).clip(Curve),u.toString())}
-            Action("移除"){s.images=emptyList()}
+        if(s.lastError.isNotEmpty() && (s.readingHistory ||
+                turns.lastOrNull()?.task?.events?.lastOrNull()?.message!=s.lastError))
+            Box(Modifier.padding(horizontal=16.dp)){Caption(s.lastError,C.error)}
+        if(s.images.isNotEmpty() && !s.busy)LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
+            items(s.images,key={it.toString()}) {u->Picture(Scene.CRAFT,Modifier.size(56.dp).clip(Curve),u.toString())}
+            item{Action("移除"){s.images=emptyList()}}
         }
         if(!s.busy && !typing)Strip {
             IconButton(onClick={pick.launch(arrayOf("image/*"))}){Icon(Icons.Rounded.AddPhotoAlternate,"添加图片")}
@@ -327,20 +382,65 @@ import androidx.compose.ui.draw.shadow
             }},confirmButton={Action("关闭"){show=false}})
         }
         Box(Modifier.padding(horizontal=12.dp,vertical=8.dp)){
-            Composer(s.input,when(s.mode){"绘图"->"封面、日签或海报，写下风格和比例";"文稿"->"写讲解、通知、游记…";else->"继续聊，或说说想改哪里"},false,s.busy,{s.input=it}){if(s.busy)s.cancel()else s.ask()}
+            val supplement=s.busy && s.mode=="对话" && !s.committing
+            val hint=if(supplement)"补充要求，随时调整…" else when(s.mode){
+                "绘图"->"封面、日签或海报，写下风格和比例"
+                "文稿"->"写讲解、通知、游记…"
+                else->"继续聊，或说说想改哪里"
+            }
+            Composer(s.input,hint,false,s.busy,{s.input=it},allowSupplement=supplement){
+                when{
+                    supplement && s.input.isNotBlank()->s.supplement()
+                    s.busy->s.cancel()
+                    else->s.ask()
+                }
+            }
         }
     }
-    if(s.consent)AlertDialog(onDismissRequest={s.consent=false},title={Head(if(s.configured)"本次会发送什么？" else "连接个人 AI 服务")},text={
+    if(s.consent){
+        val permissions=remember(s.thread.id,s.destination){
+            PlannerPermissions(vm.context){
+                vm.cancelDraftMedia()
+                vm.researchQueue(emptyList())
+            }
+        }
+        fun send(always:Boolean)=s.submit(always){if(s.mode!="绘图")permissions.approve()}
+        AlertDialog(onDismissRequest={s.cancelSwitch()},title={Head(if(s.configured)"本次会发送什么？" else "连接个人 AI 服务")},text={
         Column(Modifier.verticalScroll(rememberScrollState())){
             Caption(s.destination,Blue);Gap()
+            s.scopeSwitch?.let{choice->
+                Head("仅预览第 ${choice.day.number} 天",17)
+                Caption(choice.day.note)
+                Text("这次只处理所选日期，其他天保留。请核对原提问，按需删去另一天的要求。")
+                Field(choice.question,"本次提问",3,change=s::editSwitch)
+                if(s.lastError.isNotBlank())Caption(s.lastError,C.error)
+            }
+            val previous=s.unfinishedDraft()
+            if(s.followDraft!=null && previous?.plan!=null){
+                Row(Modifier.fillMaxWidth().toggleable(s.followDraft==true,role=Role.Checkbox){
+                    s.followDraft=it
+                }.heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
+                    Checkbox(s.followDraft==true,null);Space()
+                    Text("接着上次的 ${previous.plan.days.size} 天草案安排",fontSize=15.sp)
+                }
+                Caption(if(s.followDraft==true)"带上原要求、已排路线和有效资料，优先采用本次补充。"
+                    else "只处理本次新要求。上次的草案仍在会话里。")
+            }
+            if(s.resending)Caption("上次请求可能已经计费。确认后将按本次要求继续，可能产生新的费用。",C.error)
             Text(if(!s.configured)"请在设置中保存自己的服务密钥。离线可手动创建、整理攻略和编辑行程。"
                 else if(s.mode=="绘图")"按图像接口请求 1 张，发送城市、上次创作提示和本次描述。可能单独收费，当前费率未核实。不会自动更换模型。"
                 else "发送提问、相关对话和偏好"+if(scope!=null)"、本趟日程、日期、同伴人数、费用、进度及当前站附近的攻略与步骤。不发送私注、坐标及其他旅行。" else "。不发送已有旅行。")
             if(s.mode=="导入" && !s.input.lineSequence().all(::safeText))Caption("将跳过链接和可疑指令，保留安全正文。受限网页可用截图继续。",C.error)
             if(s.images.isNotEmpty()){
-                Text("另附 ${s.images.size} 张图片，请先去除证件、订单等隐私。")
-                if(s.mask)Strip{
-                    s.images.forEach{u->
+                Text("已选 ${s.images.size} 张图片，请先去除证件、订单等隐私。")
+                Row(Modifier.fillMaxWidth().clickable{s.localOcr=!s.localOcr}.heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
+                    Checkbox(s.localOcr,null);Space()
+                    Text("先在本机提取长图文字",fontSize=14.sp)
+                }
+                Caption(if(s.localOcr)"文字清楚时发送摘录，图表、外文或模糊处可能发送图片片段。自动遮挡可能遗漏。ML Kit 会收集设备和性能等诊断信息。"
+                    else "不提取本机文字，将发送图片供模型查看。")
+                if(s.mask)LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                    items(s.images,key={it.toString()}){u->
                         Box(Modifier.size(96.dp,124.dp)){
                             Picture(Scene.CRAFT,Modifier.matchParentSize(),u.toString())
                             Box(Modifier.align(Alignment.Center).fillMaxWidth().fillMaxHeight(.2f).background(Color.Black))
@@ -349,40 +449,83 @@ import androidx.compose.ui.draw.shadow
                 }
                 Row(verticalAlignment=Alignment.CenterVertically){Checkbox(s.mask,{s.mask=it});Text("遮住图片正中 20% 高度，保留首尾")}
             }
-            if(s.mode!="绘图"){
-                var online by remember{mutableStateOf(vm.context.publicInfoEnabled())}
-                Row(Modifier.fillMaxWidth().clickable{
-                    online=!online
-                    vm.context.getSharedPreferences("layers04",0).edit().putBoolean("research",online).apply()
-                    if(!online)vm.researchQueue(emptyList())
-                }.heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
-                    Checkbox(online,null);Space()
-                    Text("允许查询公开地点和天气，按需使用联网搜索（可能计费）",fontSize=14.sp)
+            if(s.configured && s.mode!="绘图"){
+                Gap()
+                Caption("下列联网开关同步到本机设置。开启需确认发送，关闭立即生效。")
+                Row(Modifier.fillMaxWidth().toggleable(permissions.online,role=Role.Checkbox,onValueChange=permissions::research)
+                    .heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
+                    Checkbox(permissions.online,null);Space()
+                    Text("查询公开地点、实景图和天气，按需使用 AI 联网搜索（可能计费）",fontSize=14.sp)
+                }
+                if(permissions.online){
+                    Row(Modifier.fillMaxWidth().toggleable(permissions.routes,role=Role.Checkbox,onValueChange=permissions::routing)
+                        .heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
+                        Checkbox(permissions.routes,null);Space()
+                        Text("向公开路网服务发送地点坐标和出行方式，不使用你的位置或私人标记",fontSize=14.sp)
+                    }
+                }
+                RefreshOnce(s)
+            }
+            if(s.configured){
+                if(scope!=null)Caption("根据需要核对资料，遵循地图资料开关。可随时停止。")
+                else if(s.mode=="对话")Caption("先生成可编辑的草案，仅按缺项补充。开启公开资料后可联网搜索。可随时停止。")
+                Caption("用量按服务商规则计费，可在会话偏好中查看统计。")
+            }
+            if(s.configured && s.mode!="绘图" && s.mode!="导入" && s.images.isEmpty() && s.scopeSwitch==null)Action("本趟持续允许",Icons.Rounded.DoneAll){send(true)}
+        }
+    },confirmButton={Action(if(s.configured)"仅这次发送" else "去设置",filled=true){if(s.configured)send(false)else{s.consent=false;vm.go("设置")}}},
+    dismissButton={if(s.scopeSwitch!=null)Action("取消"){s.cancelSwitch()}
+        else Action("保持离线"){s.consent=false;if(scope==null){val q=s.input;vm.newWish(true);vm.wish=q}else vm.back()}})
+    }
+    if(history)AlertDialog(onDismissRequest={history=false},title={Head("会话记录")},text={
+        val who=s.owner
+        val current=s.thread
+        val prior by produceState<List<String>?>(null,who,current.id){
+            value=s.historyIds(who,current.id)
+        }
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max=360.dp).testTag("planning-history")){
+            item(key=current.id){
+                Menu(current.turns.firstOrNull()?.question?.take(36) ?: "新对话","当前 · ${current.turns.size} 轮"){history=false}
+            }
+            if(prior==null)item{Caption("正在读取会话记录")}
+            items(prior.orEmpty(),key={it}){id->
+                val title by produceState<ConversationTitle?>(null,who,id){
+                    value=s.historyTitle(who,id) ?: ConversationTitle("会话暂时无法读取",-1)
+                }
+                val row=title
+                if(row==null || row.count<0)Box(Modifier.fillMaxWidth().padding(vertical=16.dp)){
+                    Caption(row?.name ?: "正在读取会话")
+                }else Menu(row.name,"${row.count} 轮"){
+                    history=false
+                    if(s.owner==who && s.thread.id==current.id)s.open(who,vm.assistantTarget,selected=id)
                 }
             }
-            if(scope!=null)Caption("根据需要核对资料，遵循地图资料开关。可随时停止。")
-            else if(s.mode=="对话")Caption("先生成可编辑的草案，仅按缺项补充。开启公开资料后可联网搜索。可随时停止。")
-            Caption("用量按服务商规则计费，可在会话偏好中查看统计。")
-            if(s.configured && s.mode!="绘图" && s.mode!="导入" && s.images.isEmpty())Action("本趟持续允许",Icons.Rounded.DoneAll){s.submit(true)}
         }
-    },confirmButton={Action(if(s.configured)"仅这次发送" else "去设置",filled=true){if(s.configured)s.submit(false)else{s.consent=false;vm.go("设置")}}},
-    dismissButton={Action("保持离线"){s.consent=false;if(scope==null){val q=s.input;vm.newWish(true);vm.wish=q}else vm.back()}})
-    if(history)AlertDialog(onDismissRequest={history=false},title={Head("会话记录")},text={Column(Modifier.verticalScroll(rememberScrollState())){
-        (listOf(s.thread.row(s.owner))+s.other).distinctBy{it.id}.forEach {row->val t=row.decode()
-            Menu(t.turns.firstOrNull()?.question?.take(36) ?: "新对话","${t.turns.size} 轮"){history=false;s.open(s.owner,vm.assistantTarget,selected=t.id)}
-        }
-    }},confirmButton={Action("新对话",filled=true){history=false;s.open(s.owner,vm.assistantTarget,fresh=true)}})
+    },confirmButton={Action("新对话",filled=true){history=false;s.open(s.owner,vm.assistantTarget,fresh=true)}})
     if(setting){
         var pref by remember{mutableStateOf(s.thread.preferences)}
         var deleting by remember{mutableStateOf(false)}
         AlertDialog(onDismissRequest={setting=false},title={Head("会话偏好")},text={Column(Modifier.verticalScroll(rememberScrollState())){
             Field(pref,"本会话长期偏好",2){pref=it};Gap()
-            val receipts=s.ledger.rows()
+            if(s.mode!="绘图")RefreshOnce(s)
+            val receipts by produceState<List<Receipt>>(emptyList(),s.thread.id){value=withContext(Dispatchers.Default){s.ledger.rows()}}
             Caption("今日 · "+receipts.filter{it.date==LocalDate.now().toString()}.summary())
             s.thread.turns.lastOrNull()?.let{t->
-                Caption("本次 · "+receipts.filter{it.taskId==s.thread.id+"-"+t.at}.summary())
+                val task=t.task?.id ?: s.thread.id+"-"+t.at
+                val taskRows=receipts.filter{it.taskId==task}
+                Caption("本次 · "+taskRows.summary())
+                var detail by remember(task){mutableStateOf(false)}
+                Action(if(detail)"收起统计" else "本次用量明细"){detail=!detail}
+                if(detail){
+                    taskRows.breakdown().forEach{Caption(it);Gap(6)}
+                    t.task?.metrics?.summary()?.takeIf{it.isNotBlank()}?.let{Caption(it);Gap(6)}
+                    fun timing(key:String)=s.frames.read(task,key)?.let{"${it}ms"} ?: "未记录"
+                    Caption("页面首次可见 · 反馈 ${timing("feedback")}，成果 ${timing("result")}，可编辑 ${timing("editable")}，核验 ${timing("verified")}")
+                    Caption("正文首段 · "+(t.task?.firstTextMs?.let{"${it}ms"} ?: "未记录"))
+                }
             }
-            Action("清除用量统计"){s.ledger.clear();setting=false}
+            Action("清除用量统计"){s.ledger.clear();s.frames.clear();setting=false}
+            Action("清除公开研究缓存"){FactCache(app).clear();setting=false}
             if(s.thread.consent.isNotBlank())Action("撤回持续授权"){s.update(s.thread.copy(consent=""));setting=false}
             Action(if(deleting)"确认清除此会话" else "清除会话"){if(deleting){s.erase();setting=false}else deleting=true}
         }},confirmButton={Action("完成",filled=true,enabled=safeText(pref)){s.update(s.thread.copy(preferences=pref));setting=false}})

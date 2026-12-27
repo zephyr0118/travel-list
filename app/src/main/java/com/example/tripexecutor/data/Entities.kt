@@ -114,6 +114,16 @@ data class ItemEntity(
     val sourceVisit:String?=null,
     val editedSteps:String?=null,
     val dateShift:Int?=null,
+    val subtype:String?=null,
+    val placeHints:String?=null,
+    val notePhotos:String?=null,
+    val arrivalTimezoneId:String?=null,
+    val entranceNote:String?=null,
+    val bookingNote:String?=null,
+    val travelEvidence:String?=null,
+    val arrivalHint:String?=null,
+    val arrivalContext:String?=null,
+    val travelWindow:String?=null,
 )
 
 @Serializable

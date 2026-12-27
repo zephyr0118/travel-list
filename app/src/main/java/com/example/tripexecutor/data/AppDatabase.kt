@@ -30,7 +30,7 @@ class EnumConverters {
     entities = [TripEntity::class, DayEntity::class, ItemEntity::class, PlaceEntity::class,
         TripPlaceSnapshotEntity::class, TransitDetailEntity::class, ChecklistEntity::class,
         ExchangeRateEntity::class, RouteCacheEntity::class, ImportDraftEntity::class, Revision::class, Notebook::class],
-    version = 5,
+    version = 9,
     exportSchema = true,
 )
 @TypeConverters(EnumConverters::class)
@@ -81,5 +81,40 @@ val Upgrade4 = object : androidx.room.migration.Migration(4,5) {
         db.execSQL("ALTER TABLE items ADD COLUMN sourceVisit TEXT")
         db.execSQL("ALTER TABLE items ADD COLUMN editedSteps TEXT")
         db.execSQL("ALTER TABLE items ADD COLUMN dateShift INTEGER")
+    }
+}
+
+val Upgrade5 = object : androidx.room.migration.Migration(5,6) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE items ADD COLUMN subtype TEXT")
+        db.execSQL("ALTER TABLE items ADD COLUMN placeHints TEXT")
+        db.execSQL("ALTER TABLE items ADD COLUMN notePhotos TEXT")
+    }
+}
+
+val Upgrade6 = object : androidx.room.migration.Migration(6,7) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        // Legacy transit_details have their own provenance. Do not silently
+        // attach an old ticket's destination to an edited itinerary row.
+        db.execSQL("ALTER TABLE items ADD COLUMN arrivalTimezoneId TEXT")
+    }
+}
+
+val Upgrade7 = object : androidx.room.migration.Migration(7,8) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        // A missing value means no record. In particular, an older ticket
+        // without a booking note must never be inferred to be unreserved.
+        db.execSQL("ALTER TABLE items ADD COLUMN entranceNote TEXT")
+        db.execSQL("ALTER TABLE items ADD COLUMN bookingNote TEXT")
+        db.execSQL("ALTER TABLE items ADD COLUMN travelEvidence TEXT")
+        db.execSQL("ALTER TABLE items ADD COLUMN arrivalHint TEXT")
+        db.execSQL("ALTER TABLE items ADD COLUMN arrivalContext TEXT")
+    }
+}
+
+/** A research window is a hint, never a departure instant or a booked service. */
+val Upgrade8 = object : androidx.room.migration.Migration(8,9) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE items ADD COLUMN travelWindow TEXT")
     }
 }

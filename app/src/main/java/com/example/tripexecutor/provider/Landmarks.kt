@@ -1,6 +1,7 @@
 package com.example.tripexecutor.provider
 
 import com.example.tripexecutor.data.ItemEntity
+import com.example.tripexecutor.domain.StopLayout
 
 // Wikidata P625, CC0. Indicative landmark centroids, never a confirmed entrance.
 data class Landmark(val city:String,val name:String,val source:String,val point:GeoPoint)
@@ -40,10 +41,25 @@ val landmarks=listOf(
     Landmark("青岛","青岛邮电博物馆","Q97352144",GeoPoint(36.063278,120.316667)),
     Landmark("绍兴","鲁迅故里","Q11173165",GeoPoint(29.995,120.58111111)),
 )
-fun ItemEntity.landmark(cityHint:String?=null)=landmarks.singleOrNull{
-    (it.name==title.trim().removeSuffix("本馆") || (it.name.endsWith("站") && title.trim() in listOf(it.name+"抵达",it.name+"出发","抵达"+it.name))) && it.city==(city?.ifBlank{null} ?: cityHint)?.removeSuffix("市")
+fun ItemEntity.landmark(cityHint:String?=null):Landmark? {
+    val mode=passengerMode()
+    if (mode==StopLayout.METRO) return null
+    // A ticket title can name the origin. Bundled railway photos and pins
+    // belong only to the explicitly named destination on this card.
+    val subject=if (mode==StopLayout.RAIL) dropoff.orEmpty().cleanPlace() else title.trim().removeSuffix("本馆")
+    val town=(city?.ifBlank{null} ?: cityHint)?.removeSuffix("市")
+    return landmarks.singleOrNull {
+        it.city==town && (mode==null || it.name.endsWith("站")) &&
+            (it.name==subject || it.name.endsWith("站") && subject in listOf(it.name+"抵达",it.name+"出发","抵达"+it.name))
+    }
 }
 fun ItemEntity.worldPoint(cityHint:String?=null):GeoPoint? {
-    if(latitude!=null && longitude!=null)return if(datum=="WGS84")GeoPoint(latitude,longitude) else null
-    return landmark(cityHint)?.point ?: islandPoint(address) ?: islandSite(city?.ifBlank{null} ?: cityHint,title)
+    if(latitude!=null || longitude!=null)return if(datum=="WGS84" && latitude!=null && longitude!=null &&
+        latitude in -90.0..90.0 && longitude in -180.0..180.0)GeoPoint(latitude,longitude) else null
+    val here=city?.ifBlank{null} ?: cityHint
+    // worldPoint reads embedded data only. Indexed passenger terminals are
+    // resolved separately by CityAtlas.point after the city data is loaded.
+    if (passengerMode()!=null) return landmark(here)?.point
+    val surface=address?.takeIf{it.placeKey() in title.subjectKeys(here.orEmpty())}
+    return landmark(here)?.point ?: islandSite(here,title) ?: if(here.isNullOrBlank()) islandPoint(surface) else null
 }

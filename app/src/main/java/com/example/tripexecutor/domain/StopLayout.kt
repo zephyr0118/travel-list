@@ -7,6 +7,18 @@ private val railCode=Regex("""(?<![A-Za-z0-9])[GDCZKTSY][0-9]{1,5}(?![0-9路])""
 private val flight=Regex("""(?<![A-Z0-9])[A-Z][A-Z0-9][0-9]{3,4}(?![0-9])""")
 fun ItemEntity.layout():StopLayout {
     val travel=type==ItemType.TRANSIT || type==ItemType.TRANSPORT
+    if(travel) when(subtype) {
+        "rail" -> return StopLayout.RAIL
+        "flight" -> return StopLayout.AIR
+        "ferry" -> return StopLayout.FERRY
+        "metro" -> return StopLayout.METRO
+        "bus" -> return StopLayout.BUS
+        "taxi","walk" -> return StopLayout.LINK
+    }
+    if(subtype=="luggage_drop" || subtype=="luggage_pickup" || subtype=="check_out") return StopLayout.LUGGAGE
+    // Most stops are ordinary places. Avoid parsing a guide or allocating
+    // matching expressions just to number or reuse their list rows.
+    if(!travel && type==ItemType.SIGHTSEEING && '→' !in title && !isStayTask())return StopLayout.VISIT
     val v=visit()?.takeIf{it.title==title}
     val connection=v!=null && "→" in title && type==ItemType.SIGHTSEEING
     val text=listOfNotNull(v?.type,service,title).joinToString(" ")

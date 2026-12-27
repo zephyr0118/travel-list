@@ -1,0 +1,25 @@
+poi61.bin, poi61.tsv, areas61.gz, rail61.tsv, ranges61.pack, county61.bin and authority61.tsv
+© OpenStreetMap contributors. Derived database under ODbL 1.0.
+https://www.openstreetmap.org/copyright
+https://opendatacommons.org/licenses/odbl/1-0/
+
+Geofabrik China extract, data timestamp 2026-12-25T21:21:35Z
+https://download.geofabrik.de/asia/china/china-261225.osm.pbf
+PBF SHA-256 4e8717ff78b8676f526e86797587ec25397da69e45c45bfabce41e1c3d878da6
+
+Converted with tools/national_atlas.py, tools/city_privacy.py, tools/poi_national.py, tools/poi_access.py, tools/poi_services.py, tools/poi_ranges.py and tools/poi_authorities.py.
+ranges61.pack has 278 dual-ID relation proofs and 484061 fully enclosed cells.
+county61.bin has 2858 district geometries and 5555898 fully enclosed cells for checking geographic jurisdiction only.
+county61.bin SHA-256 1cf49116f9bc04e8602d665d25a100198dac8ff249bc7f0a7ff75f2da1598913
+authority61.tsv contains 2736 public administrative relation and centre-node pairs with agreeing Wikidata IDs.
+authority61.tsv SHA-256 4a4fdb61e84bf26169f5f2842f069339b6115cbae5f481c1534a3b66d974081e
+This auxiliary lookup verifies direct administrative statements only. It never supplies coordinates.
+Missing cells, disconnected parts and viewport centres do not identify features.
+These proofs do not establish entrance positions, access rights or navigable endpoints.
+rail61.tsv contains only OSM object IDs withheld from passenger routing by public lifecycle, service or access tags.
+Explicit locality tags may qualify a clipped public feature when its administrative parent can be verified.
+The bundled city and district extracts exclude restricted uses, residential labels and suspected private contact text.
+Public labels, selected aliases, WGS84 points, public references, administrative grouping and facility types were retained.
+Points representing areas or streets are not entrances. An access point does not establish current access rights or opening status.
+The administrative centres are only for map selection and disambiguation. Coverage depends on the available extract and its geometry.
+The separate GeoNames and Wikidata data sources are described in sources61.txt.

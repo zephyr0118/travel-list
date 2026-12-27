@@ -9,6 +9,7 @@ import dagger.hilt.android.HiltAndroidApp
 class TripExecutorApp : Application(){
     override fun onCreate() {
         super.onCreate()
+        com.example.tripexecutor.platform.DepartureChecks.watch(this)
         CoroutineScope(Dispatchers.IO).launch {
             try{ CityAtlas.index(this@TripExecutorApp) }catch(_:java.io.IOException){ /* packaged maps remain available */ }
         }

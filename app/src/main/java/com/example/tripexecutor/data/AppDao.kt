@@ -8,23 +8,88 @@ import androidx.room.Update
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
+// Room maps every selected row through a CursorWindow. Read long history
+// fields in pieces, leaving their on-disk representation unchanged. SQLite
+// substr offsets count Unicode code points, not Kotlin's UTF-16 units.
+private const val TEXT_SLICE=65536
+private suspend fun wholeField(head:String,read:suspend (Int)->String?):String {
+    if(head.length<TEXT_SLICE)return head
+    val result=StringBuilder(head)
+    var offset=TEXT_SLICE+1
+    while(true) {
+        val next=requireNotNull(read(offset)){"读取记录时数据已变化"}
+        result.append(next)
+        if(next.length<TEXT_SLICE)return result.toString()
+        offset+=TEXT_SLICE
+    }
+}
+
+data class DepartureDay(val city:String,val date:String)
+
+/** Minimal local shelf projection. No notes, costs, private media or addresses. */
+data class TripHighlight(val id:String,val title:String,val city:String,val type:ItemType,
+    val sourceType:String?,val canUseCache:Boolean)
+
 @Dao
 interface AppDao {
+    // Only city/day rows from upcoming public itineraries. No itinerary text,
+    // user coordinates, attachments or booking fields leave Room for this job.
+    @Query("""
+        SELECT DISTINCT d.primaryCity AS city, d.date AS date
+        FROM days d JOIN trips t ON d.tripId=t.id
+        WHERE t.archived=0 AND t.status IN ('UPCOMING','IN_PROGRESS')
+        AND t.guideHash IS NULL AND t.guideInfo IS NULL AND COALESCE(t.theme,'')!='虚构演练'
+        AND d.date BETWEEN :first AND :last AND d.primaryCity IS NOT NULL
+        AND EXISTS (SELECT 1 FROM items i WHERE i.dayId=d.id AND i.status IN ('PLANNED','ACTIVE'))
+        AND NOT EXISTS (SELECT 1 FROM items i WHERE i.tripId=t.id AND (
+            i.sourceVisit IS NOT NULL OR i.sourceType LIKE '导入%' OR i.sourceType IN ('HTML','LOCAL')
+            OR (COALESCE(i.sourceType,'')='' AND COALESCE(i.sourceText,'')!='')
+        )) ORDER BY d.date,d.primaryCity
+    """)
+    suspend fun departureDays(first:String,last:String):List<DepartureDay>
+
     @Query("SELECT id FROM trips WHERE guideHash=:hash ORDER BY createdAt LIMIT 1")
     suspend fun imported(hash:String):String?
     @Upsert suspend fun writeNote(row:Notebook)
-    @Query("SELECT * FROM notebooks WHERE tripId IS :trip ORDER BY modified DESC")
-    suspend fun notebooks(trip:String?):List<Notebook>
+
+    // Index operations should not materialize full conversations. A missing
+    // note and a note owned by another trip are different write conditions.
+    @Query("SELECT (tripId IS :trip) FROM notebooks WHERE id=:id")
+    suspend fun ownsNote(id:String,trip:String?):Boolean?
+    @Query("SELECT id FROM notebooks WHERE tripId IS :trip ORDER BY modified DESC, id ASC")
+    suspend fun noteIds(trip:String?):List<String>
+    @Query("SELECT id FROM notebooks WHERE tripId IS :trip ORDER BY modified DESC, id ASC LIMIT 1")
+    suspend fun latestNoteId(trip:String?):String?
+
+    @Query("SELECT id,tripId,substr(payload,1,65536) AS payload,modified FROM notebooks WHERE tripId IS :trip ORDER BY modified DESC")
+    suspend fun noteHeads(trip:String?):List<Notebook>
+    @Query("SELECT substr(payload,:first,65536) FROM notebooks WHERE id=:id")
+    suspend fun readNotePiece(id:String,first:Int):String?
+    @Transaction suspend fun notebooks(trip:String?):List<Notebook> = noteHeads(trip).map { n->
+        n.copy(payload=wholeField(n.payload){readNotePiece(n.id,it)})
+    }
     @Query("DELETE FROM notebooks WHERE id=:id") suspend fun eraseNote(id:String)
-    @Query("SELECT * FROM notebooks WHERE id=:id") suspend fun note(id:String):Notebook?
+    @Query("SELECT id,tripId,substr(payload,1,65536) AS payload,modified FROM notebooks WHERE id=:id")
+    suspend fun noteHead(id:String):Notebook?
+    @Transaction suspend fun note(id:String):Notebook? = noteHead(id)?.let { n->
+        n.copy(payload=wholeField(n.payload){readNotePiece(id,it)})
+    }
 
     @Query("DELETE FROM route_cache WHERE dayId=:id") suspend fun invalidateRoute(id: String)
-    @Query("SELECT * FROM revisions WHERE tripId=:id AND (:assistant=0 OR assistant=1) ORDER BY seq DESC LIMIT 1")
-    suspend fun lastRevision(id: String, assistant: Boolean): Revision?
+    @Query("SELECT seq,tripId,assistant,substr(changes,1,65536) AS changes FROM revisions WHERE tripId=:id AND (:assistant=0 OR assistant=1) ORDER BY seq DESC LIMIT 1")
+    suspend fun revisionHead(id:String,assistant:Boolean):Revision?
+    @Query("SELECT substr(changes,:first,65536) FROM revisions WHERE seq=:seq")
+    suspend fun readRevisionPiece(seq:Long,first:Int):String?
+    @Transaction suspend fun lastRevision(id:String,assistant:Boolean):Revision? = revisionHead(id,assistant)?.let { r->
+        r.copy(changes=wholeField(r.changes){readRevisionPiece(r.seq,it)})
+    }
     @Query("SELECT EXISTS(SELECT 1 FROM revisions WHERE tripId=:id AND (:assistant=0 OR assistant=1))")
     fun canUndo(id:String,assistant:Boolean): Flow<Boolean>
-    @Query("SELECT * FROM revisions WHERE tripId=:id ORDER BY seq")
-    suspend fun historyForTrip(id:String):List<Revision>
+    @Query("SELECT seq,tripId,assistant,substr(changes,1,65536) AS changes FROM revisions WHERE tripId=:id ORDER BY seq")
+    suspend fun revisionHeads(id:String):List<Revision>
+    @Transaction suspend fun historyForTrip(id:String):List<Revision> = revisionHeads(id).map { r->
+        r.copy(changes=wholeField(r.changes){readRevisionPiece(r.seq,it)})
+    }
 
     // Abort the entire undo if another operation reused any original key.
     @androidx.room.Insert
@@ -62,8 +127,22 @@ interface AppDao {
 
     @Query("SELECT * FROM items WHERE tripId=:tripId ORDER BY sortOrder") fun observeTripItems(tripId: String): Flow<List<ItemEntity>>
     @Query("SELECT * FROM items WHERE dayId=:dayId ORDER BY CASE WHEN startLocalTime IS NULL THEN 1 ELSE 0 END, sortOrder") fun observeDayItems(dayId: String): Flow<List<ItemEntity>>
+    @Query("""SELECT i.id,i.title,COALESCE(NULLIF(TRIM(i.city),''),d.primaryCity) AS city,i.type,i.sourceType,
+        (i.sourceVisit IS NULL AND (i.sourceType IS NOT NULL OR COALESCE(i.sourceText,'')='')) AS canUseCache
+        FROM days d JOIN items i ON i.dayId=d.id AND i.tripId=d.tripId
+        WHERE d.tripId=:tripId AND i.type IN ('SIGHTSEEING','ACTIVITY') AND i.status!='SKIPPED'
+          AND i.latitude IS NULL AND i.longitude IS NULL
+          AND COALESCE(NULLIF(TRIM(i.city),''),d.primaryCity,'')!=''
+          AND COALESCE(i.sourceType,'') NOT LIKE '手动落点%'
+        ORDER BY d.dayIndex,i.sortOrder,i.id""")
+    fun watchHighlights(tripId:String):Flow<List<TripHighlight>>
+
     @Query("SELECT * FROM items WHERE tripId=:tripId ORDER BY sortOrder") suspend fun getTripItems(tripId: String): List<ItemEntity>
     @Query("SELECT * FROM items WHERE dayId=:dayId ORDER BY sortOrder") suspend fun getDayItems(dayId: String): List<ItemEntity>
+    @Query("UPDATE items SET travelWindow=NULL WHERE tripId=:tripId AND travelWindow IS NOT NULL")
+    suspend fun clearTravelWindows(tripId:String)
+    @Query("UPDATE items SET travelWindow=NULL WHERE dayId=:dayId AND travelWindow IS NOT NULL")
+    suspend fun clearDayTravelWindows(dayId:String)
     @Query("SELECT * FROM items WHERE id=:id") suspend fun getItem(id: String): ItemEntity?
     @Upsert suspend fun upsertItem(value: ItemEntity)
     @Upsert suspend fun upsertItems(values: List<ItemEntity>)

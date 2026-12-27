@@ -46,7 +46,10 @@ import androidx.compose.foundation.gestures.*
  return remember(coverValue,guideInfo){mine() ?: guide()?.let{g->g.headers.firstOrNull()?.getOrNull(3)?.let{g.assets[it]}?.let{ctx.photoLink(it)}}}
 }
 fun android.content.Context.photoLink(hash:String)=FileProvider.getUriForFile(this,packageName+".files",guideAsset(hash)).toString()
-fun Book.daysLabel():String = "${days.size} 个游览日"+if(route.any{it.dateShift!=null && it.dateShift!=0 || it.finishLabel()?.contains("次日")==true})" · 含跨夜往返" else " · ${route.size} 站"
+fun Book.daysLabel():String {
+ val shifted=route.any{(it.dateShift ?: 0)!=0 || (it.localFinish(day(it.dayId),trip.defaultTimezoneId)?.dayOffset ?: 0L)!=0L}
+ return "${days.size} 个游览日"+if(shifted)" · 含跨日安排" else " · ${route.size} 站"
+}
 
 @Composable fun NewMenu(vm:MainViewModel){
  var show by remember{mutableStateOf(false)}
@@ -92,7 +95,7 @@ fun FieldGuide.ticket(s:ItemEntity)=rail.find{it[2]==s.service && it[1]==s.visit
   Icon(Icons.Rounded.Schedule,null,Modifier.size(19.dp),Blue);Space(9);Text(label,Modifier.weight(1f),fontSize=14.sp,lineHeight=20.sp);Icon(Icons.Rounded.ChevronRight,null,tint=Sub)
  }
  if(open && risk!=null)AlertDialog(onDismissRequest={open=false},title={Head("${risk.first.dropoff} · 换乘时间")},text={Column{
-  Head("${risk.first.service}  ${risk.first.finishLabel()} 到达",16);Head("${risk.next.service}  ${risk.next.startLocalTime} 发车",16)
+  Head("${risk.first.service}  ${b.ticketArrive(risk.first) ?: "待核"} 到达",16);Head("${risk.next.service}  ${risk.next.startLocalTime} 发车",16)
   Gap();Text(b.trip.guide()?.ticket(risk.next)?.get(4).orEmpty());Gap();Caption("站内走行与停止检票会继续压缩余量。改签前核对当日班次和后续停留。")
  }},confirmButton={Action("看车次"){open=false;vm.locate(risk.next,"详情")}},dismissButton={Action("问 AI"){open=false;vm.openAssistant(risk.next.id,"此项")}})
 }
@@ -182,7 +185,8 @@ fun FieldGuide.ticket(s:ItemEntity)=rail.find{it[2]==s.service && it[1]==s.visit
    tickets.firstOrNull()?.let{s->
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(C.primaryContainer).clickable{vm.locate(s,"详情")}.padding(18.dp)){
      Caption(listOfNotNull("下一程",b.at(s)?.toLocalDate()?.toString(),s.service,if(s.purchased==true)"已购" else "待核票").joinToString("   ·   "),Blue)
-     Gap(12);Head(s.title,19);Gap(3);Head(s.dayLabel()+s.startLocalTime.orEmpty()+"   →   "+(s.finishLabel() ?: "到达待核"),18)
+     Gap(12);Head(s.title,19);Gap(3);Head(s.dayLabel()+(s.startLocalTime ?: "待定")+"   →   "+(b.ticketArrive(s) ?: "到达待核"),18)
+     s.boardingLabel(b.day(s.dayId))?.let{Gap(8);Caption(it,Ink)}
      g?.ticket(s)?.let{Gap(8);Caption(it[4],Ink)}
     }
    }

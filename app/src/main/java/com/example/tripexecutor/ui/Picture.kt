@@ -41,7 +41,7 @@ import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
 import android.graphics.Matrix
 import android.graphics.Rect
-import android.media.ExifInterface
+import androidx.exifinterface.media.ExifInterface
 import android.util.LruCache
 import androidx.compose.animation.core.*
 import androidx.compose.ui.graphics.asImageBitmap
@@ -155,7 +155,7 @@ internal object Album {
         val key="${uri?:art.name}-$large"
         if(uri!=null && !uri.startsWith("asset://") && !canRead(ctx,uri)) {pool.remove(key);return@withContext null}
         pool.get(key) ?: runCatching {
-            if(uri!=null && uri.matches(Regex("asset://(ways|landmarks)/[A-Za-z0-9]+[.]jpg")))ctx.assets.open(uri.removePrefix("asset://")).use{input->
+            if(uri!=null && uri.matches(Regex("asset://(ways|landmarks|covers61)/[A-Za-z0-9]+[.]jpg")))ctx.assets.open(uri.removePrefix("asset://")).use{input->
                 BitmapFactory.decodeStream(input,null,BitmapFactory.Options().apply{inSampleSize=if(large)1 else 2})
             } else if(uri!=null) personal(ctx,Uri.parse(uri),if(large) 1440 else 356)
             else ctx.assets.open("album/${names[art.ordinal/4]}.jpg").use { input ->
@@ -186,7 +186,15 @@ internal object Album {
         when(ori){2->m.setScale(-1f,1f);3->m.setRotate(180f);4->m.setScale(1f,-1f)
             5->{m.setRotate(90f);m.postScale(-1f,1f)};6->m.setRotate(90f);7->{m.setRotate(-90f);m.postScale(-1f,1f)};8->m.setRotate(-90f)}
         val raw=cr.openInputStream(u)!!.use {BitmapFactory.decodeStream(it,null,opts)!!}
-        return Bitmap.createBitmap(raw,0,0,raw.width,raw.height,m,true)
+        if(m.isIdentity)return raw
+        val rotated=try {
+            Bitmap.createBitmap(raw,0,0,raw.width,raw.height,m,true)
+        } catch(e:Throwable) {
+            raw.recycle()
+            throw e
+        }
+        if(rotated!==raw)raw.recycle()
+        return rotated
     }
 }
 @Composable fun Picture(art:Scene,modifier:Modifier,uri:String?=null,large:Boolean=false,mark:Boolean=false) {
@@ -222,5 +230,3 @@ internal object Album {
         }
     }
 }
-
-

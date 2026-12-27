@@ -4,8 +4,8 @@ import com.example.tripexecutor.data.*
 import java.time.LocalTime
 
 /** Local pacing suggestions. Never infer an entrance, opening hour or booked service. */
-fun ItemEntity.pacing():List<Beat>{
- val base=startLocalTime?.let{runCatching{LocalTime.parse(it)}.getOrNull()} ?: return emptyList()
+fun ItemEntity.pacing(day:DayEntity?=null,defaultZoneId:String?=null):List<Beat>{
+ val base=clockStart(day,defaultZoneId) ?: return emptyList()
  val n=durationMinutes?.takeIf{it in 6..1440} ?: return emptyList()
  val station=dropoff ?: title
  val actions=when{
@@ -21,11 +21,12 @@ fun ItemEntity.pacing():List<Beat>{
  val leave=(n/6).coerceIn(2,12)
  return actions.mapIndexed{i,action->
   val offset=if(i==actions.lastIndex)n-leave else i*(n-leave)/actions.lastIndex
-  Beat("pace.$i",base.plusMinutes(offset.toLong()).toString(),action,"本机节奏建议")
+  val time=base.clockAfter(offset.toLong()) ?: return emptyList()
+  Beat("pace.$i",time.toString(),action,"本机节奏建议")
  }
 }
-fun ItemEntity.elapsedStep(time:String):Int?{
- val base=runCatching{LocalTime.parse(startLocalTime)}.getOrNull() ?:return null
+fun ItemEntity.elapsedStep(time:String,day:DayEntity?=null,defaultZoneId:String?=null):Int?{
+ val base=clockStart(day,defaultZoneId) ?:return null
  val t=runCatching{LocalTime.parse(time)}.getOrNull() ?:return null
- return ((t.toSecondOfDay()-base.toSecondOfDay())/60).mod(1440)
+ return base.elapsedTo(t)?.toInt()
 }

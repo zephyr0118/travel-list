@@ -8,10 +8,39 @@ import com.example.tripexecutor.data.*
 import com.example.tripexecutor.domain.*
 import com.example.tripexecutor.platform.*
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
+import com.example.tripexecutor.ui.pictureForShelf
 import org.junit.Test
 import org.junit.Assert.*
 
 class PlanStoreTest {
+    @Test fun notebookIndexDoesNotConfuseMissingNotesAndGlobalConversations() = runBlocking {
+        val ctx=ApplicationProvider.getApplicationContext<Context>()
+        val db=Room.inMemoryDatabaseBuilder(ctx,AppDatabase::class.java).build()
+        try {
+            val id=db.island()
+            val dao=db.dao()
+            assertNull(dao.latestNoteId(null))
+            assertNull(dao.ownsNote("erased",null))
+            val longText="描述🍎".repeat(54000)
+            dao.writeNote(Notebook("related",id,longText,4))
+            dao.writeNote(Notebook("first",null,longText,1))
+            dao.writeNote(Notebook("next",null,"已完成",3))
+            dao.writeNote(Notebook("after",null,"正在处理",3))
+            assertEquals(listOf("after","next","first"),dao.noteIds(null))
+            assertEquals("related",dao.latestNoteId(id))
+            assertEquals("after",dao.latestNoteId(null))
+            assertEquals(listOf("related"),dao.noteIds(id))
+            assertEquals(true,dao.ownsNote("related",id))
+            assertEquals(false,dao.ownsNote("related",null))
+            assertEquals(false,dao.ownsNote("first",id))
+            assertEquals(true,dao.ownsNote("first",null))
+            assertEquals(longText,dao.note("first")!!.payload)
+            dao.eraseNote("first")
+            assertNull(dao.ownsNote("first",null))
+            assertEquals(listOf("after","next"),dao.noteIds(null))
+        } finally {db.close()}
+    }
     @Test fun undoEditThenUndoCreation() = runBlocking {
         val ctx=ApplicationProvider.getApplicationContext<Context>()
         val db=Room.inMemoryDatabaseBuilder(ctx,AppDatabase::class.java).build()
@@ -29,6 +58,48 @@ class PlanStoreTest {
             assertEquals("12:00",store.read(id).stop(stop)?.startLocalTime)
             store.undo(id)
             assertEquals(original,store.read(id))
+        } finally {db.close()}
+    }
+    @Test fun assistantUndoCannotMoveNewlyPurchasedStopOrOccupyANewerSlot() = runBlocking {
+        val ctx=ApplicationProvider.getApplicationContext<Context>()
+        val db=Room.inMemoryDatabaseBuilder(ctx,AppDatabase::class.java).build()
+        try {
+            val repo=TravelRepository(db,db.dao())
+            val store=PlanStore(db,db.dao(),ReminderScheduler(ctx))
+            val plan=StructuredItinerary(days=listOf(ParsedDay(1,"2027-02-06","城市",
+                listOf(ParsedItem("博物馆",startTime="09:00",durationMinutes=60)))))
+            val id=repo.importItinerary(plan,source="ALONG")
+            val book=store.read(id)
+            val museum=book.route.single()
+            val move=book.propose(listOf(Op("stop",museum.id,mapOf("startLocalTime" to "11:00"))),true)
+            store.commit(book,move,true)
+            val moved=store.read(id)
+            store.commit(moved,moved.propose(listOf(Op("stop",museum.id,mapOf("purchased" to "true"))),false),false)
+            val paid=store.read(id)
+            assertTrue(paid.stop(museum.id)?.purchased==true)
+            val failed=runCatching { store.undo(id,true) }.exceptionOrNull()
+            assertTrue(failed?.message.orEmpty().contains("锁定"))
+            assertEquals(paid,store.read(id))
+            store.undo(id)
+            store.undo(id,true)
+            val reset=store.read(id)
+            assertEquals("09:00",reset.stop(museum.id)?.startLocalTime)
+
+            val order=reset.on(museum.dayId).single().sortOrder
+            val rank=reset.propose(listOf(Op("stop",museum.id,mapOf("sortOrder" to (order+1000).toString()))),true)
+            store.commit(reset,rank,true)
+            val ranked=store.read(id)
+            val add=ranked.propose(listOf(Op("stop",set=mapOf("title" to "咖啡馆",
+                "dayId" to requireNotNull(museum.dayId),"sortOrder" to order.toString()))),false)
+            store.commit(ranked,add,false)
+            val more=store.read(id)
+            assertEquals(2,more.on(museum.dayId).map{it.sortOrder}.distinct().size)
+            val blocked=runCatching { store.undo(id,true) }.exceptionOrNull()
+            assertTrue(blocked?.message.orEmpty().contains("原位置"))
+            assertEquals(more,store.read(id))
+            store.undo(id)
+            store.undo(id,true)
+            assertEquals(order,store.read(id).route.single().sortOrder)
         } finally {db.close()}
     }
     @Test fun multiTurnAndStalePreview() = runBlocking {
@@ -62,6 +133,116 @@ class PlanStoreTest {
             assertEquals(restored.companion(null,false),copied.companion(null,false))
         } finally { db.close() }
     }
+    @Test fun adoptedCitationsPersistUndoAndRemainUntrustedAfterCopy() = runBlocking {
+        val ctx=ApplicationProvider.getApplicationContext<Context>()
+        val db=Room.inMemoryDatabaseBuilder(ctx,AppDatabase::class.java).build()
+        try {
+            val repo=TravelRepository(db,db.dao())
+            val store=PlanStore(db,db.dao(),ReminderScheduler(ctx))
+            val origin=ParsedItem("展馆前站",startTime="08:00")
+            val proof=TravelEvidence("步行接驳","步行12分钟","https://example.org/route",
+                "2026-02-01","2026-02-06",fromPlace=origin.title,toPlace="展馆")
+            val dest=ParsedItem("展馆",startTime="09:00",evidence=listOf(proof),
+                bookingNote="提前一天查询",entranceNote="东门",arrivalHint="沿河步行到东门")
+            val plan=StructuredItinerary(days=listOf(ParsedDay(1,"2026-02-06","城市",listOf(origin,dest))))
+            val id=repo.importItinerary(plan,source="ALONG")
+            val book=store.read(id)
+            val stop=book.route.last()
+            val facts=requireNotNull(stop.stationSources())
+            assertEquals(listOf(proof),facts.entries)
+            assertEquals(origin.title,facts.previousName)
+            assertFalse(facts.restored)
+            assertEquals("提前一天查询",stop.bookingNote)
+            assertEquals("沿河步行到东门",stop.arrivalGuideFrom(book.route.first(),book.days.single()))
+            assertNull(stop.purchased)
+            val change=book.propose(listOf(Op("stop",stop.id,mapOf("title" to "新展馆"))),true,"换个展馆")
+            store.commit(book,change,true)
+            assertNull(store.read(id).stop(stop.id)!!.travelEvidence)
+            store.undo(id,true)
+            assertEquals(stop,store.read(id).stop(stop.id)!!.copy(updatedAt=stop.updatedAt))
+            val backup=BackupManager(ctx,repo,db,db.dao(),SettingsStore(ctx))
+            val exported=backup.exportTrip(id)
+            val doc=exported.readText()
+            val copy=store.read(backup.importTrip(doc))
+            val restored=copy.route.last()
+            assertEquals("沿河步行到东门",restored.arrivalGuideFrom(copy.route.first(),copy.days.single()))
+            assertEquals("东门",restored.entranceNote)
+            assertTrue(restored.stationSources()!!.restored)
+            assertEquals(proof,restored.stationSources()!!.entries.single())
+            assertTrue(runCatching{backup.importTrip(doc.replace(proof.url,"file:///private"))}.isFailure)
+            assertEquals(2,db.dao().getAllTrips().size)
+            exported.delete()
+            val filtered=repo.importItinerary(plan,selected=setOf(0 to 1),source="ALONG")
+            val short=store.read(filtered)
+            val alone=short.route.single()
+            assertNull(alone.arrivalHint)
+            assertEquals(ReviewReason.CONNECTION,EvidenceReview(short,alone,alone.stationSources()!!,0).reason(proof))
+        } finally { db.close() }
+    }
+
+    @Test fun unbookedWindowSurvivesPrivateBackupAndUndoButCannotBecomeAnAlarm() = runBlocking {
+        val ctx=ApplicationProvider.getApplicationContext<Context>()
+        val db=Room.inMemoryDatabaseBuilder(ctx,AppDatabase::class.java).build()
+        try{
+            val repo=TravelRepository(db,db.dao())
+            val store=PlanStore(db,db.dao(),ReminderScheduler(ctx))
+            val win=TravelWindow("08:10","08:45","09:40")
+            val rail=ParsedItem("短途城际",ItemType.TRANSIT,boarding="北站",dropoff="东站",
+                subtype="rail",travelWindow=win)
+            val plan=StructuredItinerary(days=listOf(ParsedDay(1,"2027-03-08","甲市",listOf(rail))))
+            val id=repo.importItinerary(plan,source="ALONG")
+            val book=store.read(id)
+            val ticket=book.route.single()
+            assertEquals(win,ticket.suggestedBoarding())
+            assertNull(ticket.startLocalTime)
+            assertFalse(ticket.reminderEnabled)
+            val confirm=book.propose(listOf(Op("stop",ticket.id,mapOf("service" to "G2781",
+                "startLocalTime" to "08:27","purchased" to "true"))),false)
+            store.commit(book,confirm,false)
+            assertNull(store.read(id).route.single().travelWindow)
+            store.undo(id)
+            assertEquals(win,store.read(id).route.single().suggestedBoarding())
+            val backup=BackupManager(ctx,repo,db,db.dao(),SettingsStore(ctx))
+            val export=backup.exportTrip(id)
+            try{
+                val original=export.readText()
+                val restored=store.read(backup.importTrip(original))
+                assertEquals(win,restored.route.single().suggestedBoarding())
+                assertNull(restored.at(restored.route.single()))
+                assertTrue(runCatching{backup.importTrip(original.replace("08:10","88:10"))}.isFailure)
+                assertEquals(2,db.dao().getAllTrips().size)
+            }finally{export.delete()}
+        }finally{db.close()}
+    }
+
+    @Test fun libraryPicturesOnlyComeFromMatchingPublicSubjects()=runBlocking {
+        val ctx=ApplicationProvider.getApplicationContext<Context>()
+        val db=Room.inMemoryDatabaseBuilder(ctx,AppDatabase::class.java).build()
+        try{
+            val dao=db.dao()
+            val repo=TravelRepository(db,dao)
+            val plan=StructuredItinerary(days=listOf(ParsedDay(1,null,"南京",listOf(
+                ParsedItem("玄武湖",notes="不作为旅行封面"),
+                ParsedItem("南京博物院"),ParsedItem("南京总统府"),
+                ParsedItem("休息",ItemType.FREE_TIME),ParsedItem("鸡鸣寺",alternative=true)))))
+            val trip=repo.importItinerary(plan,source="ALONG")
+            val rows=dao.getTripItems(trip).associateBy{it.title}
+            repo.saveItem(rows.getValue("玄武湖").copy(photoUri="content://example/secret",
+                notePhotos="""["content://example/attachment"]"""))
+            repo.saveItem(rows.getValue("南京博物院").copy(latitude=32.04,longitude=118.8,datum="WGS84"))
+            repo.saveItem(rows.getValue("南京总统府").copy(status=ItemStatus.SKIPPED))
+            val eligible=repo.highlights(trip).first()
+            assertEquals(listOf("玄武湖"),eligible.map{it.title})
+            val picture=requireNotNull(eligible.single().pictureForShelf(ctx,trip))
+            assertTrue(picture.specific && picture.source?.startsWith("https://")==true)
+            assertTrue(picture.uri.startsWith("asset://"))
+            assertFalse(picture.label.contains("不作为旅行封面"))
+            assertNull(eligible.single().copy(city="苏州",title="未具名的家庭地点").pictureForShelf(ctx,trip))
+            repo.saveItem(rows.getValue("玄武湖").copy(sourceType="手动落点"))
+            assertTrue(repo.highlights(trip).first().isEmpty())
+        }finally{db.close()}
+    }
+
     @Test fun zipRoundTripAndReminders() = runBlocking {
         val ctx=ApplicationProvider.getApplicationContext<Context>()
         val db=Room.inMemoryDatabaseBuilder(ctx,AppDatabase::class.java).build()

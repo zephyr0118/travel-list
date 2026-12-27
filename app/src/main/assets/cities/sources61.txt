@@ -1,0 +1,12 @@
+Converted by tools/poi_extra.py. Locality centres are not venue coordinates.
+world61 and geo61: © GeoNames, CC BY 4.0, https://creativecommons.org/licenses/by/4.0/
+wiki61: Wikidata structured statements, CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
+cities15000.zip	1fc54d0179faf83f29f344ff4ec863e2285c899ea65e7ff4525a84faaeccd070	https://download.geonames.org/export/dump/cities15000.zip
+CN.zip	75fbe95e0983694c51242667fb8fee3a3652f1133216b8b9287bc34e06a2c280	https://download.geonames.org/export/dump/CN.zip
+HK.zip	730d68cc7d4b3bfb35b9c76408e491c533e6105f10150278fbb8b39157970413	https://download.geonames.org/export/dump/HK.zip
+MO.zip	282e99e0927d3c199bc3fb87f092be60981c5a3c49e3bd0d0dbdeef7b6031040	https://download.geonames.org/export/dump/MO.zip
+TW.zip	68ce80b10564a98710d7f28266c92a7ceac80849ad5c3235e284c0d65b385dbf	https://download.geonames.org/export/dump/TW.zip
+monuments.json	15705d4244d607a11f70f02a2c98af06f35e1846582c1ea90f5c01a0ab6d698d	https://query.wikidata.org/sparql
+culture.json	a9ac52d8126455e84a9e3e6a2b9cbaec2663755f02f8945c73006d296df5016c	https://query.wikidata.org/sparql
+public_aliases.json	c58abb424f443528853123b6af1f76b68321c56b0b59d868c8de272a496a833d	https://query.wikidata.org/sparql
+public_labels.json	cd272e2cf60d6abe07451cb5787e8c7235ad43368624e62a19a43178f4aa4f57	https://query.wikidata.org/sparql

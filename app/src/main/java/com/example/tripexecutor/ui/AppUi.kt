@@ -41,6 +41,7 @@ import java.io.File
     val id by vm.chosen.collectAsState()
     val b=book?.takeIf { it.trip.id==id }
     val page=vm.screen
+    val rootTab=vm.atHomeTab
     val snack=remember { SnackbarHostState() }
     val state=rememberSaveableStateHolder()
     val ctx=LocalContext.current
@@ -71,6 +72,8 @@ import java.io.File
     }
     val title=when(page) {
         "旅行" -> "沿途"
+        "行囊" -> "旅行行囊"
+        "收藏" -> "我的收藏"
         "跟走" -> "在路上"
         "票宿" -> "车票与住宿"
         "出发灵感" -> if(vm.guideInput)"从攻略挑地点" else "新旅行"
@@ -86,7 +89,7 @@ import java.io.File
     }
     Scaffold(modifier=Modifier.imePadding(),snackbarHost={ SnackbarHost(snack,Modifier.padding(bottom=if(page in listOf("日程","编辑","导入预览","变更预览"))72.dp else 0.dp)) },topBar={
         if(page!="日程")Row(Modifier.fillMaxWidth().statusBarsPadding().heightIn(min=55.dp).padding(horizontal=6.dp),verticalAlignment=Alignment.CenterVertically) {
-            if(page !in listOf("旅行","我的")) IconButton(onClick=vm::back) { Icon(Icons.Rounded.ArrowBack,"返回") }
+            if(!rootTab && page !in listOf("旅行","我的")) IconButton(onClick=vm::back) { Icon(Icons.Rounded.ArrowBack,"返回") }
             else if(page=="旅行") Brand() else Space(14)
             Text(title,Modifier.weight(1f),fontWeight=FontWeight.Bold,fontSize=if(page=="旅行") 21.sp else 17.sp,maxLines=if(page=="总览") 2 else 1,overflow=TextOverflow.Ellipsis)
             if(page=="旅行") {
@@ -103,7 +106,7 @@ import java.io.File
             } else if(page=="编辑" && vm.editor.id.isNotBlank()) Action("问 AI") { vm.openAssistant(vm.editor.id,"此项") }
         }
     },bottomBar={
-        if(page in listOf("旅行","我的")) Navigation(vm,page)
+        if(rootTab || page in listOf("旅行","我的")) Navigation(vm,page)
         if(b!=null && page in listOf("跟走","详情")) Column(Modifier.navigationBarsPadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceEvenly) {
                 when(page) {
@@ -118,7 +121,7 @@ import java.io.File
     }) { pad ->
         val enter=remember(page){androidx.compose.animation.core.Animatable(if(page=="旅行")1f else 0f)}
         LaunchedEffect(page){enter.animateTo(1f,androidx.compose.animation.core.tween(165))}
-        Box(Modifier.padding(pad).fillMaxSize().graphicsLayer {translationX=7.dp.toPx()*(1-enter.value)}) {
+        Box(Modifier.then(if(page=="日程") Modifier else Modifier.padding(pad)).fillMaxSize().graphicsLayer {translationX=7.dp.toPx()*(1-enter.value)}) {
             val saved=page in listOf("旅行","日程","总览","收藏","票宿","待安排")
             val content:@Composable ()->Unit = {
                 when(page) {
@@ -129,8 +132,12 @@ import java.io.File
                     "自己安排" -> Manual(vm)
                     "我的" -> Sheet {
                         UpdatePanel(vm.updates)
-                        Menu("行囊","票宿、清单与花费",Icons.Rounded.WorkOutline){vm.go("行囊")}
-                        Menu("收藏","想去的地点和保存的资料",Icons.Rounded.BookmarkBorder){vm.go("收藏")}
+                        if(b!=null){
+                            Menu("旅行回顾",b.trip.name,Icons.Rounded.History){vm.go("回顾")}
+                            Menu("旅行费用","预算、实付和汇率",Icons.Rounded.AccountBalanceWallet){vm.go("花费")}
+                        }
+                        Menu("导入行程","从攻略、文本或截图开始",Icons.Rounded.DocumentScanner){vm.newWish(true)}
+                        Menu("本地示例","试用旅行与出发提醒",Icons.Rounded.Book){vm.go("看看示例")}
                         Menu("设置","在线更新、AI、地图和备份",Icons.Rounded.Settings){vm.go("设置")}
                     }
                     "设置" -> Settings(vm)
@@ -176,11 +183,40 @@ import java.io.File
             }}
         )
     }
-    vm.selectedNav?.let { s ->
-        AlertDialog(containerColor=C.surface,onDismissRequest={vm.selectedNav=null},title={ Head("去哪里") },text={ Column {
-            Caption(s.destination())
-            vm.nav.availableApps().forEach { app -> Menu(app.label) { vm.runAction { vm.nav.choose(app,s); vm.selectedNav=null } } }
-        } },confirmButton={ Action("复制目的地") {vm.nav.copyAddress(s);vm.selectedNav=null;vm.report("已复制")} },dismissButton={Action("取消"){vm.selectedNav=null}})
+    vm.routeChoice?.let { request->
+        Panel({vm.selectedNav=null},8) {
+            val end=request.end
+            val start=request.start
+            val apps=remember(request){vm.nav.availableApps()}
+            Head(if(request.isRoute)"查看${request.mode}路线" else "打开地图",21)
+            Gap(10)
+            if(start!=null)Caption("起点    "+(start.dropoff ?: start.title))
+            Text((if(start==null)"" else "终点    ")+request.label,fontSize=16.sp,color=Ink)
+            if(end.destination()!=request.label)Caption(end.destination())
+            Gap(10)
+            if(!request.exact)Caption("地点或入口尚未唯一确定，打开地图后请按名称核对。")
+            if(apps.isEmpty())Caption("本机没有可用地图，可复制目的地到其他设备查找。")
+            for(app in apps) {
+                val directions=request.exact && app.id!="system" && (app.id!="google" || end.datum=="WGS84")
+                val detail=when{
+                    !request.exact->"搜索目的地"
+                    request.isRoute && !directions->"仅显示终点"
+                    request.isRoute && request.mode=="打车"->"查看驾车路线，不发起叫车"
+                    request.isRoute->"查看两站之间的路线"
+                    !directions->"查看目的地"
+                    else->"从当前位置出发"
+                }
+                Menu(app.label,detail){vm.chooseNavigation(app,request)}
+            }
+            Gap(10)
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Action("取消"){vm.selectedNav=null}
+                Spacer(Modifier.weight(1f))
+                TripCapsule("复制目的地",Icons.Rounded.ContentCopy,black=true){
+                    vm.nav.copyAddress(end);vm.selectedNav=null;vm.report("已复制")
+                }
+            }
+        }
     }
 }
 
@@ -205,7 +241,10 @@ import java.io.File
             if(next!=null) {
                 Row(Modifier.fillMaxWidth().background(Tint,Curve).clickable {vm.locate(next,"票宿")}.padding(14.dp),verticalAlignment=Alignment.CenterVertically) {
                     Column {
-                        Caption(if(next.dateShift==-1)"出发前夜" else "第${b.day(next.dayId)?.dayIndex}天")
+                        val day=b.day(next.dayId)
+                        val date=b.at(next)?.toLocalDate()
+                        Caption(if(date!=null)"${date.monthValue}月${date.dayOfMonth}日"
+                            else "第${day?.dayIndex}天"+next.dayLabel().trimEnd())
                         Head(next.startLocalTime ?: "待定",22,Blue)
                     }
                     Space(14)
@@ -235,7 +274,11 @@ import java.io.File
                 Box(Modifier.size(96.dp,108.dp).clip(Curve)) {
                     val g=remember(t){t.guide()}
                     val key=g?.headers?.getOrNull(i)?.getOrNull(3)
-                    Picture(dayArt(t,d,entries),Modifier.matchParentSize(),entries.firstOrNull{it.photoUri!=null}?.photoUri ?: g?.assets?.get(key)?.let{vm.context.photoLink(it)})
+                    val cover=entries.firstOrNull{it.photoUri!=null}?.photoUri ?: g?.assets?.get(key)?.let{vm.context.photoLink(it)}
+                    if(cover!=null)RealImage(cover,title,Modifier.matchParentSize())
+                    else Box(Modifier.matchParentSize().background(C.primaryContainer),contentAlignment=Alignment.TopCenter) {
+                        TravelRibbon(Modifier.padding(top=8.dp).size(80.dp,68.dp))
+                    }
                     DarkFoot()
                     Row(Modifier.align(Alignment.BottomStart).padding(9.dp),verticalAlignment=Alignment.CenterVertically) {
                         Head("第${i+1}天",16,Color.White)

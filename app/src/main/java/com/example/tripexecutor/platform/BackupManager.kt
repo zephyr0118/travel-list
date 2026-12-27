@@ -11,6 +11,8 @@ import com.example.tripexecutor.data.ChecklistEntity
 import com.example.tripexecutor.data.DayEntity
 import com.example.tripexecutor.data.ExchangeRateEntity
 import com.example.tripexecutor.data.ItemEntity
+import com.example.tripexecutor.data.importedSources
+import com.example.tripexecutor.data.hasValidDirectionRecord
 import com.example.tripexecutor.data.ImportDraftEntity
 import com.example.tripexecutor.data.PlaceEntity
 import com.example.tripexecutor.data.RouteCacheEntity
@@ -69,6 +71,12 @@ class BackupManager @Inject constructor(
         require(value.days.all { it.tripId == value.trip.id } && value.items.all { it.tripId == value.trip.id }) { "备份关联关系无效" }
         require(value.days.distinctBy { it.id }.size==value.days.size && value.items.distinctBy { it.id }.size==value.items.size)
         require(value.items.all { s -> s.dayId==null || value.days.any { it.id==s.dayId } })
+        value.items.forEach { row ->
+            row.notePhotos?.let(::decodePhotos)
+            require(row.travelWindow==null || row.suggestedBoarding()!=null){"备份中的乘车建议与车票信息不符"}
+            require(row.hasValidDirectionRecord()){"备份中的接驳说明格式无效"}
+            require(runCatching{row.importedSources()}.isSuccess){"备份中的参考资料格式或链接无效"}
+        }
         require(value.items.all { it.photoUri==null || it.photoUri.startsWith("content://") })
         require(value.trip.coverType.name!="PHOTO" || value.trip.coverValue?.startsWith("content://")==true)
         return value
@@ -90,7 +98,14 @@ class BackupManager @Inject constructor(
                     zip.putNextEntry(ZipEntry("guide/$hash"));zip.write(bytes);zip.closeEntry()
                 }
                 trip.coverValue?.takeIf { trip.coverType.name == "PHOTO" }?.let { uri -> writeAttachment(zip, uri, "attachments/${trip.id}/cover")?.let { attachments += BackupAttachment(trip.id, kind = "tripCover", entryName = it) } }
-                payload.items.forEach { item -> item.photoUri?.let { uri -> writeAttachment(zip, uri, "attachments/${trip.id}/item-${item.id}")?.let { attachments += BackupAttachment(trip.id, item.id, "itemPhoto", it) } } }
+                payload.items.forEach { item ->
+                    item.photoUri?.let { uri -> writeAttachment(zip, uri, "attachments/${trip.id}/item-${item.id}")?.let { attachments += BackupAttachment(trip.id, item.id, "itemPhoto", it) } }
+                    item.attachments().forEachIndexed { index, uri ->
+                        writeAttachment(zip,uri,"attachments/${trip.id}/note-${item.id}-$index")?.let {
+                            attachments += BackupAttachment(trip.id,item.id,"note$index",it)
+                        }
+                    }
+                }
             }
             zip.putNextEntry(ZipEntry("collection.json")); zip.write(json.encodeToString(dao.getPlaces()).toByteArray()); zip.closeEntry()
             zip.putNextEntry(ZipEntry("drafts.json")); zip.write(json.encodeToString(dao.getAllDrafts()).toByteArray()); zip.closeEntry()
@@ -141,9 +156,14 @@ class BackupManager @Inject constructor(
         settingsText?.let { Json.decodeFromString<AppSettings>(it) }
         val trips = exports.associateBy { it.trip.id }
         require(trips.size==exports.size && collection.distinctBy { it.id }.size==collection.size && drafts.distinctBy { it.id }.size==drafts.size) { "备份包含重复记录" }
-        require(attachmentRefs.distinctBy { it.tripId to it.itemId }.size==attachmentRefs.size && attachmentRefs.all { ref ->
+        require(attachmentRefs.distinctBy { Triple(it.tripId,it.itemId,it.kind) }.size==attachmentRefs.size && attachmentRefs.all { ref ->
             val source=trips[ref.tripId]
-            source!=null && ref.entryName in attachmentBytes && (ref.itemId==null || source.items.any { it.id==ref.itemId })
+            source!=null && ref.entryName in attachmentBytes && when {
+                ref.itemId==null -> ref.kind=="tripCover"
+                ref.kind=="itemPhoto" -> source.items.any { it.id==ref.itemId }
+                ref.kind.matches(Regex("note[0-4]")) -> source.items.any { it.id==ref.itemId && ref.kind.last().digitToInt() in it.attachments().indices }
+                else -> false
+            }
         }) { "附件缺失或对应关系无效，请重新导出" }
         val photos=exports.flatMap{it.trip.guide()?.assets?.values.orEmpty()}.distinct()
         photos.forEach{sha->
@@ -153,7 +173,16 @@ class BackupManager @Inject constructor(
         }
         photos.forEach{sha->context.storePicture(sha,attachmentBytes.getValue("guide/$sha"))}
         val restoredUris = restoreAttachments(attachmentRefs, attachmentBytes)
-        val materialized = exports.map { export -> export.copy(trip = export.trip.copy(coverValue = restoredUris[export.trip.id to null] ?: export.trip.coverValue), items = export.items.map { item -> item.copy(photoUri = restoredUris[export.trip.id to item.id] ?: item.photoUri) }) }
+        val materialized = exports.map { export ->
+            val id=export.trip.id
+            export.copy(trip=export.trip.copy(coverValue=restoredUris[Triple(id,null,"tripCover")] ?: export.trip.coverValue),
+                items=export.items.map { item ->
+                    item.copy(photoUri=restoredUris[Triple(id,item.id,"itemPhoto")] ?: item.photoUri,
+                        notePhotos=item.attachments().mapIndexed { index,uri ->
+                            restoredUris[Triple(id,item.id,"note$index")] ?: uri
+                        }.asPhotos())
+                })
+        }
         val result = db.withTransactionCompat {
             if (!merge) { dao.forgetAll(); dao.getAllTrips().forEach { dao.deleteTrip(it) }; dao.deleteAllPlaces(); dao.deleteAllDrafts() }
             collection.forEach { place -> val conflict = dao.getPlace(place.id) != null; dao.upsertPlace(if (merge && conflict) place.copy(id = UUID.randomUUID().toString(), name = "${place.name}（导入副本）") else place) }
@@ -171,7 +200,8 @@ class BackupManager @Inject constructor(
         val timestamp = Instant.now().toString()
         dao.upsertTrip(value.trip.copy(id = newTripId, name = if (conflict) "${value.trip.name}（导入副本）" else value.trip.name, createdAt = timestamp, updatedAt = timestamp))
         dao.upsertDays(value.days.map { it.copy(id = dayIds.getValue(it.id), tripId = newTripId) })
-        dao.upsertItems(value.items.map { it.copy(id = itemIds.getValue(it.id), tripId = newTripId, dayId = it.dayId?.let(dayIds::get)) })
+        dao.upsertItems(value.items.map { it.copy(id = itemIds.getValue(it.id), tripId = newTripId,
+            dayId = it.dayId?.let(dayIds::get), travelEvidence = it.importedSources()) })
         dao.upsertChecklists(value.checklist.map { it.copy(id = UUID.randomUUID().toString(), tripId = newTripId, itemId = it.itemId?.let(itemIds::get)) })
         dao.upsertSnapshots(value.snapshots.map { it.copy(id = UUID.randomUUID().toString(), tripId = newTripId) })
         value.transit.forEach { t -> itemIds[t.itemId]?.let { dao.upsertTransit(t.copy(id = UUID.randomUUID().toString(), itemId = it)) } }
@@ -195,9 +225,9 @@ class BackupManager @Inject constructor(
         } ?: return null
         require(bytes.size <= 25 * 1024 * 1024) { "单个附件超过 25MB" }; zip.putNextEntry(ZipEntry(entryName)); zip.write(bytes); zip.closeEntry(); entryName
     }.getOrNull()
-    private fun restoreAttachments(refs: List<BackupAttachment>, bytes: Map<String, ByteArray>): Map<Pair<String, String?>, String> {
+    private fun restoreAttachments(refs: List<BackupAttachment>, bytes: Map<String, ByteArray>): Map<Triple<String, String?, String>, String> {
         val directory = File(context.filesDir, "attachments").apply { mkdirs() }
-        return refs.mapNotNull { ref -> bytes[ref.entryName]?.let { data -> val file = File(directory, "${UUID.randomUUID()}.bin"); file.writeBytes(data); (ref.tripId to ref.itemId) to FileProvider.getUriForFile(context, "${context.packageName}.files", file).toString() } }.toMap()
+        return refs.mapNotNull { ref -> bytes[ref.entryName]?.let { data -> val file = File(directory, "${UUID.randomUUID()}.bin"); file.writeBytes(data); Triple(ref.tripId,ref.itemId,ref.kind) to FileProvider.getUriForFile(context, "${context.packageName}.files", file).toString() } }.toMap()
     }
 }
 

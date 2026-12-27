@@ -92,50 +92,37 @@ val atlas=listOf(
     val index=stops.indexOf(s)
     val next=stops.getOrNull(index+1)
     val city=s.city ?: d?.primaryCity?.takeIf{s.sourceVisit==null}
-    val saved=b.places.any{it.name==s.title && it.city==city}
-    val local=atlas.find{it.name==s.title && it.city==(s.city ?: d?.primaryCity)}
+    val saved=s.savedPlace(b.places,city)!=null
     val read by produceState<List<Exchange>>(emptyList(),s.id,s.title) {
         value=vm.db.dao().notebooks(b.trip.id).flatMap{it.decode().turns}.filter{it.target==s.id && it.focusName==s.title && it.category=="攻略" && it.answer.isNotBlank()}.sortedByDescending{it.at}
     }
-    val detail=when(s.type){
-        ItemType.TRANSIT->b.connectionTo(s,Instant.now())?.let{"按路上 ${s.approach} 分和提前 ${s.gate} 分、缓冲 ${s.extraMinutes ?: 0} 分倒推，最晚 ${it.leave.toLocalTime()} 出发。"} ?: "出发前确认站区、进站用时和路程。缺少其中一项就不能断言赶得上。"
-        ItemType.HOTEL->"计划住 ${s.nights?.toString() ?: "待定"} 晚。向前台确认入住、退房和行李寄存时间，再安排前后两站。"
-        ItemType.FOOD->"核对分店地址和最后点单时间。先问清份量和人均，等位超过下一段余量就改选附近门店。"
-        ItemType.FREE_TIME,ItemType.BUFFER->"留作休息和途中机动，出发前再确认下一段交通。"
-        else->"入场前先核对当日公告和最晚入场时间。入口、无障碍路线和休息点请向服务台确认。"
-    }
-    LazyColumn(contentPadding=PaddingValues(horizontal=19.dp,vertical=10.dp)){
-        item {
-
-            Row(verticalAlignment=Alignment.CenterVertically){
-
-                Column(Modifier.weight(1f)){
-                    Caption(listOfNotNull(s.city ?: d?.primaryCity?.takeIf{s.sourceVisit==null},types[s.type],d?.let{"第 ${it.dayIndex} 天"}).joinToString(" · "),Blue)
-                    if(!inline)Head(s.title,23)
-                }
-                IconButton(enabled=!saved,onClick={vm.runAction{vm.repo.newPlace(s.title,null,city,address=s.address,suggestedDuration=s.durationMinutes);vm.report("已收藏")}}){
-                    Icon(if(saved)Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,"加入收藏",tint=Blue)
-                }
+    var pressed by rememberSaveable(s.id){mutableStateOf(false)}
+    LazyColumn(Modifier.fillMaxSize().testTag("guide-scroll"),contentPadding=PaddingValues(start=20.dp,end=20.dp,bottom=38.dp)){
+        item("station/"+s.id) {
+            if(!inline) {
+                Gap(12)
+                Text(s.title,fontWeight=FontWeight.Medium,color=Ink,fontSize=24.sp,lineHeight=30.sp)
+                Gap(12)
             }
             Folio(vm,b,s)
-            if(s.sourceVisit==null)Row(Modifier.fillMaxWidth().background(Tint,Curve).clickable{vm.edit("stop",s.id)}.padding(15.dp),verticalAlignment=Alignment.CenterVertically){
-                Column(Modifier.weight(1f)){
-                    Caption("本次安排 · "+s.progress())
-                    Head(listOfNotNull(s.startLocalTime ?: "待定",s.durationMinutes?.let{"停留 $it 分"}).joinToString("    "),18)
+            if(!inline)DetailActions(vm,b,s){vm.edit("stop",s.id)}
+            if(s.face()==StopFace.PLACE) {
+                Menu("编辑地点",icon=Icons.Rounded.Edit){vm.edit("stop",s.id)}
+            } else if(!saved && s.face()!=StopFace.NOTE) {
+                Action("加入收藏",Icons.Rounded.BookmarkBorder,enabled=!pressed){
+                    if(!pressed){
+                        pressed=true
+                        vm.runAction {
+                            try {
+                                vm.repo.newPlace(s.title,null,city,address=s.address,suggestedDuration=s.durationMinutes,
+                                    openingHours=s.openingHoursRaw,priceNote=s.priceNote)
+                                vm.report("已收藏")
+                            } finally {pressed=false}
+                        }
+                    }
                 }
-                Icon(Icons.Rounded.Schedule,"调整时间",tint=Blue)
-            }
-            Gap(20)
-            if(s.sourceVisit==null)Head(when(s.type){ItemType.HOTEL->"入住与行李";ItemType.TRANSIT->"出发倒推";ItemType.FOOD->"就餐安排";else->"怎么逛"},19)
-            Gap(9)
-            local?.let{Text(it.why+"\n"+it.slow,lineHeight=25.sp);Gap()}
-            s.notes?.takeIf{it.isNotBlank()}?.let{Caption(if(s.sourceType in ParserType.entries.map{it.name} && s.sourceType!="LOCAL")"AI 规划建议" else "行程备注");Text(it,lineHeight=25.sp);Gap()}
-            if(s.sourceVisit==null)Text(detail,lineHeight=24.sp,color=Sub);Gap()
-            s.lastEntry?.let{Caption("最晚入场 $it")}
-            s.closingTime?.let{Caption("闭馆 $it")}
-            s.openingHoursRaw?.let{Caption("已记录的开放时间 · $it")}
-            Caption("当日开放、预约与价格待核实",C.error)
-            Gap(10)
+            } else if(saved) Caption("已收藏")
+            Gap(8)
         }
         items(read){t->Head("AI 游览建议",17,Blue);Gap();Text(t.answer,lineHeight=25.sp);Gap()}
         item {

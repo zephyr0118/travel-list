@@ -15,7 +15,7 @@ class GuideReaderTest {
   assertTrue(runCatching{GuideReader.read("损坏".toByteArray())}.isFailure)
  }
  @Test fun compareOriginal(){
-  val dir=File("../lab")
+  val dir=File(System.getenv("ALONG_QA_LAB") ?: "../lab")
   val file=File(dir,"03-review").listFiles()?.singleOrNull{it.extension=="html"}
   assumeTrue(file!=null)
   val input=file!!.readBytes()

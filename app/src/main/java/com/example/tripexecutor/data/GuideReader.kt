@@ -1,5 +1,9 @@
 package com.example.tripexecutor.data
 
+import com.example.tripexecutor.domain.clockStart
+import com.example.tripexecutor.domain.legMinutes
+import com.example.tripexecutor.domain.forDate
+import com.example.tripexecutor.domain.uncertainAcross
 import kotlinx.serialization.*
 import kotlinx.serialization.json.*
 import org.jsoup.Jsoup
@@ -23,7 +27,17 @@ import java.util.Base64
  val assets:Map<String,String>,val zone:String="Asia/Shanghai"
 )
 data class GuideDraft(val guide:FieldGuide,val visits:List<Visit>,val pictures:Map<String,ByteArray>,val days:List<LocalDate?>,val plain:Boolean=false)
-fun ByteArray.fingerprint()=MessageDigest.getInstance("SHA-256").digest(this).joinToString(""){"%02x".format(it)}
+fun ByteArray.fingerprint():String {
+    val digest=MessageDigest.getInstance("SHA-256").digest(this)
+    val hex="0123456789abcdef"
+    return buildString(digest.size*2) {
+        for(byte in digest) {
+            val n=byte.toInt() and 255
+            append(hex[n ushr 4])
+            append(hex[n and 15])
+        }
+    }
+}
 // Cache immutable decoded fields by the actual payload, never by the trip or stop id.
 // Weak keys let an old revision leave memory when Room and the visible book release it.
 private class FieldCache<T:Any>(private val decode:(String)->T) {
@@ -38,12 +52,31 @@ private val guides=FieldCache{Json.decodeFromString<FieldGuide>(it)}
 fun ItemEntity.visit()=sourceVisit?.let(visits::read)
 fun TripEntity.guide()=guideInfo?.let(guides::read)
 fun ItemEntity.beats(v:Visit?=visit())=editedSteps?.let{runCatching{Json.decodeFromString<List<Beat>>(it)}.getOrNull()} ?: v?.steps.orEmpty()
-fun ItemEntity.finishLabel():String? {
- val start=startLocalTime?.let{runCatching{LocalTime.parse(it)}.getOrNull()} ?: return null
- val m=durationMinutes ?: return endLocalTime
- return (if(start.toSecondOfDay()/60+m>=1440)"次日 " else "")+start.plusMinutes(m.toLong()).toString()
+internal data class LocalFinish(val dayOffset:Long,val label:String)
+fun ItemEntity.finishLabel(day:DayEntity?=null,defaultZoneId:String?=null,arrivalZoneId:String?=arrivalTimezoneId):String? =
+    localFinish(day,defaultZoneId,arrivalZoneId)?.label
+internal fun ItemEntity.localFinish(day:DayEntity?,defaultZoneId:String?,arrivalZoneId:String?=arrivalTimezoneId):LocalFinish? {
+ val start=clockStart(day,defaultZoneId) ?: return null
+ val m=durationMinutes?.toLong() ?: start.legMinutes(endLocalTime,timezoneId ?: day?.timezoneId ?: defaultZoneId,arrivalZoneId) ?: return null
+ if(m<0)return null
+ val arrival=arrivalZoneId?.let{target->
+     val to=runCatching{ZoneId.of(target)}.getOrNull() ?: return null
+     val from=timezoneId ?: day?.timezoneId ?: defaultZoneId ?: return null
+     if(day?.date==null && ZoneId.of(from).uncertainAcross(to))return null
+     to.forDate(day?.date?.let(LocalDate::parse))
+ } ?: start.zone
+ val finish=start.plusMinutes(m).withZoneSameInstant(arrival)
+ val shift=(dateShift ?: 0).toLong()+ChronoUnit.DAYS.between(start.toLocalDate(),finish.toLocalDate())
+ val suffix=if(arrival.rules.getValidOffsets(finish.toLocalDateTime()).size==1)"" else "（UTC"+finish.offset.id.replace("Z","+00:00")+"）"
+ return LocalFinish(shift,relativeDay(shift)+finish.toLocalTime().toString()+suffix)
 }
-fun ItemEntity.dayLabel()=if(dateShift==null || dateShift==0)"" else if(dateShift<0)"前夜 " else "次日 "
+private fun relativeDay(shift:Long):String=when(shift){
+ 0L->""
+ -1L->"前一日 "
+ 1L->"次日 "
+ else->if(shift<0)"${-shift}天前 " else "${shift}天后 "
+}
+fun ItemEntity.dayLabel()=relativeDay(dateShift?.toLong() ?: 0)
 private fun Element.plain()=wholeText().trim()
 private fun JsonElement.stringValue()=jsonPrimitive.content.also{require(it.length<=12000)}
 private fun JsonElement.strings()=jsonArray.map{it.stringValue()}

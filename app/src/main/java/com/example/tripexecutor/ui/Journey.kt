@@ -67,7 +67,7 @@ import java.io.File
     val d=b.day(s.dayId)
     key(s.id) {
         Sheet {
-            val crowded=LocalDensity.current.fontScale>1.16f || LocalConfiguration.current.screenWidthDp<341
+            val crowded=LocalDensity.current.fontScale>1.16f || with(LocalDensity.current){LocalWindowInfo.current.containerSize.width.toDp()<341.dp}
             val stamp=listOfNotNull(b.at(s)?.let{friendly(it.toLocalDate().toString(),d?.dayIndex ?: 1)} ?: d?.let{dayLabel(it)},if(s.datum=="示意" || b.trip.theme=="虚构演练")"模拟" else null,if(live)"${guide.clock(instant.atZone(guide.tripTime.zone))} 推算" else if(s==b.current && s.status!=ItemStatus.PLANNED)s.progress() else "查看计划").joinToString(if(crowded)" · " else "   ·   ")
             if(!follow){
                 Box(Modifier.fillMaxWidth().height(if(s.photoUri!=null)212.dp else 155.dp).clip(Curve)){
@@ -83,16 +83,9 @@ import java.io.File
                         Caption(listOfNotNull(s.startLocalTime ?: "设置时间",s.durationMinutes?.let{humanMinutes(it.toLong())},s.progress().takeUnless{it in stamp || it=="计划"}).joinToString("   ·   "),Blue)
                     }
                 }
-                if(follow && s==b.current){
-                next?.let{Caption("下一站  "+it.title+"  "+(it.approach?.let{m->"预计路程 $m 分"} ?: "路程待核"))}
-                Strip{
-                    Action("晚了30分钟",Icons.Rounded.Schedule,true){vm.delayNow(b,s,30)}
-                    Action("告诉 AI 有变化",Icons.Rounded.AutoAwesome){vm.openAssistant(null,"当天")}
-                }
-                if(vm.lastAuto.any{it.before?.str("tripId")==b.trip.id})Action("撤销调整",Icons.Rounded.Undo){vm.undo(true)}
+                if(follow && !urgent){Space();StopPicture(s,b.trip,d?.primaryCity,Modifier.size(80.dp).clip(Curve))}
             }
-            if(follow && !urgent){Space();StopPicture(s,b.trip,d?.primaryCity,Modifier.size(80.dp).clip(Curve))}
-            }
+            if(follow && d!=null)DepartureWeather(vm,b,d.id)
             if(follow && s==b.current){
                 next?.let{Caption("下一站  "+it.title+"  "+(it.approach?.let{m->"预计路程 $m 分"} ?: "路程待核"))}
                 Strip{
@@ -102,7 +95,7 @@ import java.io.File
                 if(vm.lastAuto.any{it.before?.str("tripId")==b.trip.id})Action("撤销调整",Icons.Rounded.Undo){vm.undo(true)}
             }
             if(follow && !urgent){
-                val beats=remember(s){s.beats().ifEmpty{s.pacing()}}
+                val beats=remember(s,d,b.trip.defaultTimezoneId){s.beats().ifEmpty{s.pacing(d,b.trip.defaultTimezoneId)}}
                 var mark by rememberSaveable(s.id){mutableIntStateOf(0)}
                 if(beats.isNotEmpty()){
                     Column(Modifier.fillMaxWidth().background(C.primaryContainer,Curve).padding(14.dp)){
@@ -164,13 +157,24 @@ import java.io.File
                 Column(Modifier.weight(1f)){Caption("查看下一站   ${next.startLocalTime.orEmpty()}");Head(next.title,17)}
                 Icon(Icons.Rounded.ChevronRight,null,tint=Sub)
             }
+            s.boardingLabel(b.day(s.dayId))?.let{Caption(it,Blue)}
             if(s.type==ItemType.TRANSIT)Head(listOfNotNull(s.service,if(s.purchased==true)"已购票" else "待核票",s.gate?.let{"提前 $it 分进站"}).joinToString(" · "),16,Blue)
             fun displayTime(raw:String)=runCatching {
                 val zone=ZoneId.of(s.timezoneId ?: d?.timezoneId ?: b.trip.defaultTimezoneId)
                 Instant.parse(raw).atZone(zone).format(java.time.format.DateTimeFormatter.ofPattern("MM/dd HH:mm"))
             }.getOrDefault(raw)
-            listOfNotNull(s.boarding?.let { "上车  $it" },s.dropoff?.let { "下车  $it" },s.address,s.notes,s.openingHoursRaw,s.priceNote,s.nights?.let { "住 $it 晚" },s.actualCostMinor?.let { "实付 ${it/100.0} ${s.currency ?: b.trip.baseCurrency}" },s.arrivedAt?.let { "实际到达 ${displayTime(it)}" },s.actualCompletedAt?.let { "完成 ${displayTime(it)}" }).forEach {Text(it)}
-            legacy.firstOrNull { it.itemId==s.id }?.let { Caption(listOfNotNull(it.departurePlace,it.arrivalPlace,it.serviceNumber,it.bookingNote).joinToString(" · ")) }
+            listOfNotNull(s.boarding?.let { "上车  $it" },s.dropoff?.let { "下车  $it" },s.address,s.notes,s.openingHoursRaw,s.priceNote,s.nights?.let { "住 $it 晚" },s.actualCostMinor?.let { "实付 ${moneyAmount(it,s.currency ?: b.trip.baseCurrency)} ${s.currency ?: b.trip.baseCurrency}" },s.arrivedAt?.let { "实际到达 ${displayTime(it)}" },s.actualCompletedAt?.let { "完成 ${displayTime(it)}" }).forEach {Text(it)}
+            s.clockZones(d,b.trip.defaultTimezoneId)?.let { Caption("两地当地时间  $it") }
+            legacy.firstOrNull { it.itemId==s.id }?.let { old ->
+                val text=listOfNotNull(old.departurePlace,old.arrivalPlace,old.serviceNumber,old.bookingNote).joinToString(" · ")
+                if(text.isNotBlank())Caption("原票据  $text")
+                listOf(
+                    Triple("原出发",old.departureLocalDateTime,old.departureTimezoneId),
+                    Triple("原到达",old.arrivalLocalDateTime,old.arrivalTimezoneId)
+                ).forEach { (label,clock,zone)->
+                    if(!clock.isNullOrBlank() || !zone.isNullOrBlank())Caption(listOfNotNull(label,clock?.replace('T',' '),zone).joinToString("  "))
+                }
+            }
             if(s.reminderEnabled) Caption("提前 ${s.reminderMinutesBefore} 分提醒 · 需系统权限和有效日期")
             Line()
             if(follow)Strip{
@@ -183,7 +187,7 @@ import java.io.File
                 Action("跳过"){vm.change(b,listOf(Op("stop",s.id,mapOf("status" to "SKIPPED"))),s.protected()){if(follow && next!=null)vm.locate(next,"跟走")}}
             }
             if(!follow && s.type in listOf(ItemType.TRANSIT,ItemType.HOTEL))Menu("查看凭证",icon=Icons.Rounded.ConfirmationNumber){vm.locate(s,"票宿")}
-            if(d!=null && !follow)Menu(if(s.datum=="GCJ-02" && s.latitude!=null)"查看地图" else "路线示意",icon=Icons.Rounded.Map){vm.openMap=true;vm.anchor++;vm.toDay()}
+            if(d!=null && !follow)Menu("行程地图",icon=Icons.Rounded.Map){vm.openMap=true;vm.anchor++;vm.toDay()}
             Menu("复制目的地",s.destination(),Icons.Rounded.ContentCopy){vm.nav.copyAddress(s);vm.report("已复制")}
             Menu("加入收藏",icon=Icons.Rounded.BookmarkBorder){vm.edit("place",seed=mapOf("name" to s.title,"city" to s.city.orEmpty(),"address" to s.address.orEmpty()))}
         }

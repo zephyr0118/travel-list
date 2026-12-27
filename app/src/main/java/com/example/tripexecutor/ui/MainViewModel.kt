@@ -19,7 +19,9 @@ import javax.inject.Inject
 
 data class Review(val book:Book,val changes:List<Delta>, val ai:Boolean,val note:String="",val readOnly:Boolean=false) {
     val coupled:Boolean get()=changes.size>1 && (
-        changes.any { it.kind=="trip" && it.before?.str("startDate")!=it.after?.str("startDate") } ||
+        changes.any(Delta::clearsLeg) ||
+        changes.any { it.kind=="trip" && (it.before?.str("startDate")!=it.after?.str("startDate") ||
+            it.before?.str("baseCurrency")!=it.after?.str("baseCurrency")) } ||
         changes.count { it.kind=="day" && it.before?.str("dayIndex")!=it.after?.str("dayIndex") }>1 ||
         changes.count{it.kind=="stop" && it.before?.str("sortOrder")!=it.after?.str("sortOrder")}>1 ||
         changes.size==2 && changes.all { it.kind=="stop" && it.before!=null && it.after!=null && it.before.str("sortOrder")!=it.after.str("sortOrder") } &&
@@ -105,25 +107,14 @@ class MainViewModel @Inject constructor(
         private set
     val trips=repo.trips.onEach{libraryReady=true}.stateIn(viewModelScope,SharingStarted.Eagerly,emptyList())
     val chosen=MutableStateFlow(prefs.getString("trip",null))
-    private val waiting=linkedMapOf<String,GeoPoint?>()
-    private var worker:Job?=null
-    fun researchQueue(sites:List<Pair<String,GeoPoint?>>){
-        if(!context.publicInfoEnabled()){
-            waiting.clear();worker?.cancel();worker=null;return
-        }
-        val ordered=LinkedHashMap(sites.toMap())
-        waiting.forEach{(id,point)->if(id !in ordered)ordered[id]=point}
-        waiting.clear();waiting.putAll(ordered)
-        if(worker?.isActive==true)return
-        worker=viewModelScope.launch {
-            while(waiting.isNotEmpty() && context.publicInfoEnabled()){
-                val id=waiting.keys.first()
-                val known=waiting.remove(id)
-                try{PublicData.find(context,id,known)}
-                catch(e:CancellationException){throw e}catch(_:Exception){continue}
-            }
-        }
+    private val photos=PhotoRequests(viewModelScope,{context.publicInfoEnabled()}) { id,point->
+        PublicData.find(context,id,point,wanted=3)
+        withContext(Dispatchers.IO) { PublicData.nextMediaAttempt(context,id,wanted=3) }
     }
+    internal fun queueDraftMedia(plan:StructuredItinerary)=photos.plan(plan.publicDraftPlaces())
+    internal fun cancelDraftMedia()=photos.plan(emptySet())
+    fun researchQueue(sites:List<Pair<String,GeoPoint?>>,prioritize:Boolean=true)=photos.show(sites,prioritize)
+
     val book=chosen.flatMapLatest { id -> if(id==null) flowOf(null) else store.watch(id) }
         .flowOn(Dispatchers.IO).stateIn(viewModelScope,SharingStarted.Eagerly,null)
     val config=settings.values.stateIn(viewModelScope,SharingStarted.Eagerly,AppSettings())
@@ -132,6 +123,7 @@ class MainViewModel @Inject constructor(
     var screen by mutableStateOf("旅行")
     private data class ReturnPage(val name:String, val trip:String?, val day:String?, val item:String?, val restore:Boolean)
     private val stack=mutableListOf<ReturnPage>()
+    internal val atHomeTab get()=stack.isEmpty() && screen in setOf("旅行","我的","行囊","收藏")
     var dayId by mutableStateOf(prefs.getString("day",null))
     var focus by mutableStateOf(prefs.getString("focus",null))
     var editor by mutableStateOf(Editor("stop"))
@@ -142,6 +134,14 @@ class MainViewModel @Inject constructor(
     var wish by mutableStateOf("")
     var guideInput by mutableStateOf(false)
     var picking by mutableStateOf(false)
+    internal val draftSource:String? get() {
+        val current=studio.thread.turns.find { it.at==studio.activeProposal }
+        return when {
+            picking || guideInput || current?.task?.protectedInput==true -> "导入｜"+studio.credit.name
+            studio.credit==ParserType.LOCAL -> null
+            else -> studio.credit.name
+        }
+    }
     var appendTo by mutableStateOf<String?>(null)
     var sample by mutableIntStateOf(0)
     fun newWish(guide:Boolean=false,append:Boolean=false) {
@@ -160,7 +160,42 @@ class MainViewModel @Inject constructor(
     var scope by mutableStateOf("全程")
     var busy by mutableStateOf(false)
     var saving by mutableStateOf(false)
-    var selectedNav by mutableStateOf<ItemEntity?>(null)
+    internal var routeChoice by mutableStateOf<NavigationRequest?>(null)
+        private set
+    var selectedNav:ItemEntity?
+        get()=routeChoice?.end
+        set(value){routeChoice=value?.let {NavigationRequest(it)}}
+    private var routing=false
+    private var resolving:Job?=null
+    internal var lookingUpDestination by mutableStateOf<String?>(null)
+        private set
+
+    // Returning to the same screen (or even the same card) is still a new action.
+    // A city index may finish loading after the user has dismissed its detail.
+    private fun abandonLookup() {
+        resolving?.cancel()
+        resolving=null
+        lookingUpDestination=null
+    }
+
+    internal fun compareRoute(from:ItemEntity,to:ItemEntity,mode:String,a:GeoPoint?,z:GeoPoint?) {
+        if(routeChoice!=null || from.tripId!=to.tripId || from.id==to.id)return
+        abandonLookup()
+        fun point(s:ItemEntity,p:GeoPoint?)=s.copy(latitude=p?.latitude,longitude=p?.longitude,
+            datum=if(p==null)null else "WGS84")
+        routeChoice=NavigationRequest(point(to,z),point(from,a),mode)
+    }
+
+    internal fun chooseNavigation(app:NavigationApp,request:NavigationRequest) {
+        if(routeChoice!==request || routing)return
+        routing=true
+        runAction {
+            try{
+                nav.choose(app,request)
+                if(routeChoice===request)selectedNav=null
+            }finally{routing=false}
+        }
+    }
     var openMap by mutableStateOf(false)
     var anchor by mutableIntStateOf(0)
     var assistantTarget by mutableStateOf<String?>(null)
@@ -220,11 +255,13 @@ class MainViewModel @Inject constructor(
         }
     }
     fun go(name:String, reset:Boolean=false) {
+        abandonLookup()
         if(busy && name !in listOf("导入预览","变更预览"))cancel()
         if(reset) stack.clear() else if(screen!=name) stack.add(ReturnPage(screen,chosen.value,dayId,focus,(name=="跟走" || name=="详情" && screen=="跟走") || (name=="票宿" && screen in listOf("跟走","日程","详情"))))
         screen=name
     }
     fun back() {
+        abandonLookup()
         if(screen=="核对攻略"){if(saving)return;reading?.cancel();pendingGuide=null}
         if(screen=="助手") studio.leave()
         cancel()
@@ -232,7 +269,7 @@ class MainViewModel @Inject constructor(
         if(screen=="助手") words=""
         answer=""
         if(screen=="出发灵感"){guideInput=false;appendTo=null}
-        if(screen=="导入预览"){studio.stopDetail();draft=null}
+        if(screen=="导入预览"){studio.leavePreview();draft=null}
         val previous=stack.removeLastOrNull()
         if(previous!=null && previous.restore && previous.trip==chosen.value) {
             val stop=book.value?.stop(previous.item)
@@ -241,17 +278,19 @@ class MainViewModel @Inject constructor(
         screen=previous?.name ?: "旅行"
     }
     fun toDay() {
+        abandonLookup()
         if(stack.lastOrNull()?.name=="日程") {stack.removeAt(stack.lastIndex);screen="日程"} else go("日程")
     }
     fun choose(id:String) {
         if(id!=chosen.value) {
-            studio.cancel()
+            studio.onTripChanged(id)
             chosen.value=id
             select(prefs.getString("day$id",null),prefs.getString("focus$id",null))
         }
         prefs.edit().putString("trip",id).apply()
     }
     fun select(day:String?, stop:String?=null) {
+        abandonLookup()
         dayId=day; focus=stop
         prefs.edit().putString("day",day).putString("focus",stop).putString("day${chosen.value}",day).putString("focus${chosen.value}",stop).apply()
     }
@@ -280,10 +319,23 @@ class MainViewModel @Inject constructor(
         choose(id);go("日程",true)
         } finally { saving=false }
     }
+    private var preparingChange=false
     fun change(b:Book,ops:List<Op>,confirm:Boolean=false,done:()->Unit={})=runAction {
-        val diffs=withContext(Dispatchers.Default) { b.propose(ops,false) }
-        if(confirm || diffs.any{it.kind=="stop" && it.after?.str("editedSteps")!=it.before?.str("editedSteps")} || b.withChanges(diffs).issues().any {it !in b.issues()}) { review=Review(b,diffs,false); go("变更预览") }
-        else commit(Review(b,diffs,false),done)
+        if(preparingChange || saving)return@runAction
+        preparingChange=true
+        val source=screen
+        try {
+            val (diffs,preview)=withContext(Dispatchers.Default) {
+                val changes=b.propose(ops,false)
+                val explicit=confirm || changes.any(Delta::clearsLeg) || changes.any {
+                    it.kind=="stop" && it.after?.str("editedSteps")!=it.before?.str("editedSteps")
+                }
+                changes to (explicit || (b.withChanges(changes).issues()-b.issues().toSet()).isNotEmpty())
+            }
+            if(chosen.value!=b.trip.id || screen!=source)return@runAction
+            if(preview){review=Review(b,diffs,false);go("变更预览")}
+            else commit(Review(b,diffs,false),done)
+        }finally{preparingChange=false}
     }
     suspend fun commit(r:Review,done:()->Unit) {
         if(saving) return
@@ -298,7 +350,7 @@ class MainViewModel @Inject constructor(
     fun applyReview(r:Review,chosenIds:Set<String>)=runAction {
         require(r===review && !r.readOnly)
         val changes=r.changes.filter { it.id in chosenIds }
-        require(!r.coupled || changes.size==r.changes.size) { "日期和换位需要一起采纳" }
+        require(!r.coupled || changes.size==r.changes.size) { "关联的日期、币种或换位需要一起采纳" }
         commit(r.copy(changes=changes)) {
             if(r.ai)studio.decision(if(changes.size==r.changes.size)"已采纳" else "部分采纳")
             back()
@@ -408,6 +460,7 @@ class MainViewModel @Inject constructor(
         saving=true
         try {
             val target=if(existing) requireNotNull(appendTo?.takeIf { it==chosen.value }) else null
+            val origin=draftSource
             val id=db.withTransaction {
                 val use=if(!picking)value else {
                     val days=value.days.mapIndexedNotNull { i,d->
@@ -418,13 +471,13 @@ class MainViewModel @Inject constructor(
                     value.copy(days=days,tripName=if(value.tripName.endsWith("等地"))days.first().items.first().title.take(16)+"等地" else value.tripName)
                 }
                 val prior=target?.let{store.read(it)}
-                val t=repo.importItinerary(use,selected=if(picking)null else selected,targetTripId=target)
+                val t=repo.importItinerary(use,selected=if(picking)null else selected,targetTripId=target,
+                    source=origin)
                 if(studio.credit==ParserType.LOCAL)repo.saveDraft(ImportDraftEntity(UUID.randomUUID().toString(),wish,ParserType.LOCAL,Json.encodeToString(value),1,Instant.now().toString()))
                 else {
                     val records=store.read(t)
                     val conflicts=records.issues()-prior?.issues().orEmpty().toSet()
                     require(conflicts.isEmpty()){conflicts.first()}
-                    records.items.filter{prior?.stop(it.id)==null}.forEach{db.dao().upsertItem(it.copy(sourceType=studio.credit.name))}
                     repo.saveDraft(ImportDraftEntity(UUID.randomUUID().toString(),"",studio.credit,"{}",1,Instant.now().toString()))
                     studio.associate(t)
                 }
@@ -432,6 +485,7 @@ class MainViewModel @Inject constructor(
             }
             val savedDays=db.dao().getDays(id).sortedBy { it.dayIndex }
             val destination=if(existing) savedDays.takeLast(if(picking)selected.map{it.first}.distinct().size else value.days.size).firstOrNull() else savedDays.getOrNull(previewDay)
+            studio.adopted(id)
             choose(id)
             select(destination?.id)
             anchor++
@@ -446,13 +500,43 @@ class MainViewModel @Inject constructor(
         }
     }
     fun navigate(s:ItemEntity,choose:Boolean=false)=runAction {
-        val point=if(s.boarding==null && s.datum!="示意")s.confirmedPoint(context,s.city ?: book.value?.day(s.dayId)?.primaryCity) else null
-        val stop=when{
-            s.datum=="GCJ-02"->s
-            point!=null->s.copy(latitude=point.latitude,longitude=point.longitude,datum="WGS84")
-            else->s.copy(latitude=null,longitude=null)
+        if(routing || routeChoice!=null || s.tripId!=chosen.value)return@runAction
+        abandonLookup()
+        val lookup=currentCoroutineContext().job
+        resolving=lookup
+        val opened=screen
+        val indicator=viewModelScope.launch {
+            delay(350)
+            if(resolving===lookup)lookingUpDestination=s.id
         }
-        if(choose || nav.navigate(stop).getOrNull()!=true) selectedNav=stop
+        try {
+            val hint=s.city ?: book.value?.day(s.dayId)?.primaryCity
+            val point=withContext(Dispatchers.Default) {
+                val sheets=loadForRoute(context,listOf(hint,s.ticketCity(s.boarding,hint)))
+                when{
+                    s.datum=="示意" -> null
+                    s.boarding!=null -> s.boardingPoint(hint,sheets)
+                    s.isAreaMarker(context,hint,sheets) -> null
+                    else -> s.confirmedPoint(context,hint,sheets)
+                }
+            }
+            val stop=when{
+                s.datum=="GCJ-02" && s.boarding==null->s
+                point!=null->s.copy(latitude=point.latitude,longitude=point.longitude,datum="WGS84")
+                else->s.copy(latitude=null,longitude=null)
+            }
+            fun stillHere()=resolving===lookup && lookup.isActive && screen==opened &&
+                chosen.value==s.tripId && routeChoice==null
+            if(!stillHere())return@runAction
+            if(!choose && nav.navigate(stop).getOrNull()==true)return@runAction
+            if(stillHere())selectedNav=stop
+        }finally{
+            indicator.cancel()
+            if(resolving===lookup){
+                resolving=null
+                lookingUpDestination=null
+            }
+        }
     }
     fun poster(lines:List<ShareLine>,art:Scene)=runAction {
         require(lines.size in 1..70)

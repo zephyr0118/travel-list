@@ -43,9 +43,9 @@ val Tint @Composable get()=C.surfaceVariant
 val Curve=RoundedCornerShape(14.dp)
 
 @Composable fun TripExecutorTheme(darkTheme:Boolean=isSystemInDarkTheme(),content:@Composable ()->Unit) {
-    val light=lightColorScheme(primary=Color(0xff005edb),onPrimary=Color.White,primaryContainer=Color(0xffe8f4ff),
-        surfaceContainerHigh=Color.White,surfaceContainer=Color(0xfff0f4f7),secondaryContainer=Color(0xffe8f4ff),surface=Color(0xfffffefa),background=Color(0xfffffefa),onBackground=Color(0xff112139),onSurface=Color(0xff112139),onSurfaceVariant=Color(0xff5c6776),
-        surfaceVariant=Color(0xfff0f4f7),outlineVariant=Color(0xffe9eef2),error=Color(0xffb3431a))
+    val light=lightColorScheme(primary=Color(0xff007fae),onPrimary=Color.White,primaryContainer=Color(0xffe8f4ff),
+        surfaceContainerHigh=Color.White,surfaceContainer=Color(0xfff6f7f8),secondaryContainer=Color(0xffe8f4ff),surface=Color.White,background=Color.White,onBackground=Color(0xff101010),onSurface=Color(0xff101010),onSurfaceVariant=Color(0xff696969),
+        surfaceVariant=Color(0xfff6f7f8),outlineVariant=Color(0xffeeeeee),error=Color(0xffb3431a))
     val dark=darkColorScheme(primary=Color(0xff8dc4ff),onPrimary=Color(0xff072344),primaryContainer=Color(0xff153660),
         surfaceContainerHigh=Color(0xff192b41),surfaceContainer=Color(0xff192b41),secondaryContainer=Color(0xff153660),surface=Color(0xff101b29),background=Color(0xff101b29),onBackground=Color(0xffecf4ff),onSurface=Color(0xffecf4ff),onSurfaceVariant=Color(0xffa8bed6),
         surfaceVariant=Color(0xff1b2b40),outlineVariant=Color(0xff30445c),error=Color(0xffffae89))

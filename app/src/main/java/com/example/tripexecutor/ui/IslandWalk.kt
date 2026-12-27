@@ -14,6 +14,8 @@ import kotlinx.coroutines.*
 import kotlinx.serialization.*
 import kotlinx.serialization.json.Json
 import kotlin.math.ceil
+import kotlin.math.cos
+import com.example.tripexecutor.data.ItemType
 
 @Serializable internal data class WalkLeg(val start:String,val end:String,val ref:String,val meters:Int,val offset:Int,
     val ways:List<Long>,val points:List<List<Double>>)
@@ -22,24 +24,49 @@ internal fun List<WalkLeg>.connected()=isNotEmpty() && all{it.meters>0 && it.poi
     zipWithNext().all{(a,b)->a.end==b.start && a.points.last()==b.points.first()} &&
     first().start==last().end && first().points.first()==last().points.last()
 
-@Composable internal fun IslandWalk(s:ItemEntity){
-    if(s.title.removePrefix("厦门") !in setOf("鼓浪屿","鼓浪屿风景名胜区","鼓浪屿历史国际社区"))return
-    val ctx=LocalContext.current
-    val routes by produceState<List<List<WalkLeg>>>(emptyList()){
-        value=withContext(Dispatchers.IO){
-            ctx.assets.open("cities/island-walk.json").bufferedReader().use{Json.decodeFromString<List<List<WalkLeg>>>(it.readText())}.filter{it.connected()}
+/** A bundled route is a catalogue entry, not a rule about what an AI trip must contain. */
+internal data class LoopDirectory(val city:String,val names:List<String>,val asset:String,val caption:String,
+    val note:String,val labels:List<String>){
+    fun matches(city:String?,title:String):Boolean{
+        val town=city?.removeSuffix("市")?.trim()
+        if(town.isNullOrBlank())return names.any{this.city+it==title}
+        return town==this.city && title.trim().removePrefix(town) in names
+    }
+    companion object {
+        fun parse(line:String):LoopDirectory? {
+            val f=line.split('\t')
+            if(f.size!=6 || !f[2].matches(Regex("[a-z0-9-]+[.]json")))return null
+            return LoopDirectory(f[0],f[1].split('|'),f[2],f[3],f[4],f[5].split('|'))
         }
     }
+}
+
+@Composable internal fun LocalWalk(s:ItemEntity,city:String?){
+    if(s.type !in setOf(ItemType.ACTIVITY,ItemType.SIGHTSEEING))return
+    val ctx=LocalContext.current.applicationContext
+    val saved by key(s.title,city) {
+        produceState<Pair<LoopDirectory,List<List<WalkLeg>>>?>(null) {
+            value=withContext(Dispatchers.IO){
+                val record=ctx.assets.open("cities/walks.tsv").bufferedReader().useLines{rows->
+                    rows.mapNotNull{LoopDirectory.parse(it)}.singleOrNull{it.matches(city,s.title)}
+                } ?: return@withContext null
+                val loops=ctx.assets.open("cities/"+record.asset).bufferedReader()
+                    .use{Json.decodeFromString<List<List<WalkLeg>>>(it.readText())}.filter{it.connected()}
+                record to loops
+            }
+        }
+    }
+    val (record,routes)=saved ?: return
     if(routes.isEmpty())return
     var index by remember(s.id){mutableIntStateOf(0)}
     val legs=routes[index]
     val walk=legs.walkMinutes()
     val allowance=s.durationMinutes?.minus(walk)
     var expanded by remember{mutableStateOf(false)}
-    Menu("三丘田码头往返 · 岛上步行","起终点均在码头附近，船票与入园另核对"){expanded=!expanded}
+    Menu(record.caption,record.note){expanded=!expanded}
     if(!expanded)return
     Strip{
-        listOf("快速","精华","深度").forEachIndexed{i,title->Action(title,filled=i==index){index=i}}
+        routes.indices.forEach{i->val title=record.labels.getOrNull(i) ?: "路线 ${i+1}";Action(title,filled=i==index){index=i}}
     }
     Head("${legs.sumOf{it.meters}} 米   ·   步行约 $walk 分钟",17)
     Caption(when{
@@ -52,12 +79,13 @@ internal fun List<WalkLeg>.connected()=isNotEmpty() && all{it.meters>0 && it.poi
     val projected=remember(legs){
         val pts=legs.flatMap{it.points}
         val west=pts.minOf{it[1]};val north=pts.maxOf{it[0]}
-        legs.map{it.points.map{p->Offset(((p[1]-west)*101200).toFloat(),((north-p[0])*111200).toFloat())}}
+        val perDegree=111200.0*cos(Math.toRadians(north))
+        legs.map{it.points.map{p->Offset(((p[1]-west)*perDegree).toFloat(),((north-p[0])*111200).toFloat())}}
     }
     Canvas(Modifier.fillMaxWidth().height(180.dp).padding(14.dp)){
         val all=projected.flatten()
         val width=all.maxOf{it.x}
-        val scale=minOf(size.width/width,size.height/all.maxOf{it.y})
+        val scale=minOf(size.width/width.coerceAtLeast(1f),size.height/all.maxOf{it.y}.coerceAtLeast(1f))
         fun at(p:Offset)=p*scale+Offset((size.width-width*scale)/2,0f)
         projected.forEach{points->
             val path=Path()

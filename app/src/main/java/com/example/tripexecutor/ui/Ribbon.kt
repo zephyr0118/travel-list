@@ -37,8 +37,7 @@ import java.io.File
 
 @Composable fun ItineraryStrip(b:Book,list:List<ItemEntity>,index:Int,wide:Boolean,select:(ItemEntity)->Unit) {
     val state=rememberLazyListState()
-    val narrow=LocalConfiguration.current.screenWidthDp
-    val w=(narrow/3f).dp
+    val w=with(LocalDensity.current){LocalWindowInfo.current.containerSize.width.toDp()/3f}
     LaunchedEffect(index,list.first().id){state.scrollToItem(index)}
     Column(Modifier.fillMaxWidth().background(Tint).padding(vertical=10.dp)){
         Row(Modifier.padding(horizontal=16.dp).fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
