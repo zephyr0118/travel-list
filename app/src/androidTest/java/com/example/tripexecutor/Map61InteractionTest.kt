@@ -1311,7 +1311,9 @@ class Map61InteractionTest {
             waitFor(hasText("查询驾车路网"))
             rule.onNodeWithText("步行").performScrollTo().performClick()
             waitFor(hasText("看路线"))
-            rule.onNodeWithText("看路线").performScrollTo().performClick()
+            // The disclosure stays in the fixed footer outside the scrollable
+            // sheet. Verify a real touch at its displayed location.
+            rule.onNodeWithText("看路线").assertIsDisplayed().performTouchInput { click() }
             waitFor(hasTestTag("route-card"))
             rule.onNodeWithTag("route-card", useUnmergedTree = true).performScrollTo()
             waitFor(hasTestTag("regional-atlas"))
