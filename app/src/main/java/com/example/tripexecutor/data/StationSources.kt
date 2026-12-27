@@ -74,9 +74,17 @@ internal data class StationSources(
     val departure:DeparturePoint?=null,
     val guide:SiteGuide?=null,
     val cloudVisit:String?=null,
-    val incomingReceipt:String?=null
+    val incomingReceipt:String?=null,
+    val connectionClock:ConnectionClock?=null,
+    val reviewedOrigin:String?=null,
+    val displayName:StationLabel?=null,
+    val departureShift:DepartureShift?=null
 ) {
     fun stored():String=Json.encodeToString(this)
+
+    fun withoutLeg():String?=if(entries.isEmpty() && areaPoint==null && pendingName.isNullOrBlank() &&
+        departure==null && guide==null && cloudVisit==null && displayName==null)null
+        else copy(incomingReceipt=null,connectionClock=null,reviewedOrigin=null,departureShift=null).stored()
 
     companion object {
         fun decode(value:String):StationSources {
@@ -86,9 +94,13 @@ internal data class StationSources(
             val result=Json.decodeFromString<StationSources>(value)
             require(result.version==1 && result.entries.all{it.valid()} &&
                 (result.entries.isNotEmpty() || result.areaPoint!=null || !result.pendingName.isNullOrBlank() ||
-                    result.departure!=null || result.guide!=null || result.cloudVisit!=null) && result.guide?.valid()!=false &&
+                    result.departure!=null || result.guide!=null || result.cloudVisit!=null || result.reviewedOrigin!=null || result.displayName!=null || result.departureShift!=null) &&
+                result.departureShift?.let{hash.matches(it.origin) && it.minutes in 1..1440}!=false &&
+                result.displayName?.valid()!=false &&
+                result.reviewedOrigin?.matches(hash)!=false && result.guide?.valid()!=false &&
                 result.departure?.valid()!=false && result.cloudVisit?.matches(hash)!=false &&
                 (result.incomingReceipt==null || result.cloudVisit!=null && result.incomingReceipt.matches(hash)) &&
+                (result.connectionClock==null || result.incomingReceipt!=null && result.connectionClock.valid()) &&
                 result.areaPoint?.valid()!=false && (result.pendingName==null || result.areaPoint==null))
             return result
         }
@@ -115,12 +127,27 @@ internal data class StationSources(
             val encoded=StationSources(entries,origin?.title?.trim(),origin?.let{it.city ?: city},
                 restored=source!=ParserType.ALONG.name,areaPoint=area,pendingName=name,
                 pendingCity=(item.city ?: city).takeIf{name!=null},departure=departure,guide=guide,
-                cloudVisit=visit,incomingReceipt=leg).stored()
+                cloudVisit=visit,incomingReceipt=leg,
+                connectionClock=item.connectionClock?.takeIf{leg!=null && it.valid()}).stored()
             require(encoded.encodeToByteArray().size<=MAX_BYTES){"此站资料过大，请分开保存"}
             return encoded
         }
     }
 }
+
+/** A local name for the same pinned visit. Never use it to match an
+ * unrelated request for a new place, even after an import or undo. */
+@Serializable
+internal data class StationLabel(val place:String,val shown:String){
+    fun valid()=place!=shown && listOf(place,shown).all{it.isNotBlank() && it.length<=240 && safeText(it)}
+}
+
+internal fun routeTitle(title:String,evidence:String?):String{
+    if(evidence?.contains("\"displayName\"")!=true)return title
+    val alias=runCatching{StationSources.decode(evidence).displayName}.getOrNull()
+    return alias?.place?.takeIf{alias.shown==title} ?: title
+}
+internal fun ItemEntity.routeTitle()=routeTitle(title,travelEvidence)
 
 internal fun ItemEntity.stationSources()=travelEvidence?.let{value->
     runCatching{StationSources.decode(value)}.getOrNull()
@@ -128,7 +155,7 @@ internal fun ItemEntity.stationSources()=travelEvidence?.let{value->
 
 internal fun ItemEntity.operatorGuide():SiteGuide? {
     if(travelEvidence?.contains("\"guide\"")!=true || type !in setOf(ItemType.SIGHTSEEING,ItemType.ACTIVITY))return null
-    return stationSources()?.guide?.takeIf{it.matches(title,city)}
+    return stationSources()?.guide?.takeIf{it.matches(routeTitle(),city)}
 }
 
 internal fun ItemEntity.cloudAreaMarker():Boolean {
@@ -157,14 +184,14 @@ internal fun ItemEntity.cloudApproximateAnchor()=cloudAnchorNote()!=null
 internal fun ItemEntity.unconfirmedCloudPlace():Boolean {
     if(latitude!=null || longitude!=null || travelEvidence?.contains("\"pendingName\"")!=true)return false
     val pending=stationSources() ?: return false
-    return pending.pendingName==title && pending.pendingCity==city
+    return pending.pendingName==routeTitle() && pending.pendingCity==city
 }
 
 internal fun ItemEntity.cloudBoardingPoint():DeparturePoint? {
     if(boarding==null || sourceType?.substringBefore("｜")?.trim()!=ParserType.ALONG.name ||
         travelEvidence?.contains("\"departure\"")!=true)return null
     val receipt=stationSources()?.takeUnless{it.restored} ?: return null
-    return receipt.departure?.takeIf{it.matches(type,title,city,boarding,dropoff,latitude,longitude)}
+    return receipt.departure?.takeIf{it.matches(type,routeTitle(),city,boarding,dropoff,latitude,longitude)}
 }
 
 internal fun ItemEntity.importedSources():String?=travelEvidence?.let{value->

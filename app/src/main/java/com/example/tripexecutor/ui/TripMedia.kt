@@ -27,7 +27,7 @@ import androidx.compose.ui.window.*
 import kotlinx.coroutines.*
 
 @Composable internal fun RealImage(uri:String,label:String,modifier:Modifier,large:Boolean=false,
-    scale:ContentScale=ContentScale.Crop,onRatio:((Float)->Unit)?=null) {
+    scale:ContentScale=ContentScale.Crop,onRatio:((Float)->Unit)?=null,markArt:Boolean=true) {
     val ctx=LocalContext.current.applicationContext
     var attempt by remember(uri){ mutableIntStateOf(0) }
     var failed by remember(uri,attempt){ mutableStateOf(false) }
@@ -46,7 +46,11 @@ import kotlinx.coroutines.*
         image?.takeIf { it.height>0 }?.let { ratioReceiver?.invoke(it.width.toFloat()/it.height) }
     }
     Box(modifier,contentAlignment=Alignment.Center) {
-        image?.let { Image(it,label,Modifier.matchParentSize(),contentScale=scale) }
+        image?.let {
+            Image(it,if(uri.isIllustration())"AI 示意 · "+label else label,Modifier.matchParentSize(),
+                contentScale=scale,alignment=PhotoFraming.alignment(uri))
+            if(markArt && uri.isIllustration())IllustrationMark(large)
+        }
             ?: if(failed) IconButton(onClick={attempt++},modifier=Modifier.background(Tint,CircleShape)) {
                 Icon(Icons.Outlined.Refresh,"重新加载图片",tint=Sub)
             } else CircularProgressIndicator(Modifier.size(14.dp),strokeWidth=1.5.dp,color=muted)
@@ -236,8 +240,11 @@ internal fun android.content.Context.openSource(link:String) {
                                 pan=boundedPhotoPan((Offset(w/2,h/2)-it)*(zoom-1),w,h,aspect,zoom)
                             }
                         })}.graphicsLayer {scaleX=zoom;scaleY=zoom;translationX=pan.x;translationY=pan.y},
-                        true,ContentScale.Fit,onRatio={aspect=it})
+                        true,ContentScale.Fit,onRatio={aspect=it},markArt=false)
                 }
+            }
+            if(photo.uri.isIllustration())Box(Modifier.align(Alignment.TopStart).statusBarsPadding().padding(start=60.dp,top=10.dp)){
+                IllustrationMark(true)
             }
             if(controls){
                 Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal=8.dp),

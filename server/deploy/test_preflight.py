@@ -54,6 +54,14 @@ class DeploymentTests(unittest.TestCase):
         shutil.copyfile(SERVER / "travel" / "airports.tsv", self.base / "travel" / "airports.tsv")
         self.assertIn(b"package ready, airports", self.inspect(0))
 
+    def test_bad_image_pack_fails_before_activation(self):
+        self.stage()
+        shutil.copyfile(SERVER / "travel" / "airports.tsv", self.base / "travel" / "airports.tsv")
+        pack = self.base / "atlas" / "photo-pack"
+        pack.mkdir()
+        (pack / "index.json").write_text('{"version":1,"entries":[],"checksum":"short"}')
+        self.assertIn(b"preflight:", self.inspect(1))
+
     def test_missing_or_truncated_airports_is_not_a_legacy_installation(self):
         self.stage()
         self.assertIn(b"incomplete_tools", self.inspect(1))
@@ -87,6 +95,25 @@ class DeploymentTests(unittest.TestCase):
             preflight.rollback(self.state, 100)
         before = self.state.read_bytes()
         preflight.rollback(self.state, 106)
+        self.assertEqual(self.state.read_bytes(), before)
+
+    def test_rollback_waits_for_resumable_albums_and_outstanding_art(self):
+        self.sql("""create table plans(state,lease);create table turns(state);
+                    create table albums(state,lease,auth);create table art_calls(state);
+                    insert into plans values('completed',null);
+                    insert into albums values('done',null,null);""")
+        preflight.rollback(self.state, 100)
+        for state in ("queued", "working", "paused"):
+            with self.subTest(state=state):
+                self.sql(f"update albums set state='{state}';")
+                with self.assertRaisesRegex(preflight.CheckFailed, "idle_queue"):
+                    preflight.rollback(self.state, 100)
+        self.sql("update albums set state='cancelled'; insert into art_calls values('sent');")
+        with self.assertRaisesRegex(preflight.CheckFailed, "idle_queue"):
+            preflight.rollback(self.state, 100)
+        self.sql("update art_calls set state='unknown';")
+        before = self.state.read_bytes()
+        preflight.rollback(self.state, 100)
         self.assertEqual(self.state.read_bytes(), before)
 
     def test_only_both_new_worker_heartbeats_can_admit_the_api(self):

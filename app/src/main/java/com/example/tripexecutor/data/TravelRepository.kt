@@ -57,17 +57,20 @@ class TravelRepository @Inject constructor(
         dao.updateTrip(value.copy(updatedAt = now()))
     }
     suspend fun setTripStatus(id: String, status: TripStatus) {
-        if (status == TripStatus.IN_PROGRESS) dao.activateTrip(id, now())
+        if (status == TripStatus.IN_PROGRESS) db.withTransaction {
+            dao.captureDeparture(id)
+            dao.activateTrip(id,now())
+        }
         else dao.setTripStatus(id, status, status == TripStatus.ARCHIVED, now())
     }
     internal data class RemovedTrip(
-        val data: TripBundle, val notes: List<Notebook>, val history: List<Revision>
+        val data: TripBundle, val notes: List<Notebook>, val history: List<Revision>, val versions:List<PlanVersion> = emptyList()
     )
 
     internal suspend fun deleteTrip(target: TripEntity): RemovedTrip = db.withTransaction {
         val id = target.id
         check(dao.getTrip(id) == target) { "旅行已变化，请重新确认" }
-        val removed = RemovedTrip(tripBundle(id), dao.notebooks(id), dao.historyForTrip(id))
+        val removed = RemovedTrip(tripBundle(id), dao.notebooks(id), dao.historyForTrip(id), dao.versions(id,null))
         dao.forget(id)
         dao.deleteTrip(target)
         removed
@@ -81,6 +84,7 @@ class TravelRepository @Inject constructor(
         }
         dao.restoreRemovedRows(b.trip, b.days, b.items, b.checklist, b.snapshots, b.transit,
             b.rates, b.routes, removed.notes, removed.history)
+        removed.versions.forEach{dao.saveVersion(it)}
     }
 
     suspend fun addDay(tripId: String, city: String? = null, date: String? = null, timezone: String? = null): String {

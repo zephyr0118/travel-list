@@ -46,7 +46,7 @@ internal data class CloudApproach(
     }
     val minutesLabel get()=if(pickups.size>1 && pickups.minOf{it.minutes}!=pickups.maxOf{it.minutes})
         pickups.minOf{it.minutes}.toString()+"–"+pickups.maxOf{it.minutes} else line.durationMinutes.toString()
-    val summary get()=key.mode+"约"+minutesLabel+"\u00a0分"
+    val summary get()=key.mode.legName(proof)+"约"+minutesLabel+"\u00a0分"
     fun matches(book:Book,row:ItemEntity):Boolean{
         val before=book.on(row.dayId).lastOrNull{it.sortOrder<row.sortOrder} ?: return false
         return matchesPair(before,row)

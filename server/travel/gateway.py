@@ -3,6 +3,7 @@
 Only completed protocol items are retained. The ledger never stores reasoning,
 raw events, request headers, browser state or any upstream error body.
 """
+import base64
 import http.client
 import json
 import os
@@ -277,6 +278,30 @@ class Gateway:
             c.request("GET", self.path("models"), headers={"Authorization": auth})
             with c.getresponse() as r:
                 require(r.status == 200, 401 if r.status in (401, 403) else 503, "gateway_auth")
+        finally:
+            c.close()
+
+    def artwork(self, auth, body, gate):
+        # Only the private loopback gateway. A disconnect is an unknown charge,
+        # not permission to send another images/generations request.
+        require(not self.external and body["model"] == ASTRA and body["n"] == 1)
+        c = self.connect(8)
+        try:
+            c.connect()
+            c.sock.settimeout(240)
+            gate(c.sock)
+            c.request("POST", self.path("images/generations"), encode(body),
+                      {"Authorization": auth, "Content-Type": "application/json"})
+            with c.getresponse() as response:
+                require(response.status == 200, 502, "art_gateway")
+                data = response.read(14_000_001)
+                require(len(data) <= 14_000_000, 502, "art_size")
+                raw = json.loads(data)
+                require(raw.get("model") == body["model"] and len(raw.get("data") or []) == 1,
+                        502, "art_protocol")
+                return base64.b64decode(raw["data"][0]["b64_json"], validate=True), usage(raw.get("usage"))
+        except (http.client.HTTPException, KeyError, AttributeError, IndexError, RecursionError):
+            raise Problem(502, "art_protocol") from None
         finally:
             c.close()
 

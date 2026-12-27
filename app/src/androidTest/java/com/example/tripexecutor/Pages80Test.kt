@@ -61,7 +61,10 @@ class Pages80Test:TripScreenFixture("pages80") {
         visible("删除密钥").performScrollTo().assertIsDisplayed().performClick()
         visible("确定删除个人密钥吗？").assertIsDisplayed()
         check(protected())
-        tap("取消");tap("收起密钥输入")
+        tap("取消")
+        rule.onNodeWithText("确定删除个人密钥吗？").assertDoesNotExist()
+        visible("收起密钥输入").performScrollTo().assertIsDisplayed().performClick()
+        rule.onNodeWithContentDescription("助手 API Key").assertDoesNotExist()
         check(!protected())
         snap("keys-closed")
     }
@@ -364,6 +367,9 @@ class Pages80Test:TripScreenFixture("pages80") {
         }
         visible("开始和结束时间相同，请调整")
         snap("time-error")
+        androidx.test.espresso.Espresso.pressBack()
+        rule.onNodeWithText("设置时间").assertDoesNotExist()
+        rule.onNodeWithTag("note-time").assertIsDisplayed()
         check(runBlocking{vm.store.read(book.trip.id)}.route.first().durationMinutes==120)
     }
 

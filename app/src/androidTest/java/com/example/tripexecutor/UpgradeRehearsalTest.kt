@@ -16,13 +16,13 @@ import javax.net.ssl.HttpsURLConnection
 /** Requires a real signed test manifest and its matching rehearsal APK in
  * cache/fixture.json and cache/fixture.apk. Never contacts a public endpoint. */
 class UpgradeRehearsalTest {
-    private val expected = 17
+    private val expected = BuildConfig.VERSION_CODE + 1
     private fun disposable():Context {
         val ins=InstrumentationRegistry.getInstrumentation()
         val ctx=ins.targetContext
         Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("fixture")=="yes")
         check(ctx.packageName.endsWith(".debug") && android.os.Build.MODEL.contains("sdk",true))
-        check(BuildConfig.VERSION_CODE<expected)
+        check(BuildConfig.DEBUG && BuildConfig.VERSION_CODE<expected)
         check(File(ctx.cacheDir,"fixture.apk").isFile && File(ctx.cacheDir,"fixture.json").isFile)
         return ctx
     }
@@ -46,7 +46,7 @@ class UpgradeRehearsalTest {
         override fun getResponseCode()=if(start==0L)200 else 206
         override fun getContentLengthLong()=file.length()-start
         override fun getHeaderField(name:String?)=when(name){
-            "ETag" -> if(mode==Mode.WRONG_TAG)"\"other\"" else "\"test-17\""
+            "ETag" -> if(mode==Mode.WRONG_TAG)"\"other\"" else "\"test-fixture\""
             "Content-Range" -> "bytes $start-${file.length()-1}/${file.length()}"
             else -> null
         }
@@ -58,7 +58,7 @@ class UpgradeRehearsalTest {
                 obj.put("signature",(if(original[0]=='A')"B" else "A")+original.drop(1))
                 return obj.toString().byteInputStream()
             }
-            if(start!=0L)check(getRequestProperty("If-Range")=="\"test-17\"")
+            if(start!=0L)check(getRequestProperty("If-Range")=="\"test-fixture\"")
             offsets.add(start)
             val stream=file.inputStream().apply { channel.position(start) }
             return object:FilterInputStream(stream) {

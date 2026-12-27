@@ -306,7 +306,8 @@ private val draftSelectionSaver=listSaver<androidx.compose.runtime.snapshots.Sna
                 }
                 if(!guide && !s.alternative){
                     val row=preview.items[k.second]
-                    suggested[row.id]?.let{direction->
+                    if(cloudJob!=null)PreviewLeg(vm,preview,row)
+                    else suggested[row.id]?.let{direction->
                         Row(Modifier.fillMaxWidth().padding(start=if(compact)8.dp else 70.dp,end=8.dp,bottom=14.dp),
                             verticalAlignment=Alignment.CenterVertically){
                             Icon(JourneyIcons.route,null,Modifier.size(15.dp),tint=muted)
@@ -314,7 +315,8 @@ private val draftSelectionSaver=listSaver<androidx.compose.runtime.snapshots.Sna
                             Text("建议 · $direction",Modifier.weight(1f),fontSize=13.sp,lineHeight=19.sp,color=muted)
                         }
                     }
-                    StopCard(row,preview.trip,preview.days.first(),previewNumbers[row.id] ?: 0,false,{editEntry(k)},{editEntry(k)})
+                    StopCard(row,preview.trip,preview.days.first(),previewNumbers[row.id] ?: 0,false,{editEntry(k)},{editEntry(k)},
+                        preview=cloudJob?.let{vm.cloud.resources.preview(it,row,today.city)})
                     if(cloudJob!=null)CloudStationDetails(vm,cloudJob,preview,row)
                     if(s.guidance.isNotEmpty()){
                         var show by rememberSaveable(day,k.second){mutableStateOf(false)}
@@ -325,6 +327,8 @@ private val draftSelectionSaver=listSaver<androidx.compose.runtime.snapshots.Sna
                         }
                     }
                 }else{
+                    if(guide && attached!=null && guideBook!=null && !s.alternative)
+                        PreviewLeg(vm,guideBook,attached)
                     val toggle=if(guide)Modifier.toggleable(k in selected,role=Role.Checkbox){
                         if(it){if(k !in selected)selected.add(k)}else selected.remove(k)
                     } else Modifier.clickable(role=Role.Button){editEntry(k)}

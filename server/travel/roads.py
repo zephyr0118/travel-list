@@ -12,6 +12,7 @@ from atlas.common import coords, metres
 
 from .coordinates import pair, projected, wire
 from .quota import Failure
+from .store import encode
 
 TITLES = {"amap": "高德地图", "baidu_map": "百度地图", "tencent_map": "腾讯位置服务",
           "heigit_ors": "openrouteservice · © OpenStreetMap contributors",
@@ -534,8 +535,99 @@ def service_window_possible(route, at):
     return True
 
 
+def useful_transit(item, at):
+    """Never substitute an overnight wait from a different time of day.
+
+    Timetable-filtered totals can legitimately include long waits. A live
+    result, by contrast, is not a timetable for a later, different window.
+    Neither subtract a guessed wait nor promote a leg-only sum to an ETA.
+    """
+    if item.get("status") != "routed" or item.get("mode") != "transit":
+        return True
+    if at and not service_window_possible(item, at):
+        return False
+    if item.get("timeBasis") == "departure_filter":
+        return at == item.get("requestedDeparture")
+    parts = item.get("segments") or []
+    if not parts or not all(part.get("durationSeconds") for part in parts):
+        return True
+    travel = sum(part["durationSeconds"] for part in parts)
+    if item["durationSeconds"] - travel < max(5400, travel):
+        return True
+    if not at:
+        return False
+    start = datetime.fromisoformat(at)
+    checked = datetime.fromtimestamp(item["checkedAt"], start.tzinfo)
+    diff = abs((start.hour - checked.hour)*60 + start.minute - checked.minute)
+    return min(diff, 1440-diff) <= 30
+
+
+def select_transit(alternatives, available=None, preferences=""):
+    """Score only completed itineraries in one response, using minutes.
+
+    An infeasible arrival never wins for a smaller walk or fare. Within
+    the feasible set, keep the actual total untouched. Small penalties
+    merely break close calls in favour of practical transfers.
+    """
+    def score(route):
+        minutes = route["durationMinutes"]
+        late = max(0, minutes-available) if available is not None else 0
+        walk = route.get("walkingDistanceM", 0) / (65 if preferences == "less_walk" else 200)
+        change = route.get("transfers", 0) * (12 if preferences == "fewer_changes" else 5)
+        fare = min(6, (route.get("transitFare") or {}).get("minor", 0) / 500)
+        return late, minutes+walk+change+fare, minutes
+    return min(alternatives, key=score)
+
+
+def transit_options(who, data, a, b, region, ts, at, dated):
+    # Decode each option in isolation. Never borrow an earlier fare, shape
+    # or exit name for a different ride. Limit both CPU and encrypted cache.
+    section, field = ("route", "transits") if who == "amap" else ("result", "routes")
+    parent = data.get(section)
+    if not isinstance(parent, dict):
+        raise Failure("invalid")
+    variants = parent.get(field)
+    if not isinstance(variants, list):
+        raise Failure("invalid" if variants else "empty")
+    routes = []
+    error = Failure("empty")
+    for raw in variants[:8]:
+        try:
+            if not isinstance(raw, dict):
+                raise Failure("invalid")
+            if str(raw.get("missed","")).lower() in ("1","true"):
+                raise Failure("empty")
+            payload = {**data, section: {**parent, field: [raw]}}
+            item = decode(who, payload, "transit", a, b, region, now=ts)
+            if dated:
+                item.update(timeBasis="departure_filter", requestedDeparture=at,
+                            hint="按计划出发时间筛选的换乘参考，含步行。请当日核对班次和站口。")
+                transit_fare(item, raw, region)
+            if not useful_transit(item, at):
+                raise Failure("empty")
+            routes.append(item)
+        except Failure as exc:
+            error = exc
+    if not routes:
+        raise error
+    # The alternatives stay inside the short-lived broker entry. Budget
+    # changes can choose again locally without new dispatch or model input.
+    best = select_transit(routes)
+    remaining = 1_450_000 - len(encode(best))
+    others = []
+    for route in routes:
+        if route is best:
+            continue
+        cost = len(encode(route))+1
+        if cost <= remaining:
+            remaining -= cost
+            others.append(route)
+    return dict(best, _alternatives=others) if others else best
+
+
 def road_lookup(caps, broker, who, a, b, mode, region, *, at="", zone="", avoid=False,
-                priority=1, preferences="", fresh=False, deadline=None, cache_only=False, for_taxi=False):
+                priority=1, preferences="", fresh=False, deadline=None, cache_only=False, for_taxi=False,
+                available=None):
     url, params, post = request_spec(who, a, b, mode, region, avoid=avoid)
     pricing = dict(kind="request",units=1)
     if who=="geoapify":
@@ -557,7 +649,9 @@ def road_lookup(caps, broker, who, a, b, mode, region, *, at="", zone="", avoid=
                 # The no-itinerary signal overrides stale rows in result.routes.
                 # Keep checking the separate quote below, only if enabled.
                 raise Failure("empty")
-            r=decode(who,data,mode,a,b,region,now=ts)
+            if mode=="transit":
+                return transit_options(who,data,a,b,region,ts,at,dated)
+            return decode(who,data,mode,a,b,region,now=ts)
         except Failure as err:
             if who!="baidu_map" or mode!="transit" or not caps.enabled(who,"taxi"):
                 raise
@@ -567,14 +661,6 @@ def road_lookup(caps, broker, who, a, b, mode, region, *, at="", zone="", avoid=
             return dict(status="quote",mode="transit",code=err.reason,provider=who,source=TITLES[who],
                         checkedAt=ts,validUntil=quote["validUntil"],sourceCrs=CRS[who],crs="WGS84",
                         taxiEstimate=quote,fromPointId=a["id"],toPointId=b["id"])
-        if dated:
-            raw=first(data["route"].get("transits"))
-            if str(raw.get("missed","")).lower() in ("1","true") or not service_window_possible(r,at):
-                raise Failure("empty")
-            r.update(timeBasis="departure_filter",requestedDeparture=at,
-                     hint="按计划出发时间筛选的换乘参考，含步行。请当日核对班次和站口。")
-            transit_fare(r,raw,region)
-        return r
     identities = [[p["id"], p.get("role"), p.get("parentId")] for p in (a, b)]
     # Only a time-dependent request needs an actual departure window. The
     # provider's reference time is always separate from the requested time.
@@ -597,6 +683,16 @@ def road_lookup(caps, broker, who, a, b, mode, region, *, at="", zone="", avoid=
     result = caps.call(broker, who, mode, args, url, params, body=post, priority=priority,
                      deadline=deadline, fresh=fresh, ttl=AGE[mode], cache_only=cache_only,
                      parse=validate,accept=useful,**pricing)
+    if mode=="transit" and result.get("status")=="routed":
+        head = dict(result)
+        others = head.pop("_alternatives", [])
+        valid = [item for item in [head, *others] if useful_transit(item, at)]
+        if valid:
+            result = dict(select_transit(valid, available, preferences))
+        elif for_taxi and head.get("taxiEstimate"):
+            result = dict(head, status="quote", code="empty")
+        else:
+            raise Failure("empty")
     if result.get("status")=="quote":
         if not for_taxi or result.get("validUntil",0)<=broker.clock():
             raise Failure(result["code"])

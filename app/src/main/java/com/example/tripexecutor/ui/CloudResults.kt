@@ -107,7 +107,9 @@ internal fun JsonObject.receiptPoint(row:ParsedItem,town:String?,owner:JsonObjec
         // Counties are frequently used as the itinerary's city. Accept an
         // exact district in this receipt only when the day agrees as well.
         val district=cloudString("district")?.trim()
-        if(city.trim()!=district || !town.isNullOrBlank() && town.trim()!=district &&
+        val sameDistrict=city.trim()==district || (!town.isNullOrBlank() && town.sameReceiptArea(declared) &&
+            city.sameReceiptArea(district))
+        if(!sameDistrict || !town.isNullOrBlank() && town.trim()!=district &&
             !town.sameReceiptArea(declared))return null
     }
     return AtlasPoint(point.latitude,point.longitude,"WGS84",row.title,city,row.address,
@@ -181,11 +183,27 @@ private fun JsonObject.checkedDraft(travelV1:Boolean):StructuredItinerary{
     val checked=AiImportBoundary().stage(value)
     val days=checked.days.mapIndexed{d,day->
         val rawItems=cloudList("days")[d].jsonObject.cloudList("items")
+        var previous:CloudWaypoint?=null
         val items=day.items.mapIndexed{i,item->
             val source=rawItems[i].jsonObject
+            val route=(source["route"] as? JsonObject)?.takeIf{travelV1 && it.containsKey("legId")}
             val vehicle=travelV1 && item.type in setOf(ItemType.TRANSIT,ItemType.TRANSPORT)
             val (point,departure)=if(vehicle)source.ticketPoints(item,day.city)
                 else (source["point"] as? JsonObject)?.receiptPoint(item,day.city,source) to null
+            // Only the same verified, adjacent pair that backs the map may
+            // supply a persisted travel budget. Ticket rows have two pins.
+            fun waypoint(key:String,lat:Double?,lon:Double?):CloudWaypoint?{
+                val pin=source[key] as? JsonObject ?: return null
+                val geo=pin.pointGeo()?.takeIf{it.latitude==lat && it.longitude==lon} ?: return null
+                return CloudWaypoint(item.title,pin,geo,source)
+            }
+            val outgoing=waypoint(if(vehicle)"arrivalPoint" else "point",point?.latitude,point?.longitude)
+            val incoming=if(vehicle)waypoint("point",departure?.latitude,departure?.longitude) else outgoing
+            val from=previous
+            val routed=route?.cloudString("status")=="routed"
+            val clock=if(!item.alternative && from!=null && incoming!=null && routed &&
+                route?.approach(from,incoming)?.proof!=null)route.planningClock(source) else null
+            if(!item.alternative)previous=outgoing
             val verified=when{
                 !vehicle && point!=null->source.serverEvidence(day.date)
                 vehicle->buildList{
@@ -211,7 +229,9 @@ private fun JsonObject.checkedDraft(travelV1:Boolean):StructuredItinerary{
             item.copy(atlasPoint=point,departurePoint=departure,pendingPlace=point==null && (unresolved || vehicle || anchor!=null),
                 entranceNote=note,siteGuide=guide,
                 cloudVisit=if(travelV1)source.visitStamp() else null,
-                incomingReceipt=(source["route"] as? JsonObject)?.takeIf{travelV1 && it.containsKey("legId")}?.planDigest(),
+                incomingReceipt=route?.planDigest(),
+                connectionClock=clock,
+                approach=if(routed && clock==null)null else item.approach,
                 confirmedTicket=travelV1 && source.cloudBool("purchased")==true && source.cloudBool("fixedDeparture")==true &&
                     item.type in setOf(ItemType.BUFFER,ItemType.TRANSPORT,ItemType.TRANSIT),
                 guidance=if(guide!=null && inside?.cloudString("status")!="routed")emptyList() else inside?.beats(item).orEmpty(),
@@ -266,9 +286,15 @@ internal fun CloudJob.decodeResult(packet:JsonObject,stored:Boolean=false):Cloud
         .filter{used.add(it.identity)}
     val checkedSources=packet.cloudList("checkedSources")
         .mapNotNull{(it as? JsonObject)?.cloudSource()}.filter{used.add(it.identity)}
-    val guide=packet.cloudString("guide").orEmpty().safeCloudGuide(sources).ifBlank{
+    val article=packet.cloudString("guide").orEmpty().safeCloudGuide(sources).ifBlank{
         if(interrupted)packet.texts("notes").joinToString("\n\n") else ""
     }
+    // In 8.0 the route repair summary was prepended to the article. Keep
+    // it in the same expandable change list as new receipts.
+    val prefix="## 路程核对后的调整\n\n"
+    val oldChange=article.takeIf{it.startsWith(prefix)}?.removePrefix(prefix)
+        ?.takeIf{"\n\n" in it}?.substringBefore("\n\n")?.trim()?.takeIf{it.isNotBlank()}
+    val guide=if(oldChange!=null)article.removePrefix(prefix).substringAfter("\n\n").ifBlank{article} else article
     val heading=(guide.lineSequence().firstOrNull{it.isNotBlank()} ?: draft?.preferences.orEmpty())
         .trimStart('#',' ','*').replace("**","").cloudMessage(100)
     val cities=draft?.days?.mapNotNull{it.city}?.distinct().orEmpty()
@@ -297,7 +323,7 @@ internal fun CloudJob.decodeResult(packet:JsonObject,stored:Boolean=false):Cloud
     }.joinToString("\n\n") else ""
     if(draft==null && guide.isBlank() && fallback.isBlank())
         throw CloudFailure("未收到可阅读的日程，已保留原版本。请重新取回",true)
-    return CloudResult(brief,draft,guide.ifBlank{fallback},sources,packet.texts("changes"),warnings,
+    return CloudResult(brief,draft,guide.ifBlank{fallback},sources,(listOfNotNull(oldChange)+packet.texts("changes")).distinct(),warnings,
         raw,packet["usage"] as? JsonObject,checkedSources,stationLinks,
         weather=packet.travelWeather(),
         movedToPool=if("movedToPool" in packet)packet.cloudList("movedToPool").mapNotNull{

@@ -15,9 +15,9 @@ $channel=if($Fixture){'test'}else{'stable'}
 $signature=& "$android/apksigner.bat" verify --verbose --print-certs $apkPath
 if($LASTEXITCODE -ne 0){throw 'APK signature failure'}
 if($Fixture){
- if($app -ne 'com.example.tripexecutor.debug' -or $code -ne 19 -or $name -ne '8.0.1'){throw 'Not isolated fixture'}
+ if($app -ne 'com.example.tripexecutor.debug' -or $code -ne 21 -or $name -ne '8.5.1'){throw 'Not isolated fixture'}
 }else{
- if($app -ne 'com.example.tripexecutor' -or $code -ne 18 -or $name -ne '8.0.0' -or $info -match '^application-debuggable'){throw 'Not a 8.0.0 production build'}
+ if($app -ne 'com.example.tripexecutor' -or $code -ne 20 -or $name -ne '8.5.0' -or $info -match '^application-debuggable'){throw 'Not a 8.5.0 production build'}
  if(!($signature -match 'certificate SHA-256 digest: a20cd905212b8fdc82a1136d287edd3f9454712d2f525d440dfabac55ad6d9fc$')){throw 'Wrong production identity'}
  if((Split-Path -Leaf $apkPath) -ne "Along-$name.apk"){throw 'Incorrect artifact name'}
 }
@@ -29,7 +29,7 @@ $file="Along-$name.apk"
 $manifest=[ordered]@{
  schemaVersion=1; applicationId=$app; channel=$channel; versionCode=$code; versionName=$name
  minSdk=26; abi=$abis; publishedAt=[DateTimeOffset]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
- changelog='重新整理了行程、AI 和我的。点开两站之间的交通，可查看有依据的步行距离、换乘和车程。远途规划会按需比较航班和列车，关机后仍可继续。景点详情补充了出入口、看点和资料来源。'
+ changelog='两站之间直接看交通方式和地图预计耗时。临时晚点时先用空档，再按需调整后续安排，可从历史恢复。攻略会在云端继续精选实景，允许后可用标明「AI 示意」的插画补足缺图。'
  sizeBytes=(Get-Item -LiteralPath $apkPath).Length; sha256=$hash
  url="https://140.83.39.23/along-releases/$channel/v$name/$file"
  fallback="https://github.com/zephyr0118/travel-list/releases/download/v$name/$file"; commit=$Commit

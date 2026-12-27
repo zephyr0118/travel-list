@@ -153,28 +153,51 @@ private fun ItemEntity.stationNotes(limit:String?,focus:String?,description:Stri
     return lines.joinToString("\n").ifBlank{null}
 }
 
-internal data class ConnectionView(val mode:String?,val caption:String,val gap:Long?,val slack:Long?,val conflict:Boolean)
+internal data class ConnectionView(val mode:String?,val caption:String,val gap:Long?,val slack:Long?,
+    val conflict:Boolean,val distance:String?=null,val indoor:Boolean=false)
+
+internal fun ItemEntity.sameBuildingAs(next:ItemEntity):Boolean {
+    if(!cloudBuildingAnchor() && !next.cloudBuildingAnchor())return false
+    if(tripId!=next.tripId || dayId==null || dayId!=next.dayId || latitude==null || longitude==null ||
+        latitude!=next.latitude || longitude!=next.longitude || datum!="WGS84" || next.datum!=datum)return false
+    // A verified drop-off can share its station hall with a luggage desk.
+    // Never use the origin of a train, or infer a venue from a name alone.
+    if(type in setOf(ItemType.TRANSPORT,ItemType.TRANSIT))
+        return next.type in setOf(ItemType.ACTIVITY,ItemType.FOOD) && next.cloudBuildingAnchor() &&
+            !dropoff.isNullOrBlank() && cloudBoardingPoint()?.arrivalLat==latitude
+    val local=setOf(ItemType.FOOD,ItemType.HOTEL,ItemType.BUFFER,ItemType.ACTIVITY)
+    return type in local && next.type in local
+}
 internal fun Book.connectionView(from:ItemEntity, to:ItemEntity, routeMode:String?=null,
     meters:Int?=null, minutes:Int?=null):ConnectionView {
     val gap=gapTo(from,to)
     val saved=if(skippedOrigin(to) || to.status==ItemStatus.SKIPPED) ""
         else to.sourceType?.substringAfter("｜抵达","").orEmpty().trim()
-    val mode=routeMode ?: saved.substringBefore(" ").ifBlank { null }
+    val selected=saved.substringBefore(" ").takeIf{it in setOf("步行","骑行","公交","公共交通","地铁","驾车","打车")}
+    val indoor=from.sameBuildingAs(to) && !skippedOrigin(to)
+    val mode=when{
+        indoor->"楼内步行"
+        routeMode=="驾车" && selected=="打车"->selected
+        else->routeMode ?: selected
+    }
     val time=minutes ?: plannedApproach(to)
-    val distance=meters?.let {
-        if(it<1000)"${it}米" else String.format(Locale.ROOT,"%.1f公里",it/1000.0)
+    val distance=meters?.takeIf{it>0}?.let {
+        if(it<1000)"${it} 米" else String.format(Locale.ROOT,"%.1f 公里",it/1000.0)
     }
     val reserve=(to.gate ?: 0)+(to.extraMinutes ?: 0)
     val slack=if(time!=null && gap!=null) gap-time-reserve else null
     val label=when {
-        time!=null -> listOfNotNull(distance, (if(minutes==null)"预计" else "")+shortMinutes(time.toLong())).joinToString("·")
-        gap!=null && gap>=0 -> "可用间隔 "+shortMinutes(gap)
-        gap!=null -> "时间重叠 "+shortMinutes(-gap)
-        else -> "查看交通"
+        indoor -> "楼内步行"
+        minutes!=null && minutes>0 -> "约 "+roadMinutes(minutes.toLong())
+        mode!=null -> "用时待核"
+        else -> "交通待核实"
     }
     return ConnectionView(mode,label+(slack?.takeIf{it<0}?.let{" · 缺 "+shortMinutes(-it)} ?: ""),
-        gap,slack,(slack ?: gap ?: 0)<0)
+        gap,slack,(slack ?: gap ?: 0)<0,distance,indoor)
 }
+
+internal fun roadMinutes(value:Long)=if(value<60)"$value 分钟"
+    else (value/60).toString()+" 小时"+if(value%60==0L)"" else " "+value%60+" 分钟"
 
 internal fun shortMinutes(m:Long):String =
     if(m<60)"${m}分钟" else "${m/60}小时"+if(m%60==0L) "" else "${m%60}分钟"

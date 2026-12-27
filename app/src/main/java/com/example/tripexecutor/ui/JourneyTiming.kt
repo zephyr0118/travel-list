@@ -118,12 +118,20 @@ internal fun Book.legTiming(
     val boarding = kind == StopLayout.RAIL || kind == StopLayout.AIR || kind == StopLayout.FERRY
     val gate = to.gate?.takeIf { it >= 0 }?.toLong()
     val needsGate = boarding && gate == null
-    val reserve = to.extraMinutes?.toLong()?.coerceAtLeast(0) ?: 0L
+    val safety = to.extraMinutes?.toLong()?.coerceAtLeast(0) ?: 0L
+    // The original plan may reserve more than the measured door-to-door ETA.
+    // Apply only that difference to this exact approach, never to a comparison.
+    val original = if (!otherEndpoint && minutes != null && to.preferredMode() == null)
+        to.connectionClock()?.takeIf {
+            (it.seconds + 59) / 60 == minutes && from.stationSources()?.cloudVisit == it.fromVisit &&
+                (!it.variable || it.departure == null || departureSeconds(from) == it.departure)
+        } else null
+    val margin = if (original != null && !from.deliversTo(to))
+        ((to.approach ?: 0) - (original.seconds + 59) / 60).coerceAtLeast(0) else 0
+    val reserve = safety + margin
     // An explicitly timed approach ending at the same station has already
     // been subtracted by gapTo. Do not subtract the ride a second time.
-    val covered = !otherEndpoint && from.durationMinutes != null &&
-        !from.dropoff.isNullOrBlank() && from.dropoff.trim() == (to.boarding ?: to.title).trim() &&
-        from.layout() in setOf(StopLayout.LINK, StopLayout.BUS, StopLayout.METRO)
+    val covered = !otherEndpoint && from.deliversTo(to)
     val travel = if (covered) 0L else minutes?.takeIf { it >= 0 }?.toLong()
     val day = day(to.dayId)
     val due = if (day?.date == null) to.clockStart(day, trip.defaultTimezoneId) else at(to)

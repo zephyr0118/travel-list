@@ -1,7 +1,6 @@
 package com.example.tripexecutor.ui
 
 import android.content.Context
-import android.content.SharedPreferences
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import com.example.tripexecutor.data.ItemEntity
@@ -13,6 +12,7 @@ import com.example.tripexecutor.domain.face
 import com.example.tripexecutor.domain.StopLayout
 import com.example.tripexecutor.domain.layout
 import com.example.tripexecutor.domain.needsPin
+import com.example.tripexecutor.domain.sameBuildingAs
 import com.example.tripexecutor.provider.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -263,6 +263,7 @@ internal fun rememberLeg(
     cityTo: String?,
     book: Book? = null,
 ): LegEvidence? {
+    if(from.sameBuildingAs(to))return null
     rememberMeasured(vm,from,to,book)?.let{return it.evidence()}
     if (from.tripId != to.tripId || from.dayId == null || from.dayId != to.dayId || from.id == to.id ||
         !from.needsPin() || !to.needsPin() || to.arrivalRoad() == null) return null
@@ -271,15 +272,7 @@ internal fun rememberLeg(
     if (from.needsRoadHint(cityFrom) && !hasRoadHint(ctx, from, cityFrom, indexed)) return null
     if (to.needsRoadHint(cityTo) && !hasRoadHint(ctx, to, cityTo, indexed)) return null
     val rev = rememberLegRevision(from, to, cityFrom, cityTo)
-    var enabled by remember(ctx) { mutableStateOf(ctx.autoRoutesEnabled()) }
-    DisposableEffect(ctx) {
-        val prefs = ctx.getSharedPreferences("layers04", 0)
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, name ->
-            if (name == "routes61" || name == null) enabled = ctx.autoRoutesEnabled()
-        }
-        prefs.registerOnSharedPreferenceChangeListener(listener)
-        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
-    }
+
     // New city aliases can change the resolved endpoints even if no
     // per-place revision changed. Dispose the earlier query immediately.
     val query by key(from, to, cityFrom, cityTo, rev, indexed) {
@@ -300,18 +293,10 @@ internal fun rememberLeg(
     }
     val current = query ?: return null
     val road = current.road
-    LaunchedEffect(current, enabled, rev, from, to) {
-        val local = vm.openAtlas.suggest(road, publicPair = false, allowRemote = false)
-        if (local == null && enabled && to.travelEvidence?.contains("\"incomingReceipt\"")!=true) {
-            // Scrolling past a row does not start another lookup. Validate
-            // both sources at send time, after the local route and delay.
-            delay(450)
-            val public = withContext(Dispatchers.Default) {
-                from.canShareRoadPoint(ctx, current.origin, rev.start) &&
-                    to.canShareRoadPoint(ctx, current.destination, rev.end)
-            }
-            if (public) vm.openAtlas.suggest(road, publicPair = true, allowRemote = true)
-        }
+    // Composition, scrolling and re-opening are always read-only. Network
+    // work belongs to the planning operation or an explicit gap request.
+    LaunchedEffect(road) {
+        vm.openAtlas.suggest(road, publicPair = false, allowRemote = false)
     }
     // Manual requests, the AI and the map all publish into the same exact
     // endpoint/profile key. Unrelated route updates do not invalidate this row.
@@ -335,9 +320,14 @@ internal fun rememberLeg(
  * arrival station. Expose only the precisely bound connection. Ordinary
  * notes still have no route controls or automatic lookup. */
 @Composable internal fun hasLegEntry(vm:MainViewModel,book:Book,from:ItemEntity,to:ItemEntity):Boolean {
-    if(from.face()!=StopFace.NOTE && to.face()!=StopFace.NOTE)return true
+    if(from.face()!=StopFace.NOTE && to.face()!=StopFace.NOTE || from.sameBuildingAs(to))return true
     if(to.travelEvidence?.contains("\"incomingReceipt\"")!=true)return false
     return remember(vm,book,from,to){derivedStateOf{vm.cloud.resources.segment(book,from,to)!=null}}.value
+}
+
+@Composable internal fun rememberReceiptMode(vm:MainViewModel,book:Book,from:ItemEntity,to:ItemEntity):String? {
+    if(to.arrival().isNotBlank() || to.travelEvidence?.contains("\"incomingReceipt\"")!=true)return null
+    return remember(vm,book,from,to){derivedStateOf{vm.cloud.resources.segment(book,from,to)?.view?.link?.mode}}.value
 }
 
 @Composable

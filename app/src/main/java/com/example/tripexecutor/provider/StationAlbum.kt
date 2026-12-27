@@ -10,7 +10,7 @@ import com.example.tripexecutor.domain.safeText
 internal fun stationAlbumKey(trip:String,title:String,kind:ItemType,town:String?,
                              latitude:Double?,longitude:Double?):String? {
     if(trip.isBlank() || trip=="preview" || title.isBlank() || !safeText(title) ||
-        kind !in setOf(ItemType.SIGHTSEEING,ItemType.FOOD,ItemType.HOTEL) ||
+        kind !in setOf(ItemType.SIGHTSEEING,ItemType.ACTIVITY,ItemType.SHOPPING,ItemType.FOOD,ItemType.HOTEL,ItemType.BUFFER) ||
         town.isNullOrBlank() || !safeText(town) || latitude==null || longitude==null ||
         latitude !in -85.0..85.0 || longitude !in -180.0..180.0 ||
         latitude==0.0 && longitude==0.0)return null
@@ -22,7 +22,7 @@ internal fun stationAlbumKey(trip:String,title:String,kind:ItemType,town:String?
 internal fun ItemEntity.stationAlbumKey(trip:TripEntity,hint:String?):String? {
     if(trip.id!=tripId || datum!="WGS84" || sourceType?.substringBefore("｜抵达") !in setOf("ALONG","导入｜ALONG") ||
         unconfirmedCloudPlace() || cloudApproximateAnchor())return null
-    return stationAlbumKey(tripId,title,type,city ?: hint,latitude,longitude)
+    return stationAlbumKey(tripId,routeTitle(),type,city ?: hint,latitude,longitude)
 }
 
 /** A handle is issued for one accepted revision. Invalidation removes the

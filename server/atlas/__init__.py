@@ -72,14 +72,14 @@ class Atlas:
             return walk.fallback(coords(origin), coords(destination), walk.mode_key(mode), "unavailable",
                                  "本地路网暂不可用，未估计路长或时间")
 
-    def photos(self, point, limit=3):
+    def photos(self, point, limit=3, *, local_only=False):
         if isinstance(point, dict) and point.get("precision") == "street_corner":
             return media.missing("仅确认街口，未将街口照片用作建筑实景", "street_corner")
         if isinstance(point, dict) and point.get("precision") == "building":
             return media.missing("仅定位到所在楼宇，未使用楼宇照片代替室内实景", "building")
         try:
             with readonly(self.db_file) as db:
-                return media.photos(db, self.root, self.cache, self.media_url, self.online, point, limit)
+                return media.photos(db, self.root, self.cache, self.media_url, self.online and not local_only, point, limit)
         except _DATA_ERROR:
             return media.missing("实景来源暂不可用，保留其他行程内容", "unavailable")
 

@@ -71,7 +71,7 @@ import java.io.File
             val text=notice.text
             if(snack.showSnackbar(text,actionLabel=if("可撤销" in text) "撤销" else null,
                     duration=SnackbarDuration.Short)==SnackbarResult.ActionPerformed && vm.chosen.value==id)
-                vm.undo(aiOnly=notice.revision!=null,expectedSeq=notice.revision)
+                vm.undo(aiOnly=notice.assistant,expectedSeq=notice.revision)
         }
     }
     vm.deletion?.let { removed ->
@@ -104,7 +104,7 @@ import java.io.File
         "导入预览" -> if(vm.picking)"想去哪些地方？" else "旅行草案"
         "变更预览" -> "看看有什么变化"
         "规划进度" -> vm.cloud.selectedJob?.takeIf{it.resultVersion!=null && it.status=="completed"}
-            ?.let{"旅行攻略 · 第 "+it.resultVersion+" 版"} ?: "规划进度"
+            ?.let{"旅行攻略"} ?: "规划进度"
         "总览" -> "全程"
         "编辑" -> when(vm.editor.kind) { "day"->"安排日期";"trip"->"旅行资料";"place"->"收藏地点";"check"->"清单";else->if(vm.editor.id.isEmpty())"添加地点" else "编辑地点" }
         "待安排" -> "稍后安排"
@@ -166,6 +166,7 @@ import java.io.File
                         "跟走" -> Now(vm,b,true)
                         "详情"->key(vm.focus){CompositionLocalProvider(LocalDetailBarHeight provides detailBar){Guide(vm,b)}}
                         "改计划" -> Replan(vm,b)
+                        "改程历史" -> PlanHistory(vm,b)
 
                         else -> Toolkit(vm,b,page)
                     }

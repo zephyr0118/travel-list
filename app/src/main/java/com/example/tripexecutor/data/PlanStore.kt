@@ -15,6 +15,13 @@ class PlanStore @Inject constructor(private val db: AppDatabase, private val dao
     suspend fun read(id: String) = db.withTransaction {
         Book(requireNotNull(dao.getTrip(id)),dao.getDays(id),dao.getTripItems(id),dao.getChecklist(id),dao.getPlaces())
     }
+    suspend fun departure(id:String)=db.withTransaction{dao.captureDeparture(id)}
+
+    internal suspend fun previewVersion(book:Book,seq:Long):PlanRestore {
+        val version=requireNotNull(dao.versions(book.trip.id,seq).singleOrNull()){"这个版本已经移出历史"}
+        return book.restorePlan(version)
+    }
+
     private suspend fun persist(changes: List<Delta>) {
         changes.filter { it.kind=="day" && it.before!=null && it.before["dayIndex"]!=it.after?.get("dayIndex") }.forEach {
             val d=it.before!!.entity<DayEntity>()
@@ -33,7 +40,7 @@ class PlanStore @Inject constructor(private val db: AppDatabase, private val dao
                 "check" -> if(delta.after==null) dao.deleteChecklist(r.entity()) else dao.upsertChecklist(r.entity())
             }
         }
-        changes.flatMap { listOfNotNull(it.before?.str("dayId"),it.after?.str("dayId"),it.id.takeIf { _ -> it.kind=="day" }) }.distinct().forEach { dao.invalidateRoute(it) }
+        changes.filter{it.altersPlan()}.flatMap { listOfNotNull(it.before?.str("dayId"),it.after?.str("dayId"),it.id.takeIf { _ -> it.kind=="day" }) }.distinct().forEach { dao.invalidateRoute(it) }
     }
     private suspend fun refresh(changes: List<Delta>) {
         changes.filter { it.kind=="stop" }.forEach { alarms.cancel(it.id) }
@@ -42,20 +49,28 @@ class PlanStore @Inject constructor(private val db: AppDatabase, private val dao
     suspend fun commit(book: Book, changes: List<Delta>, ai: Boolean,
                        record: (suspend (Long) -> Unit)? = null) {
         require(changes.isNotEmpty())
-        db.withTransaction {
-            require(book==read(book.trip.id)) { "预览后行程已改动，请重新计算" }
-            if(ai)book.requirePlannerSafe(changes)
-            val revised=book.withChanges(changes)
+        val applied=db.withTransaction {
+            val current=read(book.trip.id)
+            val effective=current.mergePreview(book,changes)
+            if(ai)current.requirePlannerSafe(effective)
+            val revised=current.withChanges(effective)
             require(revised.items.all { it.dayId==null || revised.day(it.dayId)!=null } && revised.checks.all { it.itemId==null || revised.stop(it.itemId)!=null })
-            if(ai) require((revised.issues()-book.issues().toSet()).isEmpty()) { "新方案产生冲突，请修改后再试" }
-            persist(changes)
-            dao.saveRevision(Revision(tripId=book.trip.id,assistant=ai,changes=Json.encodeToString(changes)))
+            if(ai) require((revised.issues()-current.issues().toSet()).isEmpty()) { "新方案产生冲突，请修改后再试" }
+            val schedule=effective.any{it.altersPlan()}
+            if(current.trip.status==TripStatus.IN_PROGRESS || effective.any{it.kind=="stop" &&
+                it.after?.str("status") in setOf("ACTIVE","COMPLETED","SKIPPED") &&
+                it.before?.str("status")!=it.after?.str("status")})dao.captureDeparture(current.trip.id)
+            if(schedule)dao.capture(current,"调整前的计划")
+            persist(effective)
+            if(schedule)dao.capture(revised,effective.versionLabel(ai))
+            dao.saveRevision(Revision(tripId=book.trip.id,assistant=ai,changes=Json.encodeToString(effective)))
             // The receipt belongs to this revision, even if a second edit
             // commits immediately after this transaction returns.
             if(record!=null)record(requireNotNull(dao.revisionHead(book.trip.id,ai)).seq)
             dao.trimHistory(book.trip.id)
+            effective
         }
-        refresh(changes)
+        refresh(applied)
     }
     suspend fun undo(id: String, ai: Boolean=false, target: String?=null, expectedSeq: Long?=null) {
         val reversed=db.withTransaction {
@@ -65,7 +80,7 @@ class PlanStore @Inject constructor(private val db: AppDatabase, private val dao
             val all=Json.decodeFromString<List<Delta>>(rev.changes)
             val (chosen,keep)=all.partition { target==null || it.id==target }
             require(keep.isEmpty() || all.none(Delta::clearsLeg)) { "站间接驳与这次改动需要一起撤销" }
-            require(keep.isEmpty() || !rev.assistant || all.none(Delta::movesToPool)) { "移入待安排与关联时段需要一起撤销" }
+            require(keep.isEmpty() || !rev.assistant || all.none{it.movesToPool() || it.preservesOriginal()}) { "移入待安排与关联时段需要一起撤销" }
             require(keep.isEmpty() || all.none{it.kind=="trip" && it.before?.str("baseCurrency")!=it.after?.str("baseCurrency")}) {
                 "本位币和原币金额需要一起撤销"
             }
@@ -99,6 +114,12 @@ class PlanStore @Inject constructor(private val db: AppDatabase, private val dao
             if(rev.assistant)current.requireSafeUndo(inverse,chosen)
             val restored=current.withChanges(inverse)
             if(keep.isNotEmpty() || newer){
+                if(inverse.any{it.altersPlan()}){
+                    val later=if(newer)dao.historyForTrip(id,rev.seq).flatMap {
+                        Json.decodeFromString<List<Delta>>(it.changes)
+                    } else emptyList()
+                    current.requireCompatibleConnections(restored,all,later)
+                }
                 for(delta in inverse)if(delta.kind=="stop" && delta.after!=null){
                     val row=requireNotNull(restored.stop(delta.id))
                     val old=current.stop(delta.id)
@@ -115,7 +136,10 @@ class PlanStore @Inject constructor(private val db: AppDatabase, private val dao
                 }
             }
             require(restored.items.count { it.status==ItemStatus.ACTIVE }<=1 && restored.items.all { it.dayId==null || restored.day(it.dayId)!=null }) { "当前进度已改变" }
+            val schedule=inverse.any{it.altersPlan()}
+            if(schedule)dao.capture(current,"撤销前的计划")
             persist(inverse)
+            if(schedule)dao.capture(restored,"已撤销 · "+chosen.first().label.take(60))
             if(keep.isEmpty()) dao.removeRevision(rev) else dao.saveRevision(rev.copy(changes=Json.encodeToString(keep)))
             inverse
         }

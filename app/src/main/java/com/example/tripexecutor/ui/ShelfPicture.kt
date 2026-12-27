@@ -24,12 +24,20 @@ import kotlinx.coroutines.flow.*
  * choice, handled before this lookup. Never triggers a search. */
 internal suspend fun TripHighlight.pictureForShelf(ctx:Context,tripId:String):Photo? {
     if(type!=ItemType.SIGHTSEEING && type!=ItemType.ACTIVITY)return null
-    val stop=ItemEntity(id,tripId,poolState=PoolState.TRIP_POOL,type=type,title=title,city=city,
+    if(latitude!=null || longitude!=null){
+        val key=stationAlbumKey(tripId,routeTitle(title,renamedEvidence),type,city,latitude,longitude) ?: return null
+        val real=PublicData.locationMedia(ctx,key).firstOrNull()
+        if(real!=null)return Photo(real.uri(ctx),"© "+real.artist+" · "+real.license,true,
+            real.page,real.terms,real.width,real.height)
+        return null
+    }
+    val subject=routeTitle(title,renamedEvidence)
+    val stop=ItemEntity(id,tripId,poolState=PoolState.TRIP_POOL,type=type,title=subject,city=city,
         sourceType=sourceType,sortOrder=0,createdAt="",updatedAt="")
     fun credit(id:String,folder:String,c:Credit)=Photo("asset://$folder/$id.jpg",
         "${c.name} · © ${c.author} · ${c.license}",true,c.source,c.terms)
     stop.landmark(city)?.source?.let{code->credits[code]?.let{return credit(code,"landmarks",it)}}
-    waySubject(title,city)?.let{code->wayPhotos[code]?.let{return credit(code,"ways",it)}}
+    waySubject(subject,city)?.let{code->wayPhotos[code]?.let{return credit(code,"ways",it)}}
     if (canUseCache) stop.handbookPhotos(city).firstOrNull()?.let { return it }
     if(ensureCoverReady(ctx,city))stop.publicCover(city)?.let{return it.creditedPhoto()}
     if(canUseCache)stop.lookupKey(city)?.let{key->
@@ -46,17 +54,24 @@ internal fun PublicCover.creditedPhoto()=Photo("asset://$path",
 @Composable internal fun ShelfPicture(vm:MainViewModel,trip:TripEntity,postcard:Boolean=false) {
     val ctx=LocalContext.current.applicationContext
     val custom=trip.cover()
+    val receipts=vm.cloud.history.filter{it.resourceTrip==trip.id && (it.albumSaved>0 || (it.brief?.pictures ?: 0)>0)}
+    LaunchedEffect(trip.id,custom,receipts.map{it.resultKey}) {
+        if(custom==null && receipts.isNotEmpty())vm.cloud.resources.resume(trip.id)
+    }
     val photo by key(trip.id,custom){
         produceState<Photo?>(custom?.let{Photo(it,trip.name+"封面")}) {
             if(custom==null){
-                combine(vm.repo.highlights(trip.id).distinctUntilChanged(),PublicData.revision){places,_->places}
+                combine(vm.repo.highlights(trip.id).distinctUntilChanged(),PublicData.revision,JourneyArt.changes){places,_,_->places}
                     .collectLatest{places->
                         value=withContext(Dispatchers.IO){
                             for(subject in places) {
                                 ensureActive()
                                 subject.pictureForShelf(ctx,trip.id)?.let{return@withContext it}
                             }
-                            null
+                            places.firstNotNullOfOrNull{subject->
+                                stationAlbumKey(trip.id,routeTitle(subject.title,subject.renamedEvidence),subject.type,subject.city,
+                                    subject.latitude,subject.longitude)?.let{JourneyArt.at(it,cover=true)}
+                            }
                         }
                     }
             }

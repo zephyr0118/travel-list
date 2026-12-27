@@ -43,9 +43,13 @@ import android.view.WindowManager
     val ctx=LocalContext.current
     val window=(ctx as? android.app.Activity)?.window
     var secret by remember { mutableStateOf(false) }
-    DisposableEffect(secret) {
-        if(secret) window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        onDispose { if(secret) window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+    DisposableEffect(window,secret) {
+        // Capture ownership before entering the editor. On close the mutable
+        // state is already false when Compose disposes the previous effect.
+        val flag=WindowManager.LayoutParams.FLAG_SECURE
+        val acquired=secret && window!=null && window.attributes.flags and flag==0
+        if(acquired)window?.addFlags(flag)
+        onDispose { if(acquired)window?.clearFlags(flag) }
     }
     val c by vm.config.collectAsState()
     val tripId by vm.chosen.collectAsState()
@@ -186,7 +190,7 @@ import android.view.WindowManager
             if(weather)DepartureDetails(vm)
             PublicSourceStatus()
         }
-        option("自动核对公开路网","向 routing.openstreetmap.de 提交公共地点之间的坐标和出行方式。只对符合条件的地点启用，服务会记录请求。",network){
+        option("自动核对公开路网","规划时按需提交公开地点坐标、出行方式和出发时间。查看行程只读已有结果和本地路网，缺少的路段可单独查询。",network){
             prefs.edit().putBoolean("routes61",it).apply()
             network=it
         }

@@ -39,14 +39,29 @@ import kotlinx.serialization.encodeToString
 import java.time.temporal.ChronoUnit
 
 data class Photo(val uri:String,val label:String,val specific:Boolean=true,
-    val source:String?=null,val licenseUrl:String?=null,val width:Int=0,val height:Int=0)
+    val source:String?=null,val licenseUrl:String?=null,val width:Int=0,val height:Int=0,
+    val shareCredit:String?=null)
+/** A locally verified gallery copy and its original cloud preview must carry
+ * the same export terms, also after a later supplement or an offline reopen. */
+internal fun OpenPhoto.exportCredit():String?{
+    if(!cropAllowed || !redistribution || page.isBlank() || terms.isBlank() || license.isBlank() ||
+        artist.isBlank() || !page.startsWith("https://commons.wikimedia.org/wiki/File:") ||
+        !terms.startsWith("https://creativecommons.org/licenses/"))return null
+    return listOf(attribution.ifBlank{"© "+artist},license,"Wikimedia Commons · 按比例缩放或裁切，沿用原许可",
+        page,terms).joinToString(" · ").takeIf{it.length<=4096}
+}
 // A shared building or intersection pin does not identify a business.
 // Never attach a picture of a neighbouring or namesake shop to the stop.
 internal fun ItemEntity.personalGalleryOnly(): Boolean = unconfirmedCloudPlace() || cloudApproximateAnchor()
 
 fun ItemEntity.gallery(ctx:android.content.Context,t:TripEntity,cityHint:String?):List<Photo> = buildList {
+ val subject=routeTitle()
+ if(subject!=title){
+    addAll(copy(title=subject).gallery(ctx,t,cityHint))
+    return@buildList
+ }
  val personalOnly = personalGalleryOnly()
- photoUri?.takeUnless { personalOnly && "ai-" in it }?.let{add(Photo(it,if("ai-" in it)"AI 创作" else "个人照片","ai-" !in it))}
+ photoUri?.takeUnless { personalOnly && it.isIllustration() }?.let{add(Photo(it,if(it.isIllustration())"AI 创作" else "个人照片",!it.isIllustration()))}
  attachments().forEach { add(Photo(it,"个人备注照片")) }
  if (personalOnly) return@buildList
  val v=visit()
@@ -67,7 +82,7 @@ fun ItemEntity.gallery(ctx:android.content.Context,t:TripEntity,cityHint:String?
  PublicData.stationMedia(ctx,this@gallery,t,cityHint).forEach { media ->
     if(cover?.samePicture(media)!=true && none { it.source?.samePublicSource(media.page)==true })
         add(Photo(media.uri(ctx),"© ${media.artist} · ${media.license}",true,
-            media.page,media.terms,media.width,media.height))
+            media.page,media.terms,media.width,media.height,media.exportCredit()))
  }
  if(v!=null && v.title==title && g!=null) {
     // A shared region or map is part of the original guide, never a POI photograph.
@@ -179,11 +194,16 @@ internal fun ItemEntity.galleryRevision(trip: TripEntity, cityHint: String?, pen
  val revision = s.galleryRevision(b.trip, city, pending)
  val resolved=s.detailPhotos(vm.context,b.trip,city,pinned,pending,revision)
  val photos=resolved.orEmpty()
+ val illustration=if(resolved!=null && photos.isEmpty())s.illustration(b.trip,city) else null
  val enabled=vm.context.publicInfoEnabled()
  var checking by remember(key){mutableStateOf(false)}
  var query by remember(key){mutableIntStateOf(0)}
  LaunchedEffect(key,enabled,query){
   if(key!=null && enabled) {
+   // Accepted cloud plans already have a photo task. Merely reading the
+   // guide must not start a second public search, even before its delivery.
+   if(query==0 && (s.travelEvidence?.contains("\"cloudVisit\"")==true ||
+           s.routeTitle()!=s.title || s.photoUri!=null || pinned!=null))return@LaunchedEffect
    checking=true
    try {
     val known=withContext(Dispatchers.Default){s.confirmedPoint(vm.context,city)}
@@ -200,10 +220,10 @@ internal fun ItemEntity.galleryRevision(trip: TripEntity, cityHint: String?, pen
  var source by rememberSaveable(s.id){mutableStateOf(false)}
  zoomUri?.let { uri ->
     val regional = uri == regionUri
-    val series = if (regional) listOf(Photo(uri, "原攻略 · 区域示意")) else photos
+    val series = if (regional) listOf(Photo(uri, "原攻略 · 区域示意")) else if(uri.isIllustration() && uri==illustration?.uri)listOf(illustration) else photos
     val index = series.indexOfFirst { it.uri == uri }
     if (index >= 0) {
-        PhotoViewer(series, index, pinned, if (!regional && s.photoUri == null) { { value: String? ->
+        PhotoViewer(series, index, pinned, if (!regional && !uri.isIllustration() && s.photoUri == null) { { value: String? ->
             prefs.edit().putString(s.id, value).apply()
             pinned = value
         } } else null, onPage = {
@@ -253,6 +273,9 @@ internal fun ItemEntity.galleryRevision(trip: TripEntity, cityHint: String?, pen
     Gap(10)
     GalleryRail(photos, focusPhoto) { zoomUri = it.uri }
     GuidePhotoCaption(photos)
+ }else if(illustration!=null){
+    Gap(10)
+    GalleryRail(listOf(illustration)){zoomUri=it.uri}
  }
  if (!warning) PalaceBooking(vm, sourceGuide, s, b.day(s.dayId))
  if (why != null && !introduction.contains(why)) GuideAside(why, s.id)

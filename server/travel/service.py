@@ -15,6 +15,7 @@ from .gateway import Gateway
 from .store import Store, busy
 from .workflow import Planner
 from .discovery import Registry
+from .album import AlbumWorker
 
 
 def serve_workers(role, workers, closing):
@@ -24,6 +25,9 @@ def serve_workers(role, workers, closing):
     while not closing.is_set():
         try:
             leader.recover()
+            for worker in workers[1:]:
+                if isinstance(worker, AlbumWorker):
+                    worker.recover()
             break
         except sqlite3.OperationalError as exc:
             if not busy(exc):
@@ -66,8 +70,12 @@ def serve_workers(role, workers, closing):
             if role == "executor":
                 for worker in workers:
                     maintenance(worker.watch)
-            elif not tick % 4:
-                maintenance(leader.store.cleanup)
+            else:
+                for worker in workers[1:]:
+                    if isinstance(worker, AlbumWorker):
+                        maintenance(worker.watch)
+                if not tick % 4:
+                    maintenance(leader.store.cleanup)
             tick += 1
             if closing.is_set():
                 # Keep the socket watchdog active while draining for deployment.
@@ -136,7 +144,7 @@ def main():
             httpd.serve_forever()
     else:
         workers = ([Executor(store, gateway) for _ in range(args.lanes)]
-                   if args.role == "executor" else [Planner(store, atlas)])
+                   if args.role == "executor" else [Planner(store, atlas), AlbumWorker(store, atlas, gateway)])
         run_worker(args.role, workers)
 
 

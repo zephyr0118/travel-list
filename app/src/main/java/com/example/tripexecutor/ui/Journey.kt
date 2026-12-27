@@ -52,6 +52,7 @@ import java.io.File
 }
 
 @Composable fun Now(vm:MainViewModel,b:Book,follow:Boolean) {
+    LaunchedEffect(b.trip.id,follow){if(follow)vm.store.departure(b.trip.id)}
     val s=b.stop(vm.focus) ?: b.current ?: return
     val i=b.route.indexOf(s)
     val next=b.route.drop(i+1).firstOrNull { it.status==ItemStatus.PLANNED }
@@ -87,7 +88,14 @@ import java.io.File
             }
             if(follow && d!=null)DepartureWeather(vm,b,d.id)
             if(follow && s==b.current){
-                next?.let{Caption("下一站  "+it.title+"  "+(b.plannedApproach(it)?.let{m->"预计路程 $m 分"} ?: "路程待核"))}
+                next?.let{
+                    Caption("下一站  "+it.title)
+                    if(s.dayId==it.dayId && d!=null && hasLegEntry(vm,b,s,it)){
+                        var details by rememberSaveable(s.id,it.id){mutableStateOf(false)}
+                        LegRow(vm,b,d,s,it,false){details=true}
+                        if(details)LegPanel(vm,b,s,it){details=false}
+                    }
+                }
                 Strip{
                     Action("晚了30分钟",Icons.Rounded.Schedule,true){vm.delayNow(b,s,30)}
                     Action("告诉 AI 有变化",Icons.Rounded.AutoAwesome){vm.openAssistant(null,"当天")}

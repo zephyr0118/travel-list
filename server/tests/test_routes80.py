@@ -278,6 +278,43 @@ class Routing(Journey):
                                                   "firstAtStop","lastAtStop")))
         self.assertLess(sum(v["durationSeconds"] for v in r["segments"]),r["durationSeconds"])
 
+    def test_one_transit_response_is_ranked_again_locally_when_the_connection_tightens(self):
+        first = amap_transit(missed=1)
+        cheap = amap_transit(cost="3", duration=600, walking_distance=242)
+        quick = amap_transit(cost="9", duration=500, walking_distance=830)
+        first["route"]["transits"].extend([{}, quick["route"]["transits"][0], cheap["route"]["transits"][0]])
+        self.maps.responses["amap","transit"] = first
+        at = Window("2031-06-11T12:00+08:00","Asia/Shanghai", available=11)
+        for budget, seconds, fare in [(11,600,300), (9,500,900), (7,500,900), (11,600,300)]:
+            r = self.route("transit",point(0),point(17),window=replace(at, available=budget))
+            self.assertEqual((seconds, fare), (r["durationSeconds"], r["transitFare"]["minor"]))
+            self.assertNotIn("_alternatives", r)
+        self.assertEqual([("amap","transit")], self.maps.sends)
+
+    def test_midnight_wait_is_not_a_future_daytime_eta_and_taxi_quote_is_independent(self):
+        self.maps.policy["providers"] = dict(baidu_map=True)
+        self.ts += 14*3600
+        answer = baidu(taxi())
+        answer["result"]["routes"][0]["duration"] = 430*60
+        self.maps.responses["baidu_map","transit"] = answer
+        at = Window("2031-06-11T11:00+08:00","Asia/Shanghai")
+        r = self.route("transit", window=at)
+        self.assertEqual("unverified", r["evidence"])
+        self.assertNotIn("durationMinutes", r)
+        self.assertEqual(181, self.route("taxi", window=at)["durationSeconds"])
+        self.assertEqual([("baidu_map","transit")], self.maps.sends)
+        # Same provider can return one option with an irrelevant overnight
+        # wait and another with an actual usable connection in the same body.
+        answer["result"]["routes"] += baidu()["result"]["routes"]
+        valid = self.route("transit", window=replace(at, when="2031-06-11T11:30+08:00"))
+        self.assertEqual(400, valid["durationSeconds"])
+        self.assertEqual(2,len(self.maps.sends))
+
+    def test_filtered_total_may_legitimately_include_a_long_wait(self):
+        self.maps.responses["amap","transit"] = amap_transit(duration=15700)
+        at = Window("2031-06-11T11:00+08:00","Asia/Shanghai")
+        self.assertEqual(15700, self.route("transit",point(0),point(17),window=at)["durationSeconds"])
+
     def test_no_future_claim_if_outside_filter_or_provider_reports_missed(self):
         self.maps.policy["providers"] = dict(amap=True)
         self.maps.responses["amap","transit"] = amap_transit(missed=1)

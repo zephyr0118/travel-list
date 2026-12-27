@@ -20,11 +20,13 @@ internal class CloudRequest(
         // The server never chooses a URL. No other host can receive any of
         // the three credentials, even if a valid source URL redirects.
         require((if(legacy)legacyPath else pathPattern).matches(path))
+        if(path.endsWith("/album"))require(!legacy && (method=="GET" ||
+            method=="POST" && idem!=null && body!=null && body.size<=256))
         if(path=="/places")require(method=="POST" && !legacy && body!=null && body.size<=1024)
         if(path.endsWith("/segment"))require(method=="POST" && idem!=null && body!=null && body.size<=1024)
     }
     companion object {
-        private val pathPattern=Regex("""/(?:enroll|revoke|places|plans(?:\?before=\d+(?:\.\d+)?|/pln_[0-9a-f]{32}(?:/(?:result|pause|resume|cancel|supplement|undo|segment|events\?after=\d+))?)?)""")
+        private val pathPattern=Regex("""/(?:enroll|revoke|places|plans(?:\?before=\d+(?:\.\d+)?|/pln_[0-9a-f]{32}(?:/(?:result|pause|resume|cancel|supplement|undo|segment|album|events\?after=\d+))?)?)""")
         private val legacyPath=Regex("""/tasks(?:/tsk_[0-9a-f]{32}(?:/(?:result|pause|resume|cancel|events\?after=\d+))?)?""")
     }
 }
@@ -115,7 +117,8 @@ internal fun CloudJob.sendRequest(body:ByteArray)=CloudRequest("POST",if(legacy)
 internal fun CloudJob.commandRequest():CloudRequest {
     val action=requireNotNull(command)
     if(action.name=="delete")return CloudRequest("DELETE",remotePath(),idem=action.key,session=session)
-    return CloudRequest("POST",remotePath()+"/"+action.name,action.body.encodeToByteArray(),action.key,session,legacy)
+    val operation=if(action.name in albumActions)"album" else action.name
+    return CloudRequest("POST",remotePath()+"/"+operation,action.body.encodeToByteArray(),action.key,session,legacy)
 }
 
 /** Failure is about the last HTTP operation, not about the workflow. Only

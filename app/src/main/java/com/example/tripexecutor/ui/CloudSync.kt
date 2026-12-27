@@ -16,6 +16,9 @@ internal fun CloudJob.withAction(name:String,text:String="",interrupt:Boolean=fa
         "pause"->status=="queued" || !legacy && (status=="running" || interrupt && status=="pause_requested")
         "cancel"->(active || status=="partial") && status!="stopping"
         "resume"->status=="paused" || !legacy && status in setOf("partial","waiting")
+        "albumPause"->acceptsAlbum && albumRunning
+        "albumResume"->acceptsAlbum && albumState=="paused"
+        "albumCancel"->acceptsAlbum && (albumRunning || albumState=="paused")
         "delete"->!legacy && !active
         else->false
     }
@@ -23,6 +26,10 @@ internal fun CloudJob.withAction(name:String,text:String="",interrupt:Boolean=fa
     val body=buildJsonObject{
         if(name=="supplement")put("text",text.trim())
         if(name=="pause" && interrupt)put("interrupt",true)
+        if(name in albumActions){
+            put("version",version);put("digest",requireNotNull(brief).digest)
+            put("action",name.removePrefix("album").lowercase())
+        }
     }.toString()
     val action=CloudAction(name,UUID.randomUUID().toString(),body)
     return copy(command=action,failure="",failures=0,retryAt=0,requiresAction=false)
@@ -153,6 +160,17 @@ internal class CloudSync(
         if(edits)result.restoreEdited(vault.edited(job)) else result
     }
 
+    // This optional GET runs after delivery and outside the result's transaction.
+    // It can neither replace the plan nor enqueue a model call.
+    suspend fun fetchAlbum(job:CloudJob):CloudJob {
+        require(job.albumReady && job.command==null)
+        val packet=transport.request(CloudRequest("GET",job.remotePath()+"/album"),access())
+        val serial=packet.validateAlbum(job,job.albumSerial)
+        val next=job.copy(albumSaved=serial,albumSerial=serial,albumState=packet.cloudString("state")!!,albumFailures=0)
+        withContext(Dispatchers.IO){vault.keepAlbum(next,packet)}
+        return next
+    }
+
     /** Caller serializes by job key. A slow job cannot stall another job's
      * pause or cancellation. The callback runs only AFTER the disk commit. */
     suspend fun sync(
@@ -239,7 +257,12 @@ internal class CloudSync(
                 removed()
                 return
             }
-            recorded(state.disconnected(e))
+            if(state.command?.name in albumActions && e is CloudFailure && e.code in setOf(404,409)){
+                recorded(state.copy(command=null,albumFailures=0).trace("配图状态已变化，正在核对"))
+            }else if(state.acceptsAlbum && state.command==null && state.needsSync &&
+                (e !is CloudFailure || e.code !in setOf(401,403))){
+                recorded(state.copy(albumFailures=state.albumFailures+1,retryAt=System.currentTimeMillis()+30_000L))
+            }else recorded(state.disconnected(e))
         }
     }
 }

@@ -47,6 +47,21 @@
 * [香港旅游发展局的福荣街](https://www.discoverhongkong.com/tc/place-to-go/travel.guide-fuk-wing-street.html)、[汝州街](https://www.discoverhongkong.com/tc/place-to-go/travel.guide-yu-chau-street.html) 与 [大澳宝珠潭桥启用公告](https://www.info.gov.hk/gia/general/202605/03/P2026050300302.htm) 用于复核街区和桥名，不用于推断店铺或桥面现时可用。[澳门恋爱巷](https://www.macaotourism.gov.mo/zh-hans/sightseeing/other-attractions/travessa-da-paixao) 采用实际步行巷段，[龙环葡韵](https://www.macaotourism.gov.mo/zh-hans/step-out-macao/taipa/taipa-houses) 区分博物馆与临时花展场地。
 * [关西机场概况](https://www.kansai-airports.co.jp/business/airports-kix/) 和 [OSM 关系 9436735](https://www.openstreetmap.org/relation/9436735) 同时以 KIX、RJBB 识别机场。范围跨多个自治体。车站、T1、T2 国内线及国际线各自保留独立标识。[兴福寺维修公告](https://www.kohfukuji.com/news/2065/) 只适用于公告明确的设施。[四姑娘山防火公告](https://www.sgns.cn/info/notice/6891-2026-11-16-03-40-33) 与 [冬季入园时间](https://www.sgns.cn/info/notice/6897-2026-11-20-06-02-16) 各自保留适用日期和范围。
 
+### 8.5 步行接驳核验
+
+* 顺德[华盖路步行段](https://www.openstreetmap.org/way/520336814)取华盖路二巷路口的道路节点，范围不延伸至相邻生活街道。街区名称另见[顺德图书馆](https://www.sdlib.com.cn/home/article/detail/id/144416.html)。仅供步行，不对应具体门店。
+* [成都双流 T2](https://www.openstreetmap.org/way/854222293)与[天府 T2](https://www.openstreetmap.org/relation/18562218)按机场、区县和楼号区分。成都[人民公园北大门](https://www.openstreetmap.org/node/1192818263)的临街侧参考[地图中的正门名称](https://ditu.amap.com/place/B001C7YKYG)，只能计算街侧步行。出入方向和临时管制需要现场确认。
+* [青城山前山区域](https://www.openstreetmap.org/way/410202467)、[游客中心](https://www.openstreetmap.org/way/1171914288)和[后山](https://www.openstreetmap.org/way/471760326)分别定位。按[景区运营资料](https://static.cninfo.com.cn/finalpage/2023-03-21/1216467287.PDF#page=101)区分外部道路与景区内接驳，门票、观光车和开放时间需临行核实。
+* [台东区步道介绍](https://t-navi.city.taito.lg.jp/spot/1050)与[東京ミズマチ交通指引](https://www.tokyo-mizumachi.jp/access/)配合 [OSM 步道](https://www.openstreetmap.org/way/852229507)及两岸连接段确定行人接驳点。沿桥游览时间由停留安排承担。京都站寄存仅定位站楼，柜台位置以[佐川急便说明](https://www.sagawa-exp.co.jp/hands-freetravel/servicecenter/kyoto_station.html)和现场为准。
+
+### 8.5 实景核验
+
+新增图像均经 Commons API 复核署名、许可、原始摘要和缩略图像素。`curated.py` 限定地点与原图，图库单独部署。东京[隅田川步道与晴空塔](https://commons.wikimedia.org/wiki/File:すみだリバーウォークと東京スカイツリー20240407-IMG_0575.jpg)展示步道景观。[上清宫](https://commons.wikimedia.org/wiki/File:青城山上清宫-山门_01.jpg)用于青城山景区，不能用作景区入口、接驳或导航依据。天津[古文化街南段](https://www.openstreetmap.org/way/299981954)和[相接的步行段](https://www.openstreetmap.org/way/1252064980)共享节点 3040919381，只共享整条街的实景来源，各自的坐标和路线保持独立。焦点与特定原图绑定。应用保留原始来源、作者、许可链接和裁切说明。
+
 ## 撤回和维护
 
 停用媒体查证可关闭 `online`。如有来源失效、许可变更或撤回请求，应停止发布对应内容，检查原文件页和版本，以内容哈希隔离公开媒体并清理相应缓存记录，补充阻断清单后再启用。清理缓存不会删除用户私有旅行内容。维护时不要将用户任务、个人收藏或登录资料放入公共数据目录。
+
+2026-12-28 补充核对了两组城市限定的异名。南京市地方志工作办公室的[老门西园林介绍](https://dfz.nanjing.gov.cn/gzdt/202412/t20241211_5030483.html)将愚园与胡家花园对应到同一园区。[OSM w91997119](https://www.openstreetmap.org/way/91997119) 仅用于范围定位，单独输入“胡家花园”仍需区分同名建筑。[伏见稻荷大社的参道介绍](https://inari.jp/trip/map02/)确认了“裏参道”与“神幸道”的名称关系。沿用关西快照的 [w105449676](https://www.openstreetmap.org/way/105449676)、[w297888106](https://www.openstreetmap.org/way/297888106) 和 [w1057050892](https://www.openstreetmap.org/way/1057050892) 步行路段，在中段节点 [n2656062972](https://www.openstreetmap.org/node/2656062972) 核算步行接驳。商店、门牌和神社入口需要各自的定位证据。© OpenStreetMap contributors, ODbL 1.0。
+
+南京愚园的园内风景采用 [Allervous 拍摄的泛舟画面](https://commons.wikimedia.org/wiki/File:漢服を着る大学生たちは小舟に乗る.jpg)，[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)，媒体编号 M107621156。已检查主体在窄卡片和宽幅裁切中的位置。该图只作园内风光参考，游船运营情况和实际入口请另行核对。

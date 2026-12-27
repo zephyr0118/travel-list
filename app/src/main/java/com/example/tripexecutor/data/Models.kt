@@ -61,6 +61,7 @@ data class ParsedItem(
     // They cannot grant access to another trip or supply coordinates themselves.
     @kotlinx.serialization.Transient internal val cloudVisit:String? = null,
     @kotlinx.serialization.Transient internal val incomingReceipt:String? = null,
+    @kotlinx.serialization.Transient internal val connectionClock:ConnectionClock? = null,
     @kotlinx.serialization.Transient internal val confirmedTicket:Boolean = false,
 )
 

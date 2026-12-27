@@ -233,6 +233,7 @@ internal fun StructuredItinerary.cloudMap(source:String):Book{
         Gap(12)
         rows.forEach{stop->
             key(stop.id){
+                PreviewLeg(vm,book,stop)
                 val view=remember(stop,current,book.trip.defaultTimezoneId,numbers[stop.id]){
                     stop.stationView(numbers[stop.id],day=current,defaultZoneId=book.trip.defaultTimezoneId)
                 }
@@ -241,7 +242,8 @@ internal fun StructuredItinerary.cloudMap(source:String):Book{
                 // without advertising a pencil that would edit the wrong trip.
                 Row(Modifier.fillMaxWidth().clickable(onClickLabel="查看"+stop.title){selected=stop.id}
                     .padding(vertical=7.dp),verticalAlignment=Alignment.Top){
-                    StationPhoto(stop,book.trip,stop.city ?: current.primaryCity,view)
+                    StationPhoto(stop,book.trip,stop.city ?: current.primaryCity,view,
+                        preview=vm.cloud.resources.preview(job,stop,current.primaryCity))
                     Space(12)
                     Column(Modifier.weight(1f)){
                         Text(view.category,color=view.tint(),fontSize=12.sp,lineHeight=18.sp,fontWeight=FontWeight.Medium)
@@ -363,9 +365,7 @@ internal fun StructuredItinerary.cloudMap(source:String):Book{
         if(job.events.isNotEmpty()){
             val newest=job.events.last().seq
             val extra=if(events)job.events.count{it.seq>through} else 0
-            val recent=job.events.asReversed().distinctBy{it.message}
-                .filterNot{it.message==job.progress || it.message==job.label}.take(3)
-            val lines=if(events)job.events.asReversed().filter{it.seq<=through} else if(brief==null)recent else emptyList()
+            val lines=if(events)job.events.asReversed().filter{it.seq<=through} else emptyList()
             item{
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                     AiSection("云端进展",Modifier.weight(1f))
@@ -375,8 +375,6 @@ internal fun StructuredItinerary.cloudMap(source:String):Book{
                     }
                 }
                 if(extra>0)Action("查看新增的 "+extra+" 条进展"){through=newest}
-                if(!events && recent.isEmpty() && brief==null)
-                    Caption("最新进展已显示在上方，点开可看完整记录。")
             }
             itemsIndexed(lines,key={_,event->"event-"+event.seq}){i,event->
                 Row(Modifier.fillMaxWidth()){

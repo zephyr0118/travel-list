@@ -75,6 +75,9 @@ import java.time.format.DateTimeFormatter
     Menu("规划记录","云端保留 7 天。已取回的成稿加密保留在本机。",Icons.Rounded.History){vm.go("规划记录")}
     if(cloud.canSync && cloud.ready){
         CloudMemory(vm)
+        CloudToggle("缺图时自动绘制 AI 示意","开启后，新云端行程先找实景，再用公开地名和季节绘制最多 3 张示意图，可能另计费用。关闭后新行程只取实景，已提交的任务可在配图中停止。",mode.autoArt){enabled->
+            cloud.launchWork{cloud.saveOptions{it.copy(autoArt=enabled)}}
+        }
         CloudAlertSetting(vm)
     }
     if(mode.approvedSessions.isNotEmpty())Action("恢复所有会话逐次确认"){cloud.stopApprovals()}
@@ -109,6 +112,7 @@ import java.time.format.DateTimeFormatter
             AiField(value,"常用旅行偏好",lines=3,hint="例如，爱拍日落，尽量少换酒店"){value=it}
             Caption(value.length.toString()+" / 800 字")
             if(!valid)Caption("请精简文字并移除链接、证件号码、联系方式或密钥。",C.error)
+            HabitReview(vm,value){value=it}
             if(memory.isNotBlank()){
                 Gap()
                 Caption("删除会停止今后使用，不影响已提交的规划与单独设置的会话偏好。")
@@ -526,6 +530,17 @@ internal fun CloudBrief.overview()=listOfNotNull(
     if(latest.isNotBlank() && latest!=job.label){
         AnimatedContent(targetState=latest,label="云端最新进度"){message->
             Text(message,fontSize=15.sp,lineHeight=23.sp,color=Ink)
+        }
+    }
+    if(job.active && job.accepted){
+        val discovery=job.lastFinding()
+        if(discovery!=null && discovery!=latest){
+            Gap(7)
+            Row(Modifier.fillMaxWidth().testTag("cloud:finding"),verticalAlignment=Alignment.Top){
+                Icon(Icons.Outlined.Check,null,Modifier.padding(top=2.dp).size(16.dp),tint=Blue)
+                Space(7)
+                Text(discovery,Modifier.weight(1f),fontSize=14.sp,lineHeight=21.sp,color=Ink)
+            }
         }
     }
     CloudElapsed(job)

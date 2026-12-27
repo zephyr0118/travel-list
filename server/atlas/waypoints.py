@@ -57,6 +57,14 @@ def _feature(ident, city, district, name, kind, lat, lon, q=""):
 # Closed relations excluded from the fast node/way index. For a public
 # attraction in a former residence the additional museum evidence is required.
 FEATURES = {item["id"]: item for item in (
+    # Public walking section, at the junction with Huagai Road Lane 2
+    # (n5071716993). Do not extend the binding to the residential segment.
+    _feature("w520336814", "佛山市", "顺德区", "华盖路步行街", "walkway", 22.8377977, 113.2478812),
+    # Public footbridge, not the parallel railway bridge. The reference
+    # lies on w852229507 between nodes 7949448604 and 7949448603.
+    _feature("w852229507", "東京", "", "すみだリバーウォーク", "walkway", 35.712023, 139.800970, "Q101084953"),
+    # Inside the public retail footprint. Not a door or an individual shop.
+    _feature("w948627906", "東京", "墨田区", "東京ミズマチ", "mall", 35.710778, 139.804540),
     # Passenger terminal linked to the winter pier by ferry way 596628069.
     # n12016649001 is the adjacent navigation light, not the pier itself.
     _feature("n5683003447", "三亚市", "天涯区", "肖旗港码头", "ferry_terminal", 18.2926303, 109.3650985),
@@ -99,6 +107,7 @@ FEATURES = {item["id"]: item for item in (
              34.434332, 135.244197, "Q131761978"),
     _feature("w185622234", "田尻町", "", "関西国際空港第2ターミナル国内線", "terminal", 34.437004, 135.231058),
     _feature("w491526306", "田尻町", "", "関西国際空港第2ターミナル国際線", "terminal", 34.438853, 135.232863),
+    _feature("w297888106", "京都市", "伏見区", "神幸道", "walkway", 34.9678146, 135.7717409),
     _feature("w30913263", "京都市", "東山区", "二寧坂", "walkway", 34.998448, 135.780840, "Q80622906"),
     _feature("w526198271", "京都市", "東山区", "産寧坂", "walkway", 34.997529, 135.781062, "Q11574990"),
     _feature("w175990735", "大阪市", "中央区", "法善寺横丁", "walkway", 34.668189, 135.503115),
@@ -132,6 +141,7 @@ FEATURES = {item["id"]: item for item in (
 # Only explicit, reviewed names. A missing regional package or conflicting
 # district/type is never permission to point at a similarly named object.
 _BINDINGS = [
+    ("佛山", "w520336814", "华盖路步行街 大良华盖路步行街 顺德华盖路步行街"),
     ("香港", "w244106714", "大澳吉慶街 大澳吉庆街 吉慶街 吉庆街"),
     ("沈阳", "Q5976633", "小南教堂 小南天主教堂 南关天主教堂 沈阳天主教堂"),
     ("郑州", "n3667615213", "登封汽车总站 登封客运总站 登封汽车客运总站 登封汽车客车总站"),
@@ -185,6 +195,8 @@ _BINDINGS = [
     ("汕头", "w527264674", "广场轮渡 广场轮渡码头 广场轮渡站"),
     ("潮州", "n4855495321", "泰佛殿 开元寺泰佛殿 潮州开元寺泰佛殿"),
     ("甘孜藏族", "w325864950", "康定红海子 红海子"),
+    ("南京", "w91997119", "愚园（胡家花园） 胡家花园（愚园） 南京愚园 金陵愚园 愚園（胡家花園）"),
+    ("京都", "w297888106", "伏見稲荷大社裏参道 伏見稲荷大社神幸道 伏見稲荷裏参道 伏见稻荷大社里参道 伏见稻荷大社裏参道"),
     ("京都", "w30913263", "二寧坂 二年坂 二宁坂"),
     ("京都", "w526198271", "産寧坂 三年坂 产宁坂"),
     ("京都", "n3340028686", "近鉄京都駅 近铁京都站"),
@@ -264,6 +276,14 @@ for _town, _ident, _names in (
 for _prefix in ("桃园机场", "桃园国际机场", "台湾桃园国际机场"):
     for _n, _ident in (("一","w9847873"), ("二","w9847872")):
         BINDINGS[("桃园", key(_prefix+"第"+_n+"航站楼"))] = _ident
+
+
+for _ident, _names in (
+    ("w852229507", ("すみだリバーウォーク", "Sumida River Walk", "隅田川铁路桥步道")),
+    ("w948627906", ("東京ミズマチ", "Tokyo Mizumachi")),
+):
+    for _term in _names:
+        BINDINGS[("东京", key(_term))] = _ident
 
 
 KIX_TOWN = {"大阪", "泉佐野", "泉南", "田尻町", "大阪府泉佐野", "大阪府泉南",

@@ -20,7 +20,9 @@ internal data class SegmentLink(
 ) {
     val streetStart=prior.streetNode(true)!=null
     val streetEnd=next.streetNode(false)!=null
-    fun allows(mode:String)=mode=="步行" || !streetStart && !streetEnd
+    private val walkOnly = listOf(prior.visit?.get("exitPoint"),next.visit?.get("entryPoint"))
+        .any{(it as? JsonObject)?.get("pedestrianOnly")==JsonPrimitive(true)}
+    fun allows(mode:String)=mode=="步行" || !streetStart && !streetEnd && !walkOnly
 
     fun accepts(from:ItemEntity,to:ItemEntity):Boolean =
         matchesVisits(from,to,prior,next,stamp)
@@ -30,7 +32,7 @@ internal data class SegmentLink(
         val selected=from.arrivalTimezoneId ?: from.timezoneId ?: day.timezoneId ?: book.trip.defaultTimezoneId
         if(selected!=null && selected!=zone)return null
         val time=book.at(from)
-        val at=time?.plusMinutes((from.durationMinutes ?: 0).toLong())?.withZoneSameInstant(ZoneId.of(zone))?.toOffsetDateTime()
+        val at=time?.plusMinutes((from.durationMinutes ?: 0).toLong()+book.departureOffset(from))?.withZoneSameInstant(ZoneId.of(zone))?.toOffsetDateTime()
         return SegmentWindow(at)
     }
 
@@ -151,8 +153,8 @@ internal fun matchesVisits(
 ):Boolean {
     if(before.status==ItemStatus.SKIPPED || row.status==ItemStatus.SKIPPED ||
         before.dayId==null || before.dayId!=row.dayId || before.tripId!=row.tripId || before.id==row.id ||
-        before.title!=prior.title || before.latitude!=prior.point.latitude || before.longitude!=prior.point.longitude ||
-        row.title!=next.title || before.unconfirmedCloudPlace())return false
+        before.routeTitle()!=prior.title || before.latitude!=prior.point.latitude || before.longitude!=prior.point.longitude ||
+        row.routeTitle()!=next.title || before.unconfirmedCloudPlace())return false
     if(stamp!=null){
         val sources=row.stationSources() ?: return false
         val start=before.stationSources() ?: return false

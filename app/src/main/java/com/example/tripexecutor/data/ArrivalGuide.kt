@@ -8,7 +8,7 @@ import kotlinx.serialization.json.Json
 private val separateSegment=setOf(ItemType.TRANSIT,ItemType.TRANSPORT,ItemType.BUFFER,ItemType.NOTE)
 
 private fun ItemEntity.legIdentity(day:DayEntity):List<String?> = listOf(
-    title,city ?: day.primaryCity,type.name,address,localName,countryCode,
+    routeTitle(),city ?: day.primaryCity,type.name,address,localName,countryCode,
     boarding,dropoff,service,dateShift?.toString(),timezoneId ?: day.timezoneId,arrivalTimezoneId,
     latitude?.toString(),longitude?.toString(),datum
 )
@@ -17,6 +17,14 @@ private fun ItemEntity.legIdentity(day:DayEntity):List<String?> = listOf(
  * descriptions in order, without duplicating personal addresses or notes. */
 private fun ItemEntity.incomingKey(from:ItemEntity,day:DayEntity):String =
     Json.encodeToString(listOf(day.date)+from.legIdentity(day)+legIdentity(day))
+        .encodeToByteArray().fingerprint()
+
+internal fun ItemEntity.reviewedOriginKey(from:ItemEntity,day:DayEntity):String=
+    Json.encodeToString(listOf(from.id,id,incomingKey(from,day),from.entranceNote,entranceNote))
+        .encodeToByteArray().fingerprint()
+
+internal fun ItemEntity.shiftOrigin(from:ItemEntity,day:DayEntity):String=
+    Json.encodeToString(listOf(reviewedOriginKey(from,day),from.startLocalTime,from.durationMinutes?.toString()))
         .encodeToByteArray().fingerprint()
 
 private fun ItemEntity.linked(from:ItemEntity,day:DayEntity)=

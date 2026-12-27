@@ -161,8 +161,9 @@ class Store:
             COMMIT;
             """)
         from .quota import SCHEMA
+        from .album import SCHEMA as ALBUM
         with self.db(True) as db:
-            db.executescript("BEGIN IMMEDIATE;" + SCHEMA + "COMMIT;")
+            db.executescript("BEGIN IMMEDIATE;" + SCHEMA + ALBUM + "COMMIT;")
         # Pre-release clients may need to rediscover jobs after a power loss.
         # Backfill consent using the original encrypted request only.
         with self.db(True) as db:
@@ -204,8 +205,11 @@ class Store:
             return r["id"]
 
     def revoke(self, owner):
+        from .album import forget_art
         with self.db(True) as db:
             db.execute("UPDATE accounts SET revoked=? WHERE id=?", (self.clock(), owner))
+            for row in db.execute("SELECT id FROM plans WHERE owner=?", (owner,)).fetchall():
+                forget_art(self, db, row[0])
             db.execute("DELETE FROM plans WHERE owner=?", (owner,))
         return {"revoked": True}
 
@@ -289,10 +293,12 @@ class Store:
                                (pid,)).fetchone())
 
     def view(self, db, row):
+        from .album import summary
         return dict(id=row["id"], status=row["state"], stage=row["stage"], version=row["version"],
                     progress=self.open(row["message"], ""), created_at=row["created"], updated_at=row["updated"],
                     error=row["error"] or "", inflight=self.inflight(db, row["id"]) or bool(row["lease"]),
-                    hasResult=bool(row["result"]), resultDigest=row["digest"], **self.open(row["meta"]))
+                    hasResult=bool(row["result"]), resultDigest=row["digest"], **self.open(row["meta"]),
+                    **(summary(db,row) if row["state"]=="completed" else {}))
 
     def read(self, owner, pid=None, action=None, cursor=0):
         with self.db() as db:
@@ -318,19 +324,26 @@ class Store:
             return meta
 
     def delete(self, owner, pid):
+        from .album import forget_art
         with self.db(True) as db:
             r = self.fetch(db, owner, pid, summary=True)
             require(r["state"] in FINAL, 409, "stop_first")
+            forget_art(self, db, pid)
             db.execute("INSERT OR REPLACE INTO retired VALUES(?,?)", (r["idem"], self.clock()+RETENTION))
             db.execute("DELETE FROM plans WHERE id=? AND owner=?", (pid, owner))
         return {"deleted": True}
 
     def cleanup(self):
         from .quota import cleanup
+        from .album import forget_art
         t = self.clock()
         with self.db(True) as db:
             cleanup(db, t)
+            db.execute("DELETE FROM art_calls WHERE started<?", (t-RETENTION,))
             db.execute("DELETE FROM retired WHERE expires<?", (t,))
+            for row in db.execute("""SELECT id FROM plans WHERE updated<? AND state NOT IN
+                       ('running','queued','stopping','pause_requested')""", (t - RETENTION,)).fetchall():
+                forget_art(self, db, row[0])
             db.execute("""INSERT OR REPLACE INTO retired SELECT idem,? FROM plans WHERE updated<? AND
                           state NOT IN ('running','queued','stopping','pause_requested')""", (t + RETENTION, t - RETENTION))
             db.execute("""DELETE FROM plans WHERE updated<? AND state NOT IN
@@ -419,6 +432,8 @@ class Store:
                 require(sum(map(len, edits)) + len(text) <= 32000, 413, "too_many_edits")
                 db.execute("INSERT OR REPLACE INTO snapshots VALUES(?,?,?,?)",
                            (pid, r["version"], r["result"], self.seal(edits)))
+                from .album import snapshot_album
+                snapshot_album(db, r)
                 edits.append(text.strip())
                 db.execute("""UPDATE turns SET state='aborted',request=NULL,reply=NULL
                               WHERE plan=? AND state IN ('queued','running','sending')""", (pid,))
@@ -438,7 +453,6 @@ class Store:
                 require(snap and status not in ("cancelled", "stopping"), 409, "no_undo")
                 payload = self.open(r["payload"])
                 payload["supplements"] = self.open(snap["changes"])
-                db.execute("DELETE FROM snapshots WHERE plan=? AND version=?", (pid, snap["version"]))
                 db.execute("""UPDATE turns SET state='aborted',request=NULL,reply=NULL
                               WHERE plan=? AND state IN ('queued','running','sending')""", (pid,))
                 result = self.open(snap["result"])
@@ -450,12 +464,16 @@ class Store:
                 context = {"phase": "start"}
                 if outcome == "paused":
                     context["previous"] = bool(db.execute(
-                        "SELECT 1 FROM snapshots WHERE plan=? AND result IS NOT NULL LIMIT 1", (pid,)).fetchone())
+                        "SELECT 1 FROM snapshots WHERE plan=? AND result IS NOT NULL AND version<>? LIMIT 1",
+                        (pid, snap["version"])).fetchone())
                 db.execute("""UPDATE plans SET state=?,stage=?,lease=NULL,expires=NULL,version=version+1,
                     payload=?,result=?,context=?,auth=?,digest=?,due=0,error=NULL WHERE id=?""",
                     (outcome, "done" if outcome == "completed" else "start", self.seal(payload),
                      self.seal(result) if result else None, self.seal(context),
                      self.seal(auth) if outcome == "paused" else None, result.get("digest") if result else None, pid))
+                from .album import restore_album
+                restore_album(self, db, pid, r["version"]+1, snap, auth)
+                db.execute("DELETE FROM snapshots WHERE plan=? AND version=?", (pid, snap["version"]))
             db.execute("INSERT INTO commands VALUES(?,?,?)", (pid, idem, signature))
             self.publish(db, pid, state, msg)
             return self.view(db, self.fetch(db, owner, pid, summary=True))

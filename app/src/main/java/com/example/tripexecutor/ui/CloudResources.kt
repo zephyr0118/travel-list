@@ -87,9 +87,11 @@ internal fun JsonObject.publicPhoto(entity:String):OpenPhoto? {
         "Copyrighted" to if(label.equals("Public domain",true))"false" else "true")) ?: return null
     val width=cloudLong("width")?.takeIf{it in 1..120_000}?.toInt() ?: return null
     val height=cloudLong("height")?.takeIf{it in 1..120_000}?.toInt() ?: return null
+    fun focus(index:Int)=(cloudList("focus").getOrNull(index) as? JsonPrimitive)?.floatOrNull
+        ?.takeIf{it in .1f.. .9f} ?: .5f
     return OpenPhoto(digest,entity,filename,page,terms.by,terms.label,terms.terms,width,height,stamp(),
         preview=url,sourceId=page,sourceHash=digest,confidence=95,cropAllowed=true,redistribution=true,
-        proof="公共地点与授权图像匹配",attribution=terms.attribution)
+        proof="公共地点与授权图像匹配",attribution=terms.attribution,focusX=focus(0),focusY=focus(1))
 }
 
 private suspend fun publicBytes(photo:OpenPhoto):ByteArray{
@@ -121,7 +123,7 @@ private suspend fun publicBytes(photo:OpenPhoto):ByteArray{
 }
 
 internal data class CloudPhoto(val photo:OpenPhoto,val publicKeys:List<String>,
-                              val stationKeys:List<String>,val title:String)
+                              val stationKeys:List<String>,val title:String,val previews:List<String> = emptyList())
 internal data class SiteKey(val trip:String,val title:String,val lat:Double,val lon:Double)
 internal const val STEPS_HIGHLIGHT="避开已标出台阶，通行条件还需确认。"
 internal data class CloudWalk(val names:List<String>,val nodes:List<GeoPoint>,
@@ -156,7 +158,8 @@ internal fun JsonObject.insideWalk():CloudWalk? {
         tourReferences(),sourced.map{it.wheelchairLabel()},avoids)
 }
 
-internal fun CloudResult.bundle(job:CloudJob):ResourceBundle {
+internal fun CloudResult.bundle(job:CloudJob,album:AlbumContent=AlbumContent()):ResourceBundle {
+    fun JsonObject.pictures()=cloudList("photos")+album.pictures[cloudString("id")].orEmpty()
     val files=mutableListOf<CloudPhoto>()
     val lines=mutableListOf<Pair<RoadKey,RouteResult>>()
     val walks=mutableMapOf<SiteKey,CloudWalk>()
@@ -194,6 +197,15 @@ internal fun CloudResult.bundle(job:CloudJob):ResourceBundle {
                 // the traveller boards. The next road starts at the drop-off.
                 val arrival=(row["arrivalPoint"] as? JsonObject)?.takeIf{end!=null}
                 val boarding=(row["point"] as? JsonObject)?.takeIf{begin!=null}
+                if(boarding!=null && boarding.cloudString("role")=="STATION" && boarding.pointGeo()==begin){
+                    val entity=boarding.cloudString("entity") ?: boarding.cloudString("id")
+                    val subject=boarding.cloudString("name")?.cloudMessage(100)
+                    if(!subject.isNullOrBlank() && entity!=null)
+                        for(source in row.pictures()){
+                            val photo=(source as? JsonObject)?.publicPhoto(entity) ?: continue
+                            files.add(CloudPhoto(photo,emptyList(),emptyList(),subject+" · 上车站"))
+                        }
+                }
                 if(end!=null && arrival!=null)last=CloudWaypoint(parsed.title,arrival,end,row)
                 val road=if(prior!=null && begin!=null && boarding!=null)
                     roadFor(row,prior,CloudWaypoint(parsed.title,boarding,begin,row)) else null
@@ -261,13 +273,15 @@ internal fun CloudResult.bundle(job:CloudJob):ResourceBundle {
                 city+"|"+name else null
             // A private import or a restaurant has no shared lookup key.
             // Keep its credited image bound to the exact adopted station.
-            val station=job.resourceTrip?.takeIf{lookup==null && !job.legacy &&
+            val station=job.resourceTrip?.takeIf{!job.legacy &&
                 job.pictureScope && same && !parsed.pendingPlace}
                 ?.let{stationAlbumKey(it,name,parsed.type,city,geo.latitude,geo.longitude)}
             val entity=point.cloudString("entity") ?: point.cloudString("id") ?: return@item
-            for(source in row.cloudList("photos")){
+            for(source in row.pictures()){
                 val photo=(source as? JsonObject)?.publicPhoto(entity) ?: continue
-                files.add(CloudPhoto(photo,listOfNotNull(lookup),listOfNotNull(station),name))
+                val preview=if(same && !parsed.pendingPlace && !job.legacy)
+                    stationAlbumKey("draft/"+job.resultKey,name,parsed.type,city,geo.latitude,geo.longitude) else null
+                files.add(CloudPhoto(photo,listOfNotNull(lookup),listOfNotNull(station),name,listOfNotNull(preview)))
             }
         }
     }
@@ -275,7 +289,7 @@ internal fun CloudResult.bundle(job:CloudJob):ResourceBundle {
         val first=group.first()
         if(group.any{it.photo.entity!=first.photo.entity})return@mapNotNull null
         first.copy(publicKeys=group.flatMap{it.publicKeys}.distinct(),
-            stationKeys=group.flatMap{it.stationKeys}.distinct())
+            stationKeys=group.flatMap{it.stationKeys}.distinct(),previews=group.flatMap{it.previews}.distinct())
     }
     return ResourceBundle(pictures,lines,walks,stations,segments)
 }
@@ -296,8 +310,35 @@ internal class CloudResources(private val vm:MainViewModel,
     private val segments=mutableStateMapOf<String,Map<String,SegmentLink>>()
     private val comparisons=mutableStateMapOf<String,Map<String,List<CloudApproach>>>()
     val photos=mutableStateMapOf<String,List<Photo>>()
+    private val previews=mutableStateMapOf<String,Map<String,Photo>>()
+    internal fun sharingPhotos(job:CloudJob,keys:Set<String>):List<Photo>{
+        if(binding[job.key]?.startsWith(job.resultKey+"-")!=true)return emptyList()
+        val images=previews[job.key] ?: return emptyList()
+        return keys.mapNotNull{images[it]}.filter{!it.shareCredit.isNullOrBlank()}.distinctBy{it.uri}
+    }
+    @Composable fun preview(job:CloudJob,row:ItemEntity,city:String?,lead:Boolean=false):Photo? {
+        if(row.tripId!="preview" || row.datum!="WGS84" || row.photoUri!=null || row.personalGalleryOnly() ||
+            binding[job.key]?.startsWith(job.resultKey+"-")!=true)return null
+        val key=remember(job.resultKey,row,city){
+            stationAlbumKey("draft/"+job.resultKey,row.title,row.type,row.city ?: city,row.latitude,row.longitude)
+        } ?: return null
+        val real=previews[job.key]?.get(key)
+        if(real!=null && (!lead || real.width>=800 && real.height>=450))return real
+        val version by JourneyArt.changes.collectAsState()
+        val pictures=supplements[job.key]
+        return remember(key,version,pictures,lead,real){
+            pictures?.art?.firstOrNull{key in it.previews && JourneyArt.visible(it.photo.uri)}?.photo ?: real
+        }
+    }
+    val supplements=mutableStateMapOf<String,AlbumContent>()
+    val expected=mutableStateMapOf<String,Int>()
+    private fun clearIllustrations(){
+        supplements.keys.toList().forEach(JourneyArt::drop)
+        supplements.clear();expected.clear();previews.clear()
+    }
     val loading=mutableStateMapOf<String,Boolean>()
     fun reset(){
+        clearIllustrations()
         tasks.values.toList().forEach{it.cancel()}
         albums.values.forEach(PublicData::closeStationAlbum)
         albums.clear()
@@ -305,6 +346,7 @@ internal class CloudResources(private val vm:MainViewModel,
         segments.clear();comparisons.clear()
     }
     fun forgetPictures(){
+        clearIllustrations()
         // Keep cached road receipts and published walks. File URLs and
         // late album notifications must disappear at the same time as bytes.
         tasks.values.toList().forEach{it.cancel()}
@@ -312,12 +354,13 @@ internal class CloudResources(private val vm:MainViewModel,
         albums.clear();tasks.clear();photos.clear();loading.clear();interrupted.clear()
     }
     fun drop(key:String){
+        JourneyArt.drop(key);supplements.remove(key);expected.remove(key);previews.remove(key)
         tasks.remove(key)?.cancel();binding.remove(key);walks.remove(key);stations.remove(key);legs.remove(key);photos.remove(key);loading.remove(key)
         segments.remove(key);comparisons.remove(key);interrupted.remove(key)
         albums.remove(key)?.let(PublicData::closeStationAlbum)
     }
     fun site(trip:String,s:ItemEntity):CloudWalk?{
-        val key=SiteKey(trip,s.title,s.latitude ?: return null,s.longitude ?: return null)
+        val key=SiteKey(trip,s.routeTitle(),s.latitude ?: return null,s.longitude ?: return null)
         return vm.cloud.history.asSequence().filter{it.resourceTrip==trip}.sortedByDescending{it.updated}
             .firstNotNullOfOrNull{walks[it.key]?.get(key)}
     }
@@ -373,6 +416,14 @@ internal class CloudResources(private val vm:MainViewModel,
             val saved=withContext(Dispatchers.IO){service.vault.keepSegment(job,packet)}
             val latest=withContext(Dispatchers.Default){decodeSegments(job,links.values,saved)}
             if(canCompare(plan))comparisons[job.key]=latest
+        }
+    }
+    fun readingRoute(row:ItemEntity):Boolean {
+        if(row.travelEvidence?.contains("\"incomingReceipt\"")!=true)return false
+        return vm.cloud.history.any{job->
+            (row.tripId=="preview" && job.key==vm.cloud.selectedJob?.key || job.resourceTrip==row.tripId) &&
+                binding[job.key]?.startsWith(job.resultKey+"-")==true && segments[job.key]==null &&
+                tasks[job.key]?.isActive==true
         }
     }
     fun measured(before:ItemEntity,row:ItemEntity,book:Book?=null):CloudApproach? {
@@ -436,12 +487,31 @@ internal class CloudResources(private val vm:MainViewModel,
         val generation=publicWrites.generation()
         val owner=job.mediaOwner(generation)
         if(!retry && binding[job.key]==owner)return
-        val existing=if(retry && binding[job.key]==owner)photos[job.key].orEmpty() else emptyList()
-        drop(job.key)
-        if(existing.isNotEmpty())photos[job.key]=existing
+        // A newer picture serial does not invalidate the itinerary, route
+        // proofs or the currently visible pixels. Clear them immediately on
+        // a true revision, permission change, undo or media generation change.
+        val same=binding[job.key]?.substringBeforeLast(':')==owner.substringBeforeLast(':')
+        val existing=if(same)photos[job.key].orEmpty() else emptyList()
+        val previous=if(same)previews[job.key].orEmpty() else emptyMap()
+        if(same){
+            tasks.remove(job.key)?.cancel()
+            interrupted.remove(job.key)
+            loading.remove(job.key)
+            expected.remove(job.key)
+        }else drop(job.key)
         binding[job.key]=owner
         tasks[job.key]=vm.cloud.launchWork(onError={loading.remove(job.key)}){
-            val bundle=withContext(Dispatchers.Default){result.bundle(job)}
+            val vault=if(job.acceptsAlbum && job.albumSaved>0 &&
+                (retry || job.created>PublicData.mediaClearedAt(mediaContext)))vm.cloud.requireService().vault else null
+            val supplemental=if(vault!=null)withContext(Dispatchers.IO){
+                runCatching{result.albumContent(job,vault.album(job))}.getOrDefault(AlbumContent())
+            }else AlbumContent()
+            if(binding[job.key]!=owner || generation!=publicWrites.generation())return@launchWork
+            if(vault!=null){
+                JourneyArt.register(mediaContext,job,supplemental,vault)
+                supplements[job.key]=supplemental
+            }
+            val bundle=withContext(Dispatchers.Default){result.bundle(job,supplemental)}
             if(binding[job.key]!=owner)return@launchWork
             val restored=if(bundle.segments.isNotEmpty() && job.routes && job.search && !job.legacy && !job.localOnly){
                 try{
@@ -460,9 +530,15 @@ internal class CloudResources(private val vm:MainViewModel,
                 station.route?.let{route->route.proof?.let{it.stamp to route}}
             }.toMap()
             bundle.lines.forEach{(key,route)->vm.openAtlas.acceptPublicRoad(key,route)}
-            if(bundle.photos.isEmpty())return@launchWork
+            expected[job.key]=bundle.photos.size
+            if(bundle.photos.isEmpty()){
+                photos.remove(job.key)
+                previews.remove(job.key)
+                albums.remove(job.key)?.let(PublicData::closeStationAlbum)
+                return@launchWork
+            }
             val album=if(bundle.photos.any{it.stationKeys.isNotEmpty()})
-                PublicData.openStationAlbum().also{albums[job.key]=it} else null
+                albums.getOrPut(job.key){PublicData.openStationAlbum()} else null
             loading[job.key]=true
             val received=mutableMapOf<Int,Photo>()
             try{
@@ -486,13 +562,20 @@ internal class CloudResources(private val vm:MainViewModel,
                                         PublicData.acceptStationImage(ctx,album,it,photo,generation,restored=!cached)
                                     }
                                     if(!photo.available(ctx,true))return@withContext null
+                                    PhotoFraming.remember(photo.uri(ctx),item.photo.focusX,item.photo.focusY)
                                     Photo(photo.uri(ctx),item.title+" · © "+photo.artist+" · "+photo.license+
                                         " · 显示时按比例缩放或裁切",true,photo.page,photo.terms,
-                                        photo.width,photo.height)
+                                        photo.width,photo.height,shareCredit=photo.exportCredit())
                                 }
                             } ?: return@launch
                             if(binding[job.key]==owner && generation==publicWrites.generation()){
                                 received[index]=media
+                                if(item.previews.isNotEmpty())previews[job.key]=buildMap{
+                                    received.toSortedMap().forEach{(n,photo)->
+                                        bundle.photos[n].previews.forEach{key->putIfAbsent(key,photo)}
+                                    }
+                                    previous.forEach{(key,photo)->putIfAbsent(key,photo)}
+                                }
                                 photos[job.key]=(received.toSortedMap().values+existing).distinctBy{it.uri}
                             }
                         }catch(e:CancellationException){throw e}
@@ -504,14 +587,21 @@ internal class CloudResources(private val vm:MainViewModel,
                     }
                 }
             }finally{if(binding[job.key]==owner){
-                if(generation==publicWrites.generation())photos[job.key]=received.toSortedMap().values.toList()
+                if(generation==publicWrites.generation()){
+                    val ready=received.toSortedMap()
+                    photos[job.key]=ready.values.toList()
+                    previews[job.key]=buildMap{
+                        ready.forEach{(index,photo)->bundle.photos[index].previews.forEach{putIfAbsent(it,photo)}}
+                    }
+                }
                 loading.remove(job.key)
             }}
         }
     }
 }
 
-private fun CloudJob.mediaOwner(generation:Long)=resultKey+"-"+resourceTrip+"-"+generation
+private fun CloudJob.mediaOwner(generation:Long)=resultKey+"-"+resourceTrip+"-"+generation+"-"+editedVersion+
+    "-"+pictureScope+"-"+acceptsAlbum+"-"+allowArt+"-"+sensitive+":"+albumSaved
 
 // Server discovery restores the original read scope, not permission to
 // modify a trip. Neither legacy jobs nor anonymous local records gain it.
@@ -522,10 +612,14 @@ internal val CloudJob.pictureScope get()=search && !legacy && (approved || accep
     val photos=resources.photos[job.key].orEmpty()
     val loading=resources.loading[job.key]==true
     var selected by remember(job.resultKey){mutableStateOf<String?>(null)}
-    if(result.brief.pictures<=0 && photos.isEmpty())return
+    val extra=resources.supplements[job.key]
+    AlbumStatus(vm,job,extra)
+    if(extra!=null)ArtGallery(vm,job,extra)
+    val expected=resources.expected[job.key] ?: result.brief.pictures
+    if(expected<=0 && photos.isEmpty())return
     Gap(10)
     GalleryRail(photos){selected=it.uri}
-    val missing=result.brief.pictures-photos.size
+    val missing=expected-photos.size
     if(loading)Caption("行程已可用，正在取回授权配图…",Blue)
     else if(missing>0){
         val reason=when{
@@ -658,8 +752,7 @@ internal val CloudJob.pictureScope get()=search && !legacy && (approved || accep
         walk?.let{"园内 "+it.names.size+" 站"},
         guide?.let{"导览 "+it.steps.size+" 站"},
         if(links.isNotEmpty())links.size.toString()+" 条资料" else null,
-        routes?.let{if(expanded)"站间接驳" else "上站"+it.summary} ?: segment?.let{"站间交通"},
-        if(!expanded && expired)"已过期，请复核" else null,
+        routes?.let{if(expanded)"站间接驳" else if(expired)"路程已过期" else null},
         routes?.limit?.takeUnless{expanded}
     )
     if(labels.isEmpty())return

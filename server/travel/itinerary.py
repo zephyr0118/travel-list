@@ -149,7 +149,12 @@ def window(data, day, previous, row, mode):
     when = ""
     if moment and mode in ("transit","drive","taxi"):
         when = moment.isoformat(timespec="minutes")
-    return Window(when, zone, priority)
+    budget = None
+    if mode == "transit" and moment and row.get("startTime"):
+        target = plan.local_start(day, row, data["timezone"])
+        gap = (target.astimezone(timezone.utc) - moment.astimezone(timezone.utc)).total_seconds() // 60
+        budget = int(gap) - (row.get("gate") or 0) - (row.get("extraMinutes") or 0)
+    return Window(when, zone, priority, available=budget)
 
 
 def depart(data, day, previous):

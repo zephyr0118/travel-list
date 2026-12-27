@@ -49,7 +49,9 @@ private val processEpoch=UUID.randomUUID().toString().take(8)
     val localOnly:Boolean=false,val partialStamp:String="",val resultStamp:String="",
     val revisionId:String?=null,val adoptedStamp:String="",val seenThrough:Long=0L,
     val userCopy:Boolean=false,val autoChecked:String?=null,val heldSupplement:String="",
-    val traces:List<CloudTrace> = emptyList(),val sessionTrip:String?=trip
+    val traces:List<CloudTrace> = emptyList(),val sessionTrip:String?=trip,
+    val allowArt:Boolean=false,val albumState:String="",val albumSerial:Long=0,
+    val albumSaved:Long=0,val albumFailures:Int=0
 ) {
     val accepted get()=remote!=null
     val pendingAppend get()=appendTo?.takeIf{imported && trip==null && adopted==null}
@@ -76,7 +78,13 @@ private val processEpoch=UUID.randomUUID().toString().take(8)
         (status=="completed" && needsResult ||
             resultVersion!=null && (needsResult || active && version!=resultVersion))
     fun sameReceipt(other:CloudJob)=resultKey==other.resultKey && resultStatus==other.resultStatus
-    val needsSync get()=!localOnly && !requiresAction && (active || needsResult || command!=null)
+    val acceptsAlbum get()=confirmedFinal && pictureScope && routes && !localOnly && !userCopy &&
+        editedVersion==null && decision!="已撤销"
+    val albumRunning get()=albumState=="queued" || albumState=="working"
+    val albumReady get()=acceptsAlbum && albumSerial>albumSaved &&
+        (!albumRunning || albumSerial-albumSaved>=6)
+    val needsSync get()=!localOnly && !requiresAction && (active || needsResult || command!=null ||
+        acceptsAlbum && albumFailures<3 && (albumRunning || albumReady))
     val resultKey get()="$key-v"+(resultVersion ?: 0)+if(resultStamp.isBlank())"" else "-"+resultStamp
     val label get()=when {
         command!=null -> when(command.name) {
@@ -86,6 +94,7 @@ private val processEpoch=UUID.randomUUID().toString().take(8)
             "supplement"->"正在提交补充"
             "undo"->"正在撤回补充"
             "delete"->"正在删除"
+            "albumPause","albumResume","albumCancel"->"正在确认配图操作"
             else->"正在确认操作"
         }
         status=="sending" -> "尚未确认接收，请保持联网"
@@ -130,6 +139,9 @@ internal fun CloudAction.actionLabel()=when(name){
     "undo"->"撤回补充"
     "supplement"->"补充要求"
     "delete"->"删除规划"
+    "albumPause"->"暂停补图"
+    "albumResume"->"继续补图"
+    "albumCancel"->"停止补图"
     else->"操作"
 }
 
@@ -201,7 +213,14 @@ internal fun CloudJob.advanceCloud(packet:JsonObject, eventPage:Boolean=false,
     if(stale)return withEvents
     val unreadEvent=(nextStatus!=status || revision!=version) && (nextStatus in remoteFinal || nextStatus=="waiting")
     val result=nextStatus=="completed" || (packet.cloudBool("hasResult") ?: (nextStatus=="partial" || hasResult))
+    val keep=revision==version && nextStatus=="completed"
+    val serial=packet.cloudLong("albumSerial")?.takeIf{it in 1..1_000_000 &&
+        (!keep || it>=albumSerial) && !legacy && nextStatus=="completed"}
+    val album=packet.cloudString("albumState")?.takeIf{serial!=null && it in albumStates}
     return withEvents.copy(status=nextStatus,updated=stamp,version=revision,
+        albumState=album ?: if(keep)albumState else "",
+        albumSerial=serial?.takeIf{album!=null} ?: if(keep)albumSerial else 0,
+        albumSaved=if(keep)albumSaved else 0,albumFailures=if(keep)albumFailures else 0,
         stage=packet.cloudString("stage").orEmpty().take(80),
         progress=packet.cloudString("progress")?.cloudMessage().orEmpty(),
         error=packet.cloudString("error")?.cloudMessage().orEmpty(),
@@ -271,6 +290,9 @@ internal fun freezeSubmission(seed:CloudJob,date:LocalDate,preferences:String,ba
         seed.trip?.let{put("tripId",it)}
         seed.baseVersion?.let{put("baseVersion",it)}
         put("search",seed.search);put("routes",seed.routes && seed.search)
+        if(seed.routes && seed.search && !seed.legacy)
+            put("media",if(seed.allowArt && !seed.sensitive && base==null && seed.trip==null &&
+                seed.intent=="plan")"illustrated" else "real")
         put("refresh",refresh);put("model",seed.model);put("intent",seed.intent)
         base?.let{put("base",it)}
         if(notesOnly.isNotEmpty())put("notes",cloudCodec.encodeToJsonElement(notesOnly))

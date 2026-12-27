@@ -97,6 +97,119 @@ def paused_groups(ctx):
 def record_batch(ctx):
     """Do not withdraw unrelated capabilities after repeated empty results."""
     repeats = ctx.setdefault("repeats", {})
+    stale = ctx.setdefault("staleFacts", {})
     for name, fresh in ctx["batch"].get("progress", {}).items():
-        repeats[name] = 0 if fresh else repeats.get(name, 0) + 1
+        # Do not remove an entire capability because two different towns lack a result.
+        first = any(k not in stale for k in ctx["batch"].get("topics", {}).get(name, []))
+        repeats[name] = 0 if fresh else 1 if first else repeats.get(name, 0) + 1
+    for key, gained in ctx["batch"].get("gains", {}).items():
+        stale[key] = 0 if gained else min(2, stale.get(key, 0) + 1)
     return paused_groups(ctx)
+
+
+def route_set(spec):
+    """The model groups independent edges. The provider never gets an n×n matrix."""
+    params = dict(type="object", required=["legs"], additionalProperties=False,
+                  properties={"legs": dict(type="array", items=spec["parameters"], minItems=1, maxItems=5)})
+    return dict(spec, parameters=params, description=(
+        "把能独立决定的去程、返程、接驳合为 legs（1–5 段，顺序返回，按段计费）。"
+        "每条边只选最合适的一种，已有可用结果不重查。"+spec["description"]))
+
+
+def expand_routes(batch, calls, allowed):
+    """One restartable work item per leg, one function_call_output per real model call."""
+    from .store import fingerprint
+    expanded = []
+    for call in calls:
+        if allowed and call.get("name") == "route":
+            try:
+                raw = json.loads(call["arguments"])
+            except (ValueError, TypeError, RecursionError, KeyError):
+                raw = None
+            if (isinstance(raw, dict) and set(raw) == {"legs"} and
+                    isinstance(raw["legs"], list) and 1 <= len(raw["legs"]) <= 5):
+                parent = call["call_id"]
+                queued = []
+                for n, item in enumerate(raw["legs"]):
+                    # "legs" from an untrusted model cannot inject another operation.
+                    child_id = "edge_" + fingerprint([parent, n])
+                    try:
+                        arguments = encode(item).decode()
+                    except (ValueError, RecursionError):
+                        arguments = "{}"
+                    queued.append(dict(call, arguments=arguments, call_id=child_id, parent=parent))
+                batch.setdefault("routeSets", {})[parent] = dict(call=call, results=[], count=len(queued))
+                expanded.extend(queued)
+                continue
+        expanded.append(call)
+    batch["total"] = len(expanded)
+    return expanded
+
+
+def append_answer(ctx, call, result):
+    history = ctx.setdefault("history", [])
+    if "parent" in call:
+        series = ctx["batch"]["routeSets"][call["parent"]]
+        series["results"].append(result)
+        if len(series["results"]) < series["count"]:
+            return
+        call = series["call"]
+        result = {"legs": series["results"]}
+        del ctx["batch"]["routeSets"][call["call_id"]]
+    output = compact_return(history, call, result)
+    history.extend([call, dict(type="function_call_output", call_id=call["call_id"], output=output)])
+
+
+def gap_key(op, args):
+    """Fold spelling noise, never collapse terminals, directions or departure windows."""
+    import re
+    import unicodedata
+    from .store import fingerprint
+    def normalized(v):
+        if not isinstance(v, str):
+            return v
+        return re.sub(r"[\s（）()·]+", "", unicodedata.normalize("NFKC", v).casefold())
+    fields = {k: normalized(v) for k, v in args.items()}
+    if op == "route" and fields.get("mode") in ("walk", "bike"):
+        fields.pop("departure", None)
+    return fingerprint([op, fields])
+
+
+def progress(ctx, group, gap, answer, novel):
+    """Do not let a successful rail lookup repeatedly subsidise a missing map point."""
+    changes = ctx["batch"].setdefault("gains", {})
+    ctx["batch"].setdefault("topics", {}).setdefault(group, []).append(gap)
+    # A first miss, an echoed argument or a new request id are not new evidence.
+    useful = (answer.get("status") in ("matched", "routed") or
+              any(answer.get(k) for k in ("candidates", "nodes", "documents", "guideSteps")))
+    gained = bool(novel and useful)
+    changes[gap] = changes.get(gap, False) or gained
+    return gained
+
+
+def exhausted(ctx, gap):
+    return ctx.get("staleFacts", {}).get(gap, 0) >= 2
+
+
+def finding(op, answer):
+    """A short, verified event for the encrypted timeline. No model trace or query text."""
+    from .localities import public
+    status = answer.get("status")
+    if op == "route" and status == "routed":
+        origin, destination = answer.get("origin"), answer.get("destination")
+        minutes = answer.get("durationMinutes")
+        mode = {"walk": "步行", "transit": "公共交通", "drive": "驾车", "bike": "骑行",
+                "taxi": "打车（不含等车）"}.get(answer.get("mode"))
+        if (mode and type(minutes) is int and 0 < minutes < 1440 and
+                public(origin, 24) and public(destination, 24)):
+            return f"候选接驳 · {origin}到{destination}，{mode}约 {minutes} 分钟"
+    if status == "matched":
+        if op == "place":
+            label = (answer.get("point") or {}).get("name")
+            if public(label, 30):
+                return f"已定位 {label}"
+        return {"rail": "已取得铁路候选车次，正在比较衔接时间",
+                "air_options": "已找到候选航班，正在比较两端接驳",
+                "weather": "已拿到逐日预报，正在核对户外安排",
+                "read_note": "已读取这次选定的笔记"}.get(op)
+    return None

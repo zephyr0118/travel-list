@@ -39,9 +39,65 @@ data class Book(val trip: TripEntity, val days: List<DayEntity>, val items: List
             }
         }
     }
-    internal fun skippedOrigin(to: ItemEntity) = to.id in interruptedArrivals
-    internal fun plannedApproach(to: ItemEntity) =
-        to.approach?.takeUnless { to.status == ItemStatus.SKIPPED || skippedOrigin(to) }
+    private val physicalOrigins by lazy { predecessors() }
+    internal fun skippedOrigin(to:ItemEntity):Boolean {
+        if(to.id !in interruptedArrivals)return false
+        val confirmed=to.stationSources()?.reviewedOrigin ?: return true
+        val before=physicalOrigins[to.id] ?: return true
+        return confirmed!=to.reviewedOriginKey(before,day(to.dayId) ?: return true)
+    }
+    private val arrivals by lazy {
+        buildMap<String,ItemEntity>{
+            for(stops in grouped.values){
+                var before:ItemEntity?=null
+                for(stop in stops){
+                    if(stop.status==ItemStatus.SKIPPED)continue
+                    if(before!=null)put(stop.id,before)
+                    before=stop
+                }
+            }
+        }
+    }
+    // Keep a forecast separate from the traveller's original schedule and
+    // real check-in. A changed gate, position, time or day breaks the link.
+    private val shiftedDepartures by lazy {
+        buildMap<String,Int> {
+            for(next in route){
+                if(next.status!=ItemStatus.PLANNED || next.travelEvidence?.contains("\"departureShift\"")!=true)continue
+                val from=arrivals[next.id] ?: continue
+                if(from.status!=ItemStatus.ACTIVE)continue
+                val shift=next.stationSources()?.departureShift ?: continue
+                val date=day(next.dayId) ?: continue
+                if(shift.origin==next.shiftOrigin(from,date))put(from.id,shift.minutes)
+            }
+        }
+    }
+    internal fun departureOffset(from:ItemEntity):Int {
+        if(from.status==ItemStatus.ACTIVE)return shiftedDepartures[from.id] ?: 0
+        if(from.status!=ItemStatus.COMPLETED || from.actualCompletedAt==null)return 0
+        val end=at(from)?.plusMinutes(from.durationMinutes?.toLong() ?: return 0) ?: return 0
+        val real=runCatching{Instant.parse(from.actualCompletedAt)}.getOrNull() ?: return 0
+        // A check-in added retrospectively outside the service day is not
+        // a live routing time. Round departure up to a whole map minute.
+        val elapsed=Duration.between(end.toInstant(),real).toMillis()
+        return if(elapsed in -86_400_000L..86_400_000L) -Math.floorDiv(-elapsed,60_000L).toInt() else 0
+    }
+    internal fun plannedApproach(to:ItemEntity):Int? {
+        if(to.status==ItemStatus.SKIPPED || skippedOrigin(to))return null
+        val before=arrivals[to.id]
+        if(before?.deliversTo(to)==true)return 0
+        val clock=to.connectionClock()
+        if(clock!=null){
+            if(before==null || before.stationSources()?.cloudVisit!=clock.fromVisit)return null
+            val chosen=to.preferredMode()
+            if((chosen==null || chosen==clock.mode) && clock.variable && clock.departure!=null &&
+                departureSeconds(before)!=clock.departure)return null
+            // Preserve the larger planned transfer allowance without adding
+            // it on top of the actual road. A manual selection supersedes it.
+            if(chosen==null)return maxOf(to.approach ?: 0,(clock.seconds+59)/60)
+        }
+        return to.approach
+    }
 
     fun issues(): List<String> = buildList {
         var finish: Instant? = null
@@ -68,7 +124,7 @@ data class Book(val trip: TripEntity, val days: List<DayEntity>, val items: List
                 previousZone=regional
                 val shortage = finish?.takeUnless { needsDate }?.let { Duration.between(instant.minusSeconds(60L*need), it).toMinutes() } ?: 0
                 if (shortage > 0) add("$previous → ${s.title} 缺 $shortage 分钟")
-                finish = instant.plusSeconds(60L*(s.durationMinutes ?: 0))
+                finish = instant.plusSeconds(60L*((s.durationMinutes ?: 0)+departureOffset(s)))
                 previous = s.title
             }
         }
@@ -77,9 +133,12 @@ data class Book(val trip: TripEntity, val days: List<DayEntity>, val items: List
     }
 }
 
-fun ItemEntity.protected() = fixedLevel == FixedLevel.HARD || purchased == true ||
+private val bookingProof=Regex("已预约|已预订|已订票|已预定|已出票|预约成功|已付款|不可更改")
+internal fun ItemEntity.reserved()=bookingProof.containsMatchIn(bookingNote.orEmpty())
+fun ItemEntity.protected() = fixedLevel == FixedLevel.HARD || purchased == true || reserved() ||
+    arrivedAt!=null || actualCompletedAt!=null ||
     priority == Priority.MUST_GO || status != ItemStatus.PLANNED || bufferLocked
-fun ItemEntity.destination() = boarding ?: address ?: title
+fun ItemEntity.destination() = boarding ?: address ?: routeTitle()
 fun String.plusMinutesSafe(minutes: Int): String {
     val n = LocalTime.parse(this).toSecondOfDay()/60 + minutes
     require(n in 0..1439) { "调整将跨日，请先选目标日期" }
@@ -114,7 +173,8 @@ fun Book.connectionTo(s: ItemEntity, now: Instant) = runCatching {
     connection(local.atZone(zone),now,plannedApproach(s),s.gate,s.extraMinutes ?: 0)
 }.getOrNull()
 
-@Serializable data class Op(val kind: String, val id: String = "", val set: Map<String,String> = emptyMap(), val delete: Boolean = false)
+@Serializable data class Op(val kind: String, val id: String = "", val set: Map<String,String> = emptyMap(),
+    val delete: Boolean = false, @Transient internal val fromDelay:Int?=null)
 @Serializable data class Suggestions(val changes: List<Op> = emptyList(), val answer: String = "")
 @Serializable data class Delta(val kind: String, val id: String, val before: JsonObject?, val after: JsonObject?) {
     val label get() = listOfNotNull(after,before).firstNotNullOfOrNull { r -> listOf("title","name","text","primaryCity","dayIndex").firstNotNullOfOrNull { r[it]?.jsonPrimitive?.contentOrNull } } ?: "未命名"
@@ -131,6 +191,7 @@ fun Book.connectionTo(s: ItemEntity, now: Instant) = runCatching {
             if(k=="arrivalContext")return "已关联"
             if(k=="travelEvidence"){
                 val data=runCatching{StationSources.decode(t)}.getOrNull() ?: return "需复核"
+                data.departureShift?.let{return "前站预计晚 "+it.minutes+" 分钟出发"}
                 return "${data.entries.size} 条"+if(data.edited)" · 需复核" else ""
             }
             if(k in listOf("photoUri","coverValue","notePhotos"))return "已关联"
@@ -230,6 +291,7 @@ fun Book.propose(ops: List<Op>, assistant: Boolean, words: String = "", scope: S
     var newDays = days.maxOfOrNull { it.dayIndex } ?: 0
     val pending=linkedSetOf<String>()
     val explicitRank=mutableSetOf<String>()
+    val originals=mutableListOf<Delta>()
     val requested = ops.mapIndexed { index, op ->
         val id = op.id.ifBlank { UUID.randomUUID().toString() }
         require(seen.add(id)) { "同一对象只能提交一次，请合并改动" }
@@ -309,28 +371,51 @@ fun Book.propose(ops: List<Op>, assistant: Boolean, words: String = "", scope: S
             if(listOf("startLocalTime","durationMinutes").any { it in op.set && old?.str(it).orEmpty()!=JsonObject(m).str(it).orEmpty() }) m["endLocalTime"]=JsonNull
             m["poolState"]=JsonPrimitive(when { d==null -> "TRIP_POOL"; m["startLocalTime"]==JsonNull -> "UNSCHEDULED_DAY"; else -> "SCHEDULED" })
             val transit=m["type"]?.jsonPrimitive?.content in setOf("TRANSIT","TRANSPORT")
+            // Only an explicit change of the label of a single stop keeps its
+            // map identity. A different destination must lose the old pin,
+            // route and imagery even if its display name sounds similar.
+            val title=JsonObject(m).str("title")
+            val rename=item!=null && ops.size==1 && op.set.keys==setOf("title") &&
+                title!=null && title!=item.title &&
+                (words.requestedLabel()==title || Regex("改名|更名|名字改|名称改|修改标题|标题改").containsMatchIn(words) &&
+                    title in words && !Regex("换成|替换|换个|改去|不要改名|不改名|别改名|别更名").containsMatchIn(words)) &&
+                listOf(title,item.title).all{it.length<=240 && safeText(it)}
             val newDestination=op.set.keys.any { it in setOf("dropoff","city","type") && old?.str(it).orEmpty()!=op.set[it].orEmpty() } ||
-                (op.set["title"]?.let { it!=item?.title }==true && (item?.dropoff==null || assistant))
+                (!rename && op.set["title"]?.let { it!=item?.title }==true && (item?.dropoff==null || assistant))
             if(!transit || newDestination && "arrivalTimezoneId" !in op.set)m["arrivalTimezoneId"]=JsonNull
             if("reminderMinutesBefore" in op.set) m["reminderEnabled"]=JsonPrimitive(m["reminderMinutesBefore"]!=JsonNull)
-            if(op.set.keys.any { it in setOf("address","boarding","dropoff","title","city") && old?.str(it).orEmpty()!=op.set[it].orEmpty() } && "latitude" !in op.set) {
+            if(!rename && op.set.keys.any { it in setOf("address","boarding","dropoff","title","city") && old?.str(it).orEmpty()!=op.set[it].orEmpty() } && "latitude" !in op.set) {
                 m["latitude"]=JsonNull; m["longitude"]=JsonNull; m["datum"]=JsonNull
             }
-            if(item?.travelWindow!=null && !JsonObject(m).entity<ItemEntity>().matchesBoardingContext(item)){
+            if(!rename && item?.travelWindow!=null && !JsonObject(m).entity<ItemEntity>().matchesBoardingContext(item)){
                 m["travelWindow"]=JsonNull
             }
-            if(item?.travelEvidence!=null && op.set.keys.any { key->
+            if(rename && item!=null && title!=null){
+                val source=item.stationSources() ?: StationSources(emptyList())
+                val original=item.routeTitle()
+                val next=source.copy(displayName=if(title==original)null else StationLabel(original,title))
+                m["travelEvidence"]=JsonPrimitive(next.stored().takeIf{next!=StationSources(emptyList())})
+            }else if(item?.travelEvidence!=null && op.set.keys.any { key->
                 key in setOf("title","city","address","boarding","dropoff","type","service","localName",
                     "countryCode","latitude","longitude","timezoneId","arrivalTimezoneId","entranceNote",
                     "bookingNote","openingHoursRaw","lastEntry","closingTime","priceNote") &&
                     old?.str(key).orEmpty()!=JsonObject(m).str(key).orEmpty()
             }){
-                m["travelEvidence"]=JsonPrimitive(item.stationSources()?.copy(edited=true)?.stored())
+                val updated=item.stationSources()?.copy(edited=true,displayName=null)
+                m["travelEvidence"]=JsonPrimitive(updated?.takeUnless{it==StationSources(emptyList(),edited=true)}?.stored())
             }
             // A replacement must never navigate to the previous place. Keep its private information
             // as labelled history, and let the same revision restore the original links on undo.
-            if(assistant && item!=null && op.set["title"]?.let {it!=item.title}==true &&
-                !Regex("改名|更名|名字|名称改").containsMatchIn(words)) {
+            if(assistant && !rename && item!=null && op.set["title"]?.let {it!=item.title}==true) {
+                if(item.photoUri!=null || item.notePhotos!=null) {
+                    // Keep personal material with the original place. The
+                    // replacement and this copy must be accepted together.
+                    val keep=item.copy(id=UUID.randomUUID().toString(),dayId=null,poolState=PoolState.TRIP_POOL,
+                        startLocalTime=null,endLocalTime=null,dateShift=null,reminderEnabled=false,approach=null,
+                        sourceType=item.sourceType?.substringBefore("｜抵达"),travelWindow=null,
+                        arrivalHint=null,arrivalContext=null,travelEvidence=item.stationSources()?.withoutLeg(),createdAt=now,updatedAt=now)
+                    originals+=Delta("stop",keep.id,null,keep.row())
+                }
                 val prior=listOfNotNull(item.address,item.boarding,item.dropoff,item.openingHoursRaw,
                     item.entranceNote?.let{"入口 · $it"},item.bookingNote?.let{"预约 · $it"},item.notes).distinct()
                 if(prior.isNotEmpty()) {
@@ -340,6 +425,19 @@ fun Book.propose(ops: List<Op>, assistant: Boolean, words: String = "", scope: S
                     if(k !in op.set) m[k]=JsonNull
                 }
             }
+            // This field is local-only (@Transient). A model response cannot
+            // use it to invent a delay or modify a protected stop.
+            op.fromDelay?.let{late->
+                require(assistant && item!=null && item.status==ItemStatus.PLANNED && !item.protected() &&
+                    item.actualCostMinor==null && late in 1..1440 && op.set.keys.all{
+                        it in setOf("startLocalTime","durationMinutes","sortOrder")
+                    }){"请先核对前站的离开时间"}
+                val from=requireNotNull(current?.takeIf{it.status==ItemStatus.ACTIVE && it.dayId==item.dayId})
+                require(on(item.dayId).filter{it.status!=ItemStatus.SKIPPED}.dropWhile{it.id!=from.id}.getOrNull(1)?.id==id)
+                val source=item.stationSources() ?: StationSources(emptyList())
+                val shift=DepartureShift(item.shiftOrigin(from,requireNotNull(day(item.dayId))),late)
+                m["travelEvidence"]=JsonPrimitive(source.copy(departureShift=shift).stored().also{StationSources.decode(it)})
+            }
             if("status" in op.set) {
                 val status=ItemStatus.valueOf(op.set.getValue("status"))
                 m["actualCompletedAt"]=JsonPrimitive(now.takeIf { status==ItemStatus.COMPLETED })
@@ -347,7 +445,7 @@ fun Book.propose(ops: List<Op>, assistant: Boolean, words: String = "", scope: S
                 if(status==ItemStatus.ACTIVE) m["arrivedAt"]=JsonPrimitive(now)
             }
             val generated=item?.sourceVisit==null && item?.isAiSuggestion()==true && item.editedSteps!=null
-            val replaced=generated && op.set["title"]?.let{it!=item?.title}==true
+            val replaced=generated && !rename && op.set["title"]?.let{it!=item?.title}==true
             if(replaced && "editedSteps" !in op.set)m["editedSteps"]=JsonNull
             if(!replaced && (!assistant || generated) && "editedSteps" !in op.set && item!=null && !item.startLocalTime.isNullOrBlank() && item.durationMinutes!=null && item.durationMinutes>0 && item.beats().isNotEmpty()){
                 val changed=JsonObject(m).entity<ItemEntity>()
@@ -379,7 +477,7 @@ fun Book.propose(ops: List<Op>, assistant: Boolean, words: String = "", scope: S
         }
         Delta(op.kind,id,old,JsonObject(m))
     }
-    val changes=completeStationEdits(requested,pending,explicitRank,scope,now)
+    val changes=completeStationEdits(requested,pending,explicitRank,scope,now)+originals
     val revised=withChanges(changes)
     with(revised) {
         require(trip.name.isNotBlank() && checks.none { it.text.isBlank() } && places.none { it.name.isBlank() })

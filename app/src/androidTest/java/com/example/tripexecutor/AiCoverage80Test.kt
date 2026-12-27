@@ -1139,8 +1139,14 @@ class AiCoverage80Test {
         label("按坐标减少折返")
         shot("102-other-options") // replan.options
         find(hasSetTextAction()).performTextReplacement("")
-        label("请核对时间，跨日请手动选日期")
+        val invalid="请填写分钟数，提前可用负数。"
+        label(invalid)
         shot("103-invalid-delay") // replan.none
+        find(hasSetTextAction()).performTextReplacement("-10")
+        label("多出 10 分钟",true)
+        rule.onNodeWithText(invalid).assertDoesNotExist()
+        rule.runOnIdle{check(vm.review==null && !vm.saving)}
+        shot("103b-early")
         val idea="长辈累了，减少步行，加午休"
         tap(idea)
         tag("ai:input").assertTextContains(idea)

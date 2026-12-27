@@ -17,6 +17,12 @@ internal data class LegPart(
     val entrance:String?=null, val exit:String?=null, val first:String?=null, val last:String?=null
 )
 
+internal val LegPart.vehicleName:String get()=line ?: when(mode){
+    "bus"->"公交"
+    "metro"->"地铁"
+    else->"公共交通"
+}
+
 internal data class LegProof(
     val id:String, val stamp:String, val validUntil:Long, val seconds:Int,
     val origin:String, val destination:String, val parts:List<LegPart>,
@@ -28,7 +34,7 @@ internal data class LegProof(
     val stationMeal:Boolean=false, val transitFare:Int?=null
 ) {
     val rides get()=parts.filter{it.mode!="walk"}
-    val transfer get()=rides.joinToString(" → "){it.line.orEmpty()}
+    val transfer get()=rides.joinToString(" → "){it.vehicleName}
     val short get()=if(parts.isNotEmpty())listOfNotNull(transfer,walking?.let{"步行"+legDistanceText(it).replace(" ","")}).joinToString(" · ")
         else "$originLabel → $destinationLabel"
     val originLabel get()=if(originMeeting)"$origin（集合点）" else origin
@@ -41,7 +47,7 @@ internal data class LegProof(
     val fareText get()=transitFare?.takeIf{parts.isNotEmpty()}?.let{
         java.math.BigDecimal.valueOf(it.toLong(),2).stripTrailingZeros().toPlainString()+" 元"
     }
-    val transferText get()=if(rides.size==1)"直达" else "换乘 "+(rides.size-1)+" 次"
+    val transferText get()=when(rides.size){0->"换乘待核";1->"直达";else->"换乘 "+(rides.size-1)+" 次"}
     val partial get()=parts.any{it.shape.isEmpty()}
     fun expired(now:Long)=now>=validUntil
 }
@@ -271,6 +277,8 @@ internal fun JsonObject.transitPrice():Int? {
 
 private fun JsonObject.transferParts(a:GeoPoint,b:GeoPoint,distance:Int):List<LegPart>? {
     val raw=cloudList("segments")
+    if(raw.isEmpty() && ("segments" !in this || this["segments"] is JsonArray) &&
+        cloudString("provider") in setOf("amap","baidu_map") && cloudList("geometry").isEmpty())return emptyList()
     if(raw.size !in 1..32 || raw.sumOf{(it as? JsonObject)?.cloudList("geometry")?.size ?: 0}>18_000)return null
     val parts=raw.mapIndexed{i,p->
         val step=p as? JsonObject ?: return null
@@ -280,7 +288,8 @@ private fun JsonObject.transferParts(a:GeoPoint,b:GeoPoint,distance:Int):List<Le
         val line=step.label("line")
         val on=step.label("boarding")
         val off=step.label("alighting")
-        if(type=="walk" && metres==null || type!="walk" && (line==null || on==null || off==null))return null
+        if(type=="walk" && metres==null || type!="walk" &&
+            ("line" in step && line==null || "boarding" in step && on==null || "alighting" in step && off==null))return null
         val shape=step.coordinates()
         if(shape.isNotEmpty()){
             if(i==0 && shape.first().distanceTo(a)>280 || i==raw.lastIndex && shape.last().distanceTo(b)>280)return null
@@ -293,7 +302,7 @@ private fun JsonObject.transferParts(a:GeoPoint,b:GeoPoint,distance:Int):List<Le
             step.label("lastAtStop")?.takeIf(clockTime::matches))
     }
     val transfers=parts.count{it.mode!="walk"}-1
-    if(transfers<0 || cloudLong("transfers")!=transfers.toLong())return null
+    if(transfers<0 || "transfers" in this && cloudLong("transfers")!=transfers.toLong())return null
     if(parts.all{it.metres!=null} && abs(parts.sumOf{it.metres!!}-distance)>max(60.0,distance*.12))return null
     return parts
 }
@@ -364,6 +373,17 @@ internal fun JsonObject.verifiedLeg(prior:CloudWaypoint,next:CloudWaypoint,
     val arrival=dateTime("arrivalAt")
     if(departure!=null && (arrival==null || departure.toInstant().plusSeconds(seconds.toLong())!=arrival.toInstant() ||
         departure.atZoneSameInstant(ZoneId.of(zone)).offset!=departure.offset))return null
+    // A query-time response may include a wait until tomorrow's first service.
+    // Never project that overnight wait onto an unrelated afternoon journey.
+    if(transit && !dated && parts.isNotEmpty() && parts.all{it.seconds!=null}){
+        val sum=parts.sumOf{requireNotNull(it.seconds)}
+        if(seconds-sum>=max(5400,sum)){
+            val start=departure ?: return null
+            val queried=java.time.Instant.ofEpochMilli(checked).atOffset(start.offset)
+            val diff=abs((start.hour-queried.hour)*60+start.minute-queried.minute)
+            if(minOf(diff,1440-diff)>30)return null
+        }
+    }
     val proof=LegProof(id,stamp,until,seconds,origin,destination,parts,positive("walkingDistanceM",metres),
         departure,arrival,dateTime("latestDepartureAt"),positive("reserveMinutes",2880) ?: 0,
         positive("safetyMinutes",1440) ?: 0,cloudBool("nightCheck")==true,cloudBool("deadline")==true,
@@ -392,3 +412,19 @@ internal fun CloudApproach.matchesPair(before:ItemEntity,row:ItemEntity):Boolean
 
 internal fun CloudApproach.evidence()=LegEvidence(key.mode,line.distanceMeters,line.durationMinutes,true,
     line.checkedAt,line.source,line.startOffset,line.endOffset,line.stairs,line.slopes)
+
+/** Capture only enough provenance to reject stale transfer budgets when the
+ * encrypted receipt has not yet been loaded (including cold launch). */
+internal fun JsonObject.planningClock(row:JsonObject):ConnectionClock? {
+    if(cloudString("status")!="routed" || cloudString("nextId")!=row.cloudString("id") ||
+        cloudString("legId")?.matches(legIdPattern)!=true)return null
+    val prior=cloudString("previousId")?.takeIf{it.length in 1..120} ?: return null
+    val mode=when(cloudString("mode")){
+        "walk"->"步行";"transit"->"公交";"bike"->"骑行";"taxi"->"打车";"drive"->"驾车"
+        else->return null
+    }
+    val seconds=positive("durationSeconds",864000) ?: return null
+    if((seconds+59)/60!=positive("durationMinutes",14400))return null
+    return ConnectionClock(mode,("along-visit/"+prior).encodeToByteArray().fingerprint(),
+        dateTime("departureAt")?.toEpochSecond(),seconds).takeIf{it.valid()}
+}

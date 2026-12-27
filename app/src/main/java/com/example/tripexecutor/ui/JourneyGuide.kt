@@ -407,8 +407,9 @@ internal fun VisitSource.variants(editorial: Boolean, scheduled: Int?): List<Int
     val route = if (recheck) null else rememberLeg(vm, s, next, s.city ?: day.primaryCity,
         next.city ?: day.primaryCity, b)?.takeIf { it.isNetworkRoute }
     val timing = remember(b, s, next, route) { b.legTiming(s, next, route?.durationMinutes ?: b.plannedApproach(next)) }
-    val view = remember(b, s, next, route) {
-        b.connectionView(s, next, route?.mode, route?.distanceMeters, route?.durationMinutes)
+    val mode=route?.mode ?: if(recheck)null else rememberReceiptMode(vm,b,s,next)
+    val view = remember(b, s, next, route,mode) {
+        b.connectionView(s, next, mode, route?.distanceMeters, route?.durationMinutes)
     }
     var open by rememberSaveable(s.id, next.id) { mutableStateOf(false) }
     GuideSubhead(if (previewing) "下一站 · 原计划" else "下一站", timing.latestStart?.takeIf { timing.boarding || timing.conflict }?.let { "最迟 $it 动身" })
@@ -432,13 +433,12 @@ internal fun VisitSource.variants(editorial: Boolean, scheduled: Int?): List<Int
         Row(Modifier.fillMaxWidth().testTag("guide-leg").clickable(role = Role.Button,
             onClickLabel = "查看去下一站的交通信息") { open = true }.heightIn(min = 54.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Icon(legIcon(view.mode), null, Modifier.size(18.dp), tint = muted)
+            Icon(legIcon(view.mode.legName(proof,false)), null, Modifier.size(18.dp), tint = muted)
             Space(8)
             Column(Modifier.weight(1f)) {
                 val description = listOfNotNull(if (recheck) "重新核对交通" else null,
-                    timing.caption(view, route != null, s, next), timing.margin,
-                    if (proof?.carTime == true) "按驾车估算" else null,
-                    if (expired) "已过期，请复核" else null).joinToString(" · ")
+                    timing.caption(view,route!=null,s,next,proof,route?.checkedAt ?: 0L,expired,
+                        loading=!recheck && route==null && vm.cloud.resources.readingRoute(next))).joinToString(" · ")
                 Text(description, color = if (timing.conflict) C.error else journeyBlue,
                     fontSize = 14.sp, lineHeight = 21.sp, fontWeight = FontWeight.Medium)
                 if(proof!=null)Text(proof.short,color=Sub,fontSize=13.sp,lineHeight=19.sp,

@@ -198,11 +198,40 @@ def missing(reason="缺少可核实的同一地点实景，保留无图版式", 
                 checkedAt=int(time.time()))
 
 
+def nearby_subject(db, supplied):
+    """Resolve externally matched landmarks against our *own* index for pictures.
+    Keep the original approach/entrance untouched. Proximity alone, a shared
+    brand, or a catalogue record in a different district is not a match.
+    """
+    from .places import lookup
+    if (not isinstance(supplied, dict) or supplied.get("confidence") != "high" or
+            not str(supplied.get("id", "")).startswith("ext_") or
+            supplied.get("role") not in {"SUBJECT", "AREA"} or supplied.get("parentId") or
+            supplied.get("precision") or not coords(supplied) or not supplied.get("city")):
+        return None
+    name = supplied.get("name", "")
+    if len(name) < 3 or re.search(r"入口|出口|售票|停车|分店|酒店|车站|站台|航站|[门門口站駅]$", name):
+        return None
+    match = lookup(db, name, supplied["city"], district=supplied.get("district") or "")
+    target = match.get("point") or {}
+    if (match.get("status") != "matched" or target.get("confidence") != "high" or
+            target.get("role") not in {"SUBJECT", "AREA"} or target.get("parentId") or
+            locality(supplied["city"]) != locality(target.get("city", "")) or
+            (supplied.get("district") and target.get("district") and
+             locality(supplied["district"]) != locality(target["district"])) or
+            key(name) != key(target.get("name", "")) or not coords(target) or
+            metres(coords(target), coords(supplied)) > 120):
+        return None
+    return canonical(db, target)
+
+
 def photos(db, root, cache, base, online, supplied, limit):
     known = canonical(db, supplied)
     if type(limit) is not int or limit < 1:
         return missing("需要已核对的公共地点和数量", "unverified")
     limit = min(5, limit)
+    if not known:
+        known = nearby_subject(db, supplied)
     if not known:
         from .media_pack import gate_photos
         images = gate_photos(db, root, cache, base, supplied, limit)
@@ -227,25 +256,29 @@ def photos(db, root, cache, base, online, supplied, limit):
             continue
         if not any(record["sha256"] == p["sha256"] for p in matched):
             matched.append(record)
-        if len(matched) >= limit:
+        if len(matched) >= 5:
             break
     code = "commons"
     if not matched and cache and base:
         # A release-local pack is optional. Never replace an already verified
         # static catalogue hit or enable a remote request from a supplied label.
         from .media_pack import supplement
-        matched = supplement(db, root, cache, base, known, limit)
+        matched = supplement(db, root, cache, base, known, 5)
         if matched:
             code = "cached"
     if not matched and cache and base:
         from .commons import fetch
         matched, code = fetch(root, cache, base, known, online=online, limit=limit)
     if matched:
+        from .selection import rank
+        matched = rank(matched, cache if base else None)[:limit]
+        if not matched:
+            return missing("候选照片清晰度或曝光不足", "quality")
         return dict(status="matched", photos=matched, code=code, source="Wikimedia Commons",
                     reason="同一公共地点的署名实景，拍摄年份和当前情况可能不同", checkedAt=int(time.time()))
     if code in {"network", "unavailable", "timeout", "upstream", "api_error", "busy", "cooldown", "throttled"}:
         return missing("图片来源暂不可用，保留其他资料，稍后可单独重试实景", code)
-    if code in {"budget", "disabled", "circuit", "uncertain", "limited"}:
+    if code in {"budget", "disabled", "circuit", "uncertain", "limited", "offline"}:
         return missing("本次未能继续核实实景，保留已有资料", code)
     return missing()
 

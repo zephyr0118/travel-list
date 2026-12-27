@@ -157,6 +157,9 @@ def point(row) -> dict:
                       ferryUrl=reference("w596628069")[1])
     if category == "walkway":
         result.update(pedestrianOnly=True, reason="以公开步行街段上的位置为参考，未指定门牌号")
+    if ident == "w297888106":
+        result.update(reason="仅定位到伏见稻荷的裏参道（神幸道）步行街段，未指定餐厅或神社入口",
+                      guideUrl="https://inari.jp/trip/map02/")
     # A Barcelona subway record carries the QID of the mainline terminus.
     if row["q"] and (ident, row["q"]) != ("n5312707122", "Q800453"):
         result["entity"] = row["q"]
@@ -229,6 +232,25 @@ def access(db, ident, *, known=None):
     if known and 40.45 <= known["lat"] <= 45.05 and .1 <= known["lon"] <= 4.95:
         from .eu_access import access as eu_access
         points.extend(eu_access(db, known))
+    if ident=="w103295076":
+        # OSM entrance=yes and the named public gate on Citang Street.
+        # A street-side approach only, never a guarantee of outward access.
+        for pin in points:
+            if (pin["id"]=="n1192818263" and pin["name"]=="人民公园 · 北大门"
+                    and pin["role"]=="ENTRANCE" and pin.get("parentId")==ident):
+                pin.update(precision="gate_side", pedestrianOnly=True,
+                           guideUrl="https://ditu.amap.com/place/B001C7YKYG",
+                           reason="按北大门临街侧估算，未核实当天开放和通行方向，出园请服从现场指示。")
+    if ident=="w852229507":
+        # The two pedestrian access ends belong to connected footways
+        # 852229507 / 1054588394 / 852229510. They are not train entrances.
+        for node,y,x,side in (("n9663212548",35.7125951,139.8003128,"浅草"),
+                              ("n7949448596",35.7116979,139.8021871,"墨田")):
+            points.append(dict(id=node, name="すみだリバーウォーク · "+side+"侧步道口", parentId=ident,
+                               lat=y,lon=x,city="東京",district="",role="GATE",kind="entrance",crs="WGS84",
+                               source=OSM,url=reference(node)[1],confidence="high",snapshotAt=OSM_DATE,
+                               pedestrianOnly=True,precision="walkway_end",
+                               guideUrl="https://www.tokyo-mizumachi.jp/access/"))
     if ident in DOORS:
         for marker, direction in DOORS[ident]:
             row = by_id(db, marker)
@@ -298,6 +320,8 @@ def _kind_ok(kind, label, row):
 
 
 def _bound_kind(kind, label, row):
+    if row["id"] == "w297888106" and kind in {"FOOD", "SHOPPING", "餐饮"}:
+        return True
     if _kind_ok(kind, label, row):
         return True
     if not kind and row["id"] in {"n2158044594", "n448465221"}:
@@ -556,6 +580,42 @@ def lookup(db: sqlite3.Connection, name, city="", *, near=None, kind="", distric
         info = db.execute("select * from area where name=?", (town,)).fetchall()
         if len(info) == 1 and info[0]["parent_city"] and info[0]["parent_city"] != town:
             region, town = town, info[0]["parent_city"]
+    # A bare "T2" is not an airport. Use the named airport, municipality,
+    # district, feature class and terminal number together. Never substitute
+    # a train or metro stop which includes the same words.
+    if town == "成都" and kind in {"", "AIR", "FLIGHT", "TRANSIT", "TRANSPORT", "ACTIVITY"}:
+        terminal = re.fullmatch(r"(?:成都)?(双流|天府)(?:国际)?机场(?:第)?t([12])", label)
+        if terminal:
+            airport, number = terminal.groups()
+            admin, ids = {"双流": ("双流", ("w372544412", "w854222293")),
+                          "天府": ("简阳", ("r18562220", "r18562218"))}[airport]
+            row = by_id(db, ids[int(number)-1])
+            if (row and row["kind"]=="terminal" and key(row["name"])=="t"+number and
+                    locality(row["city"])==town and locality(row["district"])==admin and
+                    (not region or region==admin)):
+                terminal_point = dict(point(row),name=f"成都{airport}国际机场T{number}航站楼",precision="terminal")
+                return _out("matched", "已核对机场和航站楼编号，值机区与登机口以当天指示为准",
+                            [terminal_point],code="terminal")
+    if (town == "成都" and region in ("", "都江堰") and kind in ("","SIGHTSEEING","ACTIVITY") and
+            label in {"青城山前山", "青城山前山景区", "青城前山", "青城前山景区"}):
+        main, centre = (by_id(db, ident) for ident in ("w410202467", "w1171914288"))
+        if (main and centre and main["name"]=="青城山" and main["kind"]=="attraction" and
+                centre["name"]=="青城山游客中心" and centre["kind"]=="visitor" and
+                all((locality(p["city"]),locality(p["district"]))==("成都","都江堰") for p in (main,centre))):
+            area = dict(point(main), role="AREA")
+            visitor = dict(point(centre), parentId=area["id"], confidence="high", role="VISITOR",
+                           precision="visitor_centre")
+            return _out("matched","前山范围，接驳仅到游客中心，山门与景区接驳另留时间",
+                        [area], code="reviewed_alias", doors=[visitor])
+    if (town == "京都" and region in ("", "下京") and kind in ("","ACTIVITY","VISITOR") and
+            label in {key("佐川急便 アスティ京都手荷物預かり・宅配カウンター"),
+                      key("アスティ京都手荷物預かり・宅配カウンター")}):
+        building = by_id(db,"n267316272")
+        if building and building["kind"]=="station" and key(building["name"])==key("京都駅"):
+            spot = dict(point(building),precision="building",anchorFor=name.strip(),anchorReviewed="2026-12-27",
+                        anchorSourceUrl="https://www.sagawa-exp.co.jp/hands-freetravel/servicecenter/kyoto_station.html")
+            return _out("matched","仅定位到京都站。站内前往 ASTY 京都一楼，柜台与开放时间请核对现场指示",
+                        [spot],code="building")
     corner = STREET_CORNERS.get((town, label))
     if corner and (kind in {"", "SIGHTSEEING", "ACTIVITY", "景点", "STREET"} or
                    kind in {"FOOD", "SHOPPING"} and town in {"新北", "台北", "香港"}):

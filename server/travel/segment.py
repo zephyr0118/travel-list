@@ -183,7 +183,15 @@ def lookup(store, atlas, owner, pid, idem, body, *, replay_only=False):
                 require(local.utcoffset() == departure.utcoffset(), 422, "timezone_mismatch")
                 departure = local
             if mode in ("drive", "transit", "taxi"):
-                window = replace(window, when=departure.isoformat(timespec="minutes") if departure else "")
+                budget = window.available
+                if budget is not None:
+                    if original and departure:
+                        shift = departure.astimezone(timezone.utc) - original.astimezone(timezone.utc)
+                        budget -= int(shift.total_seconds() // 60)
+                    else:
+                        budget = None
+                window = replace(window, when=departure.isoformat(timespec="minutes") if departure else "",
+                                 available=budget)
 
     tools = TravelTools(atlas, factory(), store, owner, pid, version, guard=guard, routes=True)
     if not replay_only and any(p.get("precision") == "street_node" for p in (a, b)):

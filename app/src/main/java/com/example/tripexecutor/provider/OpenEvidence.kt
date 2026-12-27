@@ -84,10 +84,12 @@ internal fun isPublicPlace(city:String,name:String):Boolean =
 fun ItemEntity.lookupKey(hint:String?):String? {
     val town=(city?.ifBlank{null} ?: hint)?.trim()?.removeSuffix("市") ?: return null
     val source=sourceType?.substringBefore("｜")?.trim()
+    // A personal display label is not a search term or a different place.
+    val subject=routeTitle().trim()
     if (type!=ItemType.SIGHTSEEING || !sourceVisit.isNullOrBlank() || source in setOf("手动落点","HTML","导入","LOCAL") ||
         (source.isNullOrBlank() && !sourceText.isNullOrBlank()) ||
-        (datum!=null && datum!="WGS84") || !isPublicPlace(town,title.trim())) return null
-    return town+"|"+title.trim()
+        (datum!=null && datum!="WGS84") || !isPublicPlace(town,subject)) return null
+    return town+"|"+subject
 }
 private fun String.validLookup() = count { it=='|' }==1 &&
     isPublicPlace(substringBefore('|'),substringAfter('|'))
@@ -97,7 +99,7 @@ private fun String.validLookup() = count { it=='|' }==1 &&
 internal fun ItemEntity.choiceKey(hint:String?):String {
     val kind=passengerMode()?.let { type.name+"/"+it.name } ?: type.name
     return listOf(tripId,id,(city?.ifBlank{null} ?: hint.orEmpty()).removeSuffix("市").placeKey(),
-        title.placeKey(),dropoff?.placeKey().orEmpty(),kind).joinToString("\u001f").encodeToByteArray().fingerprint()
+        routeTitle().placeKey(),dropoff?.placeKey().orEmpty(),kind).joinToString("\u001f").encodeToByteArray().fingerprint()
 }
 
 fun ItemEntity.placeOptions(ctx:Context,hint:String?):List<PlaceOption> {
@@ -375,6 +377,7 @@ object PublicData {
         val local=s.stationAlbumKey(t,cityHint) ?: return if(key==null)kotlinx.coroutines.flow.emptyFlow() else revisionFor(key)
         return specific.revisions(local,key?.let(::storageKey))
     }
+    internal fun locationMedia(ctx:Context,key:String)=albums.at(key).filter{it.available(ctx)}
     fun stationMedia(ctx:Context,s:ItemEntity,t:TripEntity,cityHint:String?):List<OpenPhoto>{
         if(s.tripId!=t.id || s.unconfirmedCloudPlace() || s.cloudApproximateAnchor())return emptyList()
         val common=media(ctx,s.lookupKey(cityHint))

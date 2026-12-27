@@ -428,6 +428,10 @@ def choose_points(who, answer, area, label, kind="", *, near=None, district="", 
     terminal=area.market=="CN" and kind in AIR_ROLES and AIR_TERMINAL.fullmatch(requested)
     target=terminal_name(label,area) if terminal else ""
     exact, suggestions = {}, {}
+    # A food stop identified by a shopping centre can only be resolved
+    # to that building. Never pretend we have found a particular restaurant.
+    building_food = kind=="FOOD" and requested.endswith(("购物中心","购物广场","商场","商厦","百货大楼"))
+    venues = {}
     for p in answer["points"]:
         if district and locality(p["district"]) != locality(district):
             continue
@@ -447,6 +451,11 @@ def choose_points(who, answer, area, label, kind="", *, near=None, district="", 
             if any(requested in s or (len(s)>=4 and requested.endswith(s)) for s in keys):
                 suggestions[p["id"]] = p
             continue
+        if (building_food and alias_key(p["name"])==requested and not p.get("parentId") and
+                p.get("kind") in ("attraction","mall","department_store","shopping_mall") and
+                p.get("role") in ("SUBJECT","BRANCH") and locality(p["city"])==area.city):
+            venues[p["id"]] = dict(p,precision="building",anchorFor=label,anchorSourceUrl=p.get("url"))
+            continue
         if (not wants_street and kind in KIND and who != "geoapify" and KIND[kind][0] != p["kind"]
                  and not (kind in ("METRO","RAIL") and p["role"] in ("EXIT","ENTRANCE") and GATE.search(label))):
             suggestions[p["id"]] = p
@@ -459,6 +468,8 @@ def choose_points(who, answer, area, label, kind="", *, near=None, district="", 
                 alias_key(p["parentName"]+p["name"]) == requested):
             p = dict(p,name=p["parentName"]+"-"+p["name"])
         exact[p["id"]] = p
+    if venues and not exact:
+        exact = venues
     if who=="geoapify" and (building:=same_building(exact,landmark,requested,kind)):
         exact={building["id"]:building}
     elif GATE.search(label) and len(exact)>1 and kind in HERITAGE:

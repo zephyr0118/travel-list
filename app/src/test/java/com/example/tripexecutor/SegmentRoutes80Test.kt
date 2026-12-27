@@ -167,6 +167,36 @@ class SegmentRoutes80Test {
         assertEquals("寬窄巷子南門",route(gate,reference=false)?.proof?.destinationLabel)
     }
 
+    @Test fun missingLineOrStopsDoNotInventRidesAndUnrelatedNightWaitIsRejected(){
+        val start=OffsetDateTime.parse(departure)
+        val queried=start.minusHours(7).toEpochSecond()
+        val raw=JsonObject(road("transit") + buildJsonObject{
+            put("provider","baidu_map");put("sourceCrs","BD09");put("timeBasis","query_time")
+            put("evidence","transit_reference");put("checkedAt",queried);put("validUntil",queried+900)
+            put("geometry",JsonArray(emptyList()))
+        })
+        val plain=requireNotNull(raw.approach(prior,next))
+        assertEquals("公共交通",plain.key.mode.legName(plain.proof))
+        assertEquals("换乘待核",plain.proof?.transferText)
+        val parts=buildJsonArray{add(buildJsonObject{
+            put("mode","metro");put("durationSeconds",600);put("distanceM",1120)
+        })}
+        val basic=raw.patch("segments",parts)
+        val leg=requireNotNull(basic.approach(prior,next))
+        assertEquals("地铁",leg.key.mode.legName(leg.proof))
+        assertNull(leg.proof?.rides?.single()?.on)
+        assertNull(basic.patch("transfers",JsonPrimitive(2)).approach(prior,next))
+        val midnight=JsonObject(basic + buildJsonObject{
+            put("durationSeconds",25800);put("durationMinutes",430);put("arrivalAt",start.plusMinutes(430).toString())
+        })
+        assertNull(midnight.approach(prior,next))
+        val scheduled=JsonObject(midnight+buildJsonObject{
+            put("provider","amap");put("sourceCrs","GCJ02");put("timeBasis","departure_filter")
+            put("requestedDeparture",departure)
+        })
+        assertEquals(430,scheduled.approach(prior,next)?.line?.durationMinutes)
+    }
+
     @Test fun fareIsBoundToTheWholeSupportedTransitReplyAndDoesNotBecomeATaxiPrice(){
         val price=buildJsonObject{put("currency","CNY");put("minor",300)}
         val raw=JsonObject(road("transit") + buildJsonObject{

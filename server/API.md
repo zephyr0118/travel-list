@@ -61,6 +61,16 @@
 - `usage.dispatch` 是发布该稿时本版本的工具统计快照。`attempts[]` 按 `provider`、`endpoint`、`kind`、`outcome` 汇总 `attempts` 和 `units`。`decisions[]` 按供应商、端点与结果汇总次数 `n`，包括缓存和未发出的决策。`externalBalance=null` 表示无法从本服务推断账号余额。手动补查不会改写已发布的统计。
 - 可选 `usage.dispatch.edges[]` 以 `legId` 与 `mode` 关联最终站间查询。`tool` 记录是否进入工具，`memoized` 记录是否沿用任务内已有结果。仅在能准确归属时附带该段的 `attempts` 与 `decisions`。缺字段或缺记录表示未知，空数组表示该次观察没有相应记录。`edgesIncomplete=true` 提示明细被截断。尝试次数、资料服务有效返回、行程绑定和 Android 显示应分别判断。
 
+### 8.5 异步配图
+
+`POST /plans` 在 `search`、`routes` 同时为真时接受可选字段 `media`。省略时沿用旧版流程。`real` 只选实景，`illustrated` 在支持自动插画的部署上允许补充示意图。只有经用户授权、无私人资料的新计划才可申请后者。已有行程、基础版本、附件、笔记、修订与预览请求按 `real` 处理。已在成稿中的实景继续保存在对应条目，后续补图不改动正文、版本或地图摘要。
+
+- 若有待处理图片，任务状态附带 `albumState` 和 `albumSerial`。前者取 `queued`、`working`、`paused`、`cancelled`、`done` 或 `failed`。后者是配图回执的序号，不能与规划事件游标混用。没有配图任务时两个字段均可缺省。
+- `GET /plans/{id}/album` 使用原有身份，返回 `id`、`version`、`digest`、`serial`、`state` 和 `entries`。接收方匹配计划、版本、成稿摘要与序号，再核对每一条的 `rows`、`pointId` 与 `layout`。已被编辑、撤销、删除或与地点不符的回执不得应用。无对应回执时返回 404，可继续阅读和采纳原稿。
+- `kind=photo` 指向有来源的实景，按原协议校验文件及授权。`kind=illustration` 提供 `label`、`purpose`、`model`、`mime`、尺寸、`sha256` 和 Base64 的 JPEG `content`，可包含用量与缓存信息。字节、解码、实体与用途须全部通过校验。放大、离线和分享均保留“AI 示意”，不得用于现场识别、路线或票据。`kind=missing` 携带简短原因码。降级时优先保留已有的可用实景。
+- `POST /plans/{id}/album` 使用独立的 `Idempotency-Key` 和不超过 1024 字节的 JSON。只传 `version`、`digest`、`action`，操作为 `pause`、`resume` 或 `cancel`，返回任务状态。版本过期、重复键内容不同或状态不允许时返回 409。先同步，不另建任务。已发出的绘图请求仍可能计费。停止补图不撤销已采纳的行程。
+- 补充要求会冻结原版本的配图回执。撤回补充时还原匹配的图片，原来未完成的队列恢复为暂停，只有用户继续后才能派发。已发送但无确定回执的请求不自动再次派发。
+
 ### 8.0 站间交通回执
 
 目标站的 `route` 描述从同日上一站到本站的接驳。`legId`、`previousId`、`nextId` 绑定有方向的相邻访问，起终点见 `origin`、`destination`，有出入口时核对 `fromPointId`、`toPointId`。有车票的行程进入上车站，离开时从下车站衔接。若 `entryReference` 或 `exitReference` 为真且对应点 `role=VISITOR`，`precision=forecourt` 表示具名广场，`visitor_centre` 表示游客中心。按集合点标示，至实际入口的步行仍需另计。车站内用餐的 `precision=station_meeting` 只定位到已核实的车站集合点，不能代替餐厅位置、店铺照片或内部走法。未确认的入口、同站换乘提示和示意直线不可冒充路网里程。

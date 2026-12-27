@@ -371,7 +371,7 @@ internal class CloudPlan(val vm:MainViewModel) {
         if(!canSync)return
         if(!ready)launchWork{load()}
         nextDiscovery=0;nextPoll.clear()
-        history.filter{!it.localOnly && (it.active || it.needsResult || it.command!=null)}.forEach{refresh(it.key)}
+        history.filter{!it.localOnly && (it.active || it.needsResult || it.command!=null || it.albumRunning || it.albumReady)}.forEach{refresh(it.key)}
     }
 
     private fun discover(){
@@ -443,9 +443,29 @@ internal class CloudPlan(val vm:MainViewModel) {
                     applyWhenSafe(next,result)
             }
         }
+        val ready=get(key) ?: return
+        if(ready.albumReady && canSync && ready.command==null && ready.retryAt<=System.currentTimeMillis()){
+            val saved=try{client.fetchAlbum(ready)}
+            catch(e:CancellationException){throw e}
+            catch(_:Exception){
+                if(canSync && get(key)==ready)persist(ready.copy(albumFailures=ready.albumFailures+1))
+                null
+            }
+            if(saved!=null && canSync && get(key)==ready){
+                publish(key,saved)
+                val result=if(selected==key)detail else null
+                if(result!=null)resources.accept(saved,result)
+                else launchWork{
+                    val view=client.read(saved)
+                    if(get(key)?.let{it.sameReceipt(saved) && it.resourceTrip==saved.resourceTrip &&
+                        it.albumSaved==saved.albumSaved}==true)resources.accept(saved,view)
+                }
+            }
+        }
         val after=get(key) ?: return
         nextPoll[key]=System.currentTimeMillis()+when{
             after.command!=null -> 2_500L
+            after.acceptsAlbum -> if(after.albumFailures>0)35_000L else 12_000L
             after.status in setOf("paused","waiting") -> 35_000L
             after.status in setOf("stopping","pause_requested") -> 2_000L
             else->4_500L
@@ -465,7 +485,7 @@ internal class CloudPlan(val vm:MainViewModel) {
         // The observer only issues GETs for an accepted active job without
         // a pending command. Cancel just this local wait so a stalled event
         // request cannot delay persisting a pause, amendment or stop.
-        if(observed.accepted && observed.active)inProgress[key]?.cancel()
+        if(observed.accepted && (observed.active || observed.albumRunning))inProgress[key]?.cancel()
         launchWork(onError={warning=it;vm.report(it)}){
             try{
                 lock(key).withLock{

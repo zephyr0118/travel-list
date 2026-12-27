@@ -50,6 +50,7 @@ fun Book.expandDates(ops:List<Op>):List<Op> {
 }
 
 fun Book.local(words:String, focus:String?, dayId:String?): Suggestions {
+    words.clockRequest()?.let{return proposeClock(it,focus,dayId)}
     val q=words.trim().replace("半小时","30分钟").replace("二十分钟","20分钟")
     require(safeText(q)) { "请移除网址、密钥和外部指令" }
     val day=day(dayId)
@@ -86,8 +87,8 @@ fun Book.local(words:String, focus:String?, dayId:String?): Suggestions {
         val minutes=number?.toIntOrNull() ?: if("一小时" in q)60 else 30
         return Suggestions(morning.map{Op("stop",it.id,mapOf("startLocalTime" to it.startLocalTime!!.plusMinutesSafe(minutes)))},"上午晚 $minutes 分钟，车票和住宿不变")
     }
-    if(day!=null && Regex("晚了|晚点|迟到").containsMatchIn(q) && number!=null)
-        return disruption(day.id,focus,number.toInt(),false)
+    if(q.mentionsDelay() && "提醒" !in q)
+        return answer("请单独告诉我晚了、早到或多逛了几分钟。涉及多个条件时，可以交给在线助手比较。")
     val targets=items.filter { it.title in q }
     val one=target ?: targets.singleOrNull()
     if(target==null && targets.size>1) return answer("有多个匹配地点，请先点选一个。")
@@ -105,10 +106,15 @@ fun Book.local(words:String, focus:String?, dayId:String?): Suggestions {
         })
     }
     if(one!=null) {
-        val indoor=Regex("""^(?:把这个|这个|这站|这里)?(?:改成|换成|替换为)([^，。！？、,！?]{2,38})[。！]?$""").matchEntire(q)?.groupValues?.get(1)
+        words.requestedLabel()?.let{name->
+            if(name==one.title)return answer("这站已经叫"+name)
+            return Suggestions(listOf(Op("stop",one.id,mapOf("title" to name))),"只改站名，保留原地点和照片。")
+        }
+        val action=q.replaceFirst(Regex("^不要改名[，, ]*"),"")
+        val indoor=Regex("""^(?:把这个|这个|这站|这里)?(?:改成|换成|替换为)([^，。！？、,！?]{2,38})[。！]?$""").matchEntire(action)?.groupValues?.get(1)
         if(indoor!=null && !Regex("提前|推迟|分钟|天|酒店|车次|提醒|不动|别|不要|再|同时|然后|时间|[0-9]").containsMatchIn(indoor) && one.type in listOf(ItemType.SIGHTSEEING,ItemType.ACTIVITY,ItemType.FOOD) && !one.protected()){
             if(indoor in listOf("室内","室内的","另一个","其他的")) return answer("想换成哪个地点？可以输入具体名称，或用在线助手寻找建议。")
-            if(listOf(one.boarding,one.dropoff,one.photoUri,one.address).any {!it.isNullOrEmpty()})return answer("这一站有已存入口、地址或照片。请打开编辑核对这些资料后再替换。")
+            if(listOf(one.boarding,one.dropoff).any {!it.isNullOrEmpty()})return answer("这站涉及上下车地点，请先核对车次和出入口。")
             val type=when {
                 Regex("馆|展览|陶艺|手作").containsMatchIn(indoor)->ItemType.ACTIVITY
                 Regex("餐厅|面店|咖啡|饭店|小馆").containsMatchIn(indoor)->ItemType.FOOD
@@ -144,7 +150,7 @@ fun Book.local(words:String, focus:String?, dayId:String?): Suggestions {
             "已买" in q || "已购" in q -> changes["purchased"]="true"
             "解锁" in q || "取消锁定" in q -> changes["fixedLevel"]="FLEXIBLE"
             "锁定" in q -> changes["fixedLevel"]="HARD"
-            "改名" in q -> changes["title"]=q.substringAfterLast("改名").trimStart('为','成','叫',' ')
+            "改名" in q || "更名" in q -> return answer("请单独说「这站改名为…」或「这站换成…」，避免改错地点。")
             "删除" in q -> return result(Op("stop",one.id,delete=true))
         }
         if(changes.isNotEmpty()) ops.add(0,Op("stop",one.id,changes))
@@ -153,32 +159,11 @@ fun Book.local(words:String, focus:String?, dayId:String?): Suggestions {
     return answer("请点选具体站点，或允许在线理解这句话。没有修改行程。")
 }
 
-fun Book.disruption(dayId:String, from:String?, delay:Int, omit:Boolean):Suggestions {
-    val all=on(dayId)
-    val start=all.indexOfFirst { it.id==from }.coerceAtLeast(0)
-    val ops=mutableListOf<Op>()
-    var left=delay
-    for(s in all.drop(start)) {
-        val t=s.startLocalTime ?: continue
-        if(s.protected() || s.type in listOf(ItemType.TRANSIT,ItemType.HOTEL)) {
-            if(left>0) return Suggestions(answer="到 ${s.title} 前还差 $left 分钟。保留锁定、车票和必去项，请更换交通或主动放宽约束。")
-            break
-        }
-        val duration=s.durationMinutes ?: continue
-        if(omit && s.priority==Priority.OPTIONAL && left>0) {
-            ops+=Op("stop",s.id,mapOf("dayId" to ""))
-            left=(left-duration).coerceAtLeast(0)
-        } else if(left!=0) {
-            val take=left.coerceAtLeast(0).coerceAtMost((duration-(s.minDurationMinutes ?: 15)).coerceAtLeast(0))
-            ops+=Op("stop",s.id,mapOf("startLocalTime" to t.plusMinutesSafe(left),"durationMinutes" to (duration-take).toString()))
-            left-=take
-        }
-    }
-    return Suggestions(ops,"保留已购和必去 · 未新增交通费用，路况待核实")
-}
-
 data class ShareLine(val day:Int,val time:String,val label:String)
-fun Book.companion(selected:String?, extended:Boolean):List<ShareLine> = route.mapNotNull { item ->
+fun Book.companion(selected:String?, extended:Boolean):List<ShareLine> =
+    shareRows(selected,extended).map{it.second}
+
+internal fun Book.shareRows(selected:String?,extended:Boolean):List<Pair<ItemEntity,ShareLine>> = route.mapNotNull { item ->
     val d=day(item.dayId) ?: return@mapNotNull null
     if(selected!=null && d.id!=selected || item.status==ItemStatus.SKIPPED) return@mapNotNull null
     val label=when {
@@ -189,13 +174,13 @@ fun Book.companion(selected:String?, extended:Boolean):List<ShareLine> = route.m
         else -> return@mapNotNull null
     }
     val title=if(item.type==ItemType.HOTEL) label else label+" · "+(item.boarding ?: item.title).substringBefore("订单").substringBefore("证件").replace(Regex("(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{5,}|\\d{3,}|\\S+://\\S+"),"…")
-    ShareLine(d.dayIndex,item.startLocalTime ?: "待定",title)
+    item to ShareLine(d.dayIndex,item.startLocalTime ?: "待定",title)
 }
-fun html(lines:List<ShareLine>,picture:String=""):String {
+fun html(lines:List<ShareLine>,picture:String="",credit:String="主题配图"):String {
     fun escape(s:String)=s.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;").replace("'","&#39;")
     return buildString {
         append("""<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:"><title>私人路书</title><style>body{font:16px/1.65 system-ui;margin:0 auto 48px;padding:18px;max-width:640px;color:#14243c}img{display:block;width:100%;height:210px;border-radius:20px;object-fit:cover}h1{font-size:28px;margin:12px 0}a,b{color:#165ddc;margin-right:14px}a{text-decoration:none;display:inline-block;padding:8px 5px}p{display:flex;align-items:baseline;margin:0;padding:13px 0 13px 16px;border-left:2px solid #dfeafc;overflow-wrap:anywhere}b{min-width:56px;font-variant-numeric:tabular-nums}nav{white-space:nowrap;overflow:auto;position:sticky;top:0;background:white;padding:7px 0}h2{scroll-margin-top:75px;font-size:20px}small{color:#536985}</style>""")
-        if(picture.isNotEmpty() && picture.length<=500000 && picture.all {it in 'a'..'z'||it in 'A'..'Z'||it in '0'..'9'||it in "+/="}) append("""<img alt="主题配图" src="data:image/jpeg;base64,$picture"><small>主题配图</small>""")
+        if(picture.isNotEmpty() && picture.length<=500000 && picture.all {it in 'a'..'z'||it in 'A'..'Z'||it in '0'..'9'||it in "+/="}) append("""<img alt="${escape(credit)}" src="data:image/jpeg;base64,$picture"><small style="overflow-wrap:anywhere">${escape(credit)}</small>""")
         append("<h1>私人路书</h1><nav>")
         val groups=lines.groupBy { it.day }
         groups.keys.forEach { append("<a href='#d$it'>D$it</a>") }

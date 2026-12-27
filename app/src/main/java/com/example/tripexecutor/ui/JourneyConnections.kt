@@ -20,18 +20,6 @@ import androidx.compose.ui.unit.*
 import com.example.tripexecutor.data.*
 import com.example.tripexecutor.domain.*
 
-internal fun LegTiming.caption(view: ConnectionView, measured: Boolean, from: ItemEntity, to: ItemEntity): String {
-    transferCheck(from, to, view.mode)?.let { return it }
-    val label = when {
-        includesApproach -> "上一段已到站"
-        travel == null && travelBudget != null && travelBudget != gap -> limitLabel ?: view.caption
-        travel == null -> view.caption
-        measured -> "路网约 " + view.caption.substringBefore(" · 缺")
-        else -> "预计 " + shortMinutes(travel)
-    }
-    return listOfNotNull(view.mode?.takeUnless { includesApproach }, label).joinToString(" · ")
-}
-
 private fun LegTiming.detail(): String? = when {
     needsGate -> listOfNotNull(arrival?.let { "约 $it 到" }, "提前量待核").joinToString(" · ")
     arrival != null && target != null && boarding -> "约 $arrival $destinationLabel  ·  $targetLabel $target"
@@ -41,29 +29,30 @@ private fun LegTiming.detail(): String? = when {
 
 @Composable internal fun LegConnection(
     from: ItemEntity, to: ItemEntity, timing: LegTiming, view: ConnectionView,
-    measured: Boolean, directions: String?, edit: Boolean, open: () -> Unit, recheck: Boolean = false,
+    measured: Boolean, proof: LegProof?, edit: Boolean, open: () -> Unit, recheck: Boolean = false,
+    checkedAt: Long = 0L, expired: Boolean = false, loading: Boolean = false,
 ) {
     TraceJourneyPass("connection")
-    val route = timing.caption(view, measured, from, to)
+    val width = journeyWidth().value / LocalDensity.current.fontScale
+    val route = timing.caption(view, measured, from, to, proof, checkedAt, expired,
+        details = width >= 320, showDistance = width >= 355, loading = loading)
     val tint = when {
         timing.conflict -> C.error
         timing.transferCheck(from, to, view.mode) != null -> journeyBlue
         else -> muted
     }
     val hint = if (edit) null else timing.detail()
-    val margin = if (timing.boarding || timing.conflict || (timing.spare ?: 16L) <= 15L) timing.margin else null
     val hasTiming = !edit && timing.boarding && timing.spare != null
-    val text = if (timing.travel == null && !timing.conflict && timing.limitLabel == null) view.caption else route
     Row(Modifier.fillMaxWidth().testTag("leg:" + to.id).heightIn(min = if (edit) 48.dp else 52.dp)
         .clickable(role = Role.Button, onClickLabel = from.title + "到" + to.title + "的交通信息", onClick = open)
         .padding(start = if (edit) 44.dp else 74.dp, end = 6.dp, top = 5.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Icon(legIcon(view.mode), view.mode, Modifier.size(14.dp), tint)
+        Icon(legIcon(view.mode.legName(proof,false)), view.mode.legName(proof,false), Modifier.size(14.dp), tint)
         Space(5)
         Column(Modifier.weight(1f, fill = false)) {
             if (recheck) Text("从「" + (from.dropoff ?: from.title) + "」重新核对交通",
                 color = journeyBlue, fontSize = 12.sp, lineHeight = 16.sp)
-            Text(listOfNotNull(text, margin.takeUnless { hasTiming }).joinToString(" · "),
+            Text(route,
                 color = if(tint == muted) Sub else tint, fontSize = 12.sp, lineHeight = 16.sp,
                 fontWeight = if(timing.conflict) FontWeight.SemiBold else FontWeight.Normal)
             if (hasTiming) {
@@ -73,8 +62,6 @@ private fun LegTiming.detail(): String? = when {
                 Text(hint, fontSize = 12.sp, lineHeight = 17.sp,
                     color = if (timing.conflict) C.error else Sub, style = numberStyle)
             }
-            if (!edit && directions != null) Text(directions, color = Sub, fontSize = 12.sp,
-                lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         Icon(Icons.Outlined.ChevronRight, null, Modifier.size(13.dp), tint)
     }

@@ -1181,11 +1181,12 @@ class CloudDevice70Test {
         screenshot("editable")
         node("draft-stops").performScrollToIndex(0)
         val first=requireNotNull(vm.draft).days.first().items.first()
-        // 8.0 shares the numbered station cards with the live itinerary.
-        // A rail/air card can show just the endpoints, so open its photo by
-        // the actual station title and then verify the editable full title.
+        // Shared station photos can add an artist and licence after the
+        // title. Scope the tap to this station and verify the full editor text.
         val station=hasAnyAncestor(hasTestTag("station:0"))
-        rule.onNode(station and hasContentDescription(first.title) and hasClickAction())
+        val button=station and hasContentDescription(first.title,substring=true) and hasClickAction()
+        rule.waitUntil(8_000){rule.onAllNodes(button).fetchSemanticsNodes().isNotEmpty()}
+        rule.onNode(button)
             .performScrollTo().assertIsDisplayed().performClick()
         rule.onNodeWithText("编辑地点").assertIsDisplayed()
         rule.onNode(hasSetTextAction() and hasText(first.title)).assertExists()

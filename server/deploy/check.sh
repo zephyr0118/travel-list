@@ -59,7 +59,10 @@ warnings = []
 with closing(sqlite3.connect(dbfile.as_uri()+"?mode=ro", uri=True, timeout=6)) as db:
     db.execute("PRAGMA query_only=ON")
     db.execute("BEGIN")
-    for table in ("plans", "turns"):
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    for table in ("plans", "turns", "albums", "art_calls"):
+        if table not in tables and table in ("albums", "art_calls"):
+            continue
         counts = dict(db.execute("SELECT state,count(*) FROM "+table+" GROUP BY state"))
         print(table, counts)
     missing = {"planner", "executor"}
@@ -85,6 +88,14 @@ with closing(sqlite3.connect(dbfile.as_uri()+"?mode=ro", uri=True, timeout=6)) a
             warnings.append(metric)
     done_auth = db.execute("""SELECT count(*) FROM plans WHERE state IN
         ('completed','failed','unknown','cancelled','partial') AND auth IS NOT NULL""").fetchone()[0]
+    if "albums" in tables:
+        done_auth += db.execute("""SELECT count(*) FROM albums WHERE state IN
+            ('done','failed','cancelled') AND auth IS NOT NULL""").fetchone()[0]
+    if "art_calls" in tables:
+        stale = db.execute("SELECT count(*) FROM art_calls WHERE state='sent' AND started<?",
+                           (now - 900,)).fetchone()[0]
+        if stale:
+            warnings.append("image_receipt_pending")
     if done_auth:
         warnings.append("credentials_pending_cleanup")
     free=shutil.disk_usage(base).free

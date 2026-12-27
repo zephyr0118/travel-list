@@ -19,7 +19,7 @@ data class OpenPhoto(
     val cropAllowed: Boolean = false, val redistribution: Boolean = false,
     val legacy: Boolean = false, val proof: String = "", val preview: String = "",
     val shotYear: Int? = null, val type: String = "", val attribution: String = "", val displayScore:Int = 0,
-    val toneHash:Long?=null, val lightAdjustment:Int=0
+    val toneHash:Long?=null, val lightAdjustment:Int=0, val focusX:Float=.5f, val focusY:Float=.5f
 ) {
     internal fun samePicture(other: OpenPhoto): Boolean =
         image == other.image || page == other.page ||

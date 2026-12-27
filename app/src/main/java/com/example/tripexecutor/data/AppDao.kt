@@ -28,7 +28,8 @@ data class DepartureDay(val city:String,val date:String)
 
 /** Minimal local shelf projection. No notes, costs, private media or addresses. */
 data class TripHighlight(val id:String,val title:String,val city:String,val type:ItemType,
-    val sourceType:String?,val canUseCache:Boolean)
+    val sourceType:String?,val canUseCache:Boolean,val latitude:Double?=null,val longitude:Double?=null,
+    val renamedEvidence:String?=null)
 
 /** Read-only profile. Titles and display coordinates only, no tickets, notes or photos. */
 data class FootprintRow(
@@ -39,6 +40,20 @@ data class FootprintRow(
 
 @Dao
 interface AppDao {
+    // Read only the fields needed for an explicitly requested on-device summary.
+    @Query("""SELECT i.dayId AS day, i.arrivedAt AS arrived, i.actualCompletedAt AS finished,
+       COALESCE(i.timezoneId,d.timezoneId,t.defaultTimezoneId) AS zone,
+       CASE WHEN instr(i.sourceType,'｜抵达')>0 THEN
+         substr(i.sourceType, instr(i.sourceType,'｜抵达')+3,16) END AS selection
+       FROM items i JOIN trips t ON i.tripId=t.id JOIN days d ON d.id=i.dayId AND d.tripId=t.id
+       WHERE t.status IN ('IN_PROGRESS','COMPLETED') AND t.archived=0
+       AND COALESCE(t.theme,'')<>'虚构演练' AND COALESCE(i.sourceType,'') NOT LIKE '%示例%'
+       AND COALESCE(i.notes,'') NOT LIKE '河南四日示例路线%'
+       AND i.poolState='SCHEDULED' AND i.status='COMPLETED' AND i.actualCompletedAt IS NOT NULL
+       AND i.type IN ('FOOD','SIGHTSEEING','SHOPPING','ACTIVITY')
+       ORDER BY i.actualCompletedAt DESC LIMIT 360""")
+    suspend fun checkInSignals():List<CheckInSignal>
+
     @Query("""SELECT i.id,i.tripId,i.title,i.dayId,i.type,COALESCE(NULLIF(TRIM(i.city),''),d.primaryCity) AS city,
         i.countryCode,i.latitude,i.longitude,i.datum,d.date,
         (INSTR(COALESCE(i.travelEvidence,''),'"pendingName"')>0) AS unresolved
@@ -101,9 +116,9 @@ interface AppDao {
     }
     @Query("SELECT EXISTS(SELECT 1 FROM revisions WHERE tripId=:id AND (:assistant=0 OR assistant=1))")
     fun canUndo(id:String,assistant:Boolean): Flow<Boolean>
-    @Query("SELECT seq,tripId,assistant,substr(changes,1,65536) AS changes FROM revisions WHERE tripId=:id ORDER BY seq")
-    suspend fun revisionHeads(id:String):List<Revision>
-    @Transaction suspend fun historyForTrip(id:String):List<Revision> = revisionHeads(id).map { r->
+    @Query("SELECT seq,tripId,assistant,substr(changes,1,65536) AS changes FROM revisions WHERE tripId=:id AND seq>:after ORDER BY seq")
+    suspend fun revisionHeads(id:String,after:Long):List<Revision>
+    @Transaction suspend fun historyForTrip(id:String,after:Long=Long.MIN_VALUE):List<Revision> = revisionHeads(id,after).map { r->
         r.copy(changes=wholeField(r.changes){readRevisionPiece(r.seq,it)})
     }
 
@@ -115,6 +130,23 @@ interface AppDao {
         transit: List<TransitDetailEntity>, rates: List<ExchangeRateEntity>,
         routes: List<RouteCacheEntity>, notes: List<Notebook>, revisions: List<Revision>
     )
+    @Query("SELECT seq,createdAt,label,departure FROM plan_versions WHERE tripId=:id ORDER BY departure DESC,seq DESC")
+    fun planVersions(id:String):Flow<List<PlanStamp>>
+    @Query("SELECT EXISTS(SELECT 1 FROM plan_versions WHERE tripId=:id AND departure=1)")
+    suspend fun hasDeparture(id:String):Boolean
+    @Query("SELECT fingerprint FROM plan_versions WHERE tripId=:id ORDER BY seq DESC LIMIT 1")
+    suspend fun lastFingerprint(id:String):String?
+    @androidx.room.Insert suspend fun saveVersion(version:PlanVersion)
+    @Query("DELETE FROM plan_versions WHERE tripId=:id AND departure=0 AND seq NOT IN (SELECT seq FROM plan_versions WHERE tripId=:id AND departure=0 ORDER BY seq DESC LIMIT 25)")
+    suspend fun trimVersions(id:String)
+    @Query("SELECT seq,tripId,createdAt,label,departure,fingerprint,substr(payload,1,65536) AS payload FROM plan_versions WHERE tripId=:id AND (:seq IS NULL OR seq=:seq) ORDER BY seq")
+    suspend fun versionHeads(id:String,seq:Long?):List<PlanVersion>
+    @Query("SELECT substr(payload,:first,65536) FROM plan_versions WHERE seq=:seq")
+    suspend fun readVersionPiece(seq:Long,first:Int):String?
+    @Transaction suspend fun versions(id:String,seq:Long?):List<PlanVersion> = versionHeads(id,seq).map { r->
+        r.copy(payload=wholeField(r.payload){readVersionPiece(r.seq,it)})
+    }
+
     @Upsert suspend fun saveRevision(value: Revision)
     @Delete suspend fun removeRevision(value: Revision)
     @Query("DELETE FROM revisions WHERE tripId=:id AND seq NOT IN (SELECT seq FROM revisions WHERE tripId=:id ORDER BY seq DESC LIMIT 25)")
@@ -143,11 +175,15 @@ interface AppDao {
 
     @Query("SELECT * FROM items WHERE tripId=:tripId ORDER BY sortOrder") fun observeTripItems(tripId: String): Flow<List<ItemEntity>>
     @Query("SELECT * FROM items WHERE dayId=:dayId ORDER BY CASE WHEN startLocalTime IS NULL THEN 1 ELSE 0 END, sortOrder") fun observeDayItems(dayId: String): Flow<List<ItemEntity>>
-    @Query("""SELECT i.id,i.title,COALESCE(NULLIF(TRIM(i.city),''),d.primaryCity) AS city,i.type,i.sourceType,
+    @Query("""SELECT i.id,i.title,COALESCE(NULLIF(TRIM(i.city),''),d.primaryCity) AS city,i.type,i.sourceType,i.latitude,i.longitude,
+        CASE WHEN INSTR(i.travelEvidence,'"displayName"')>0 THEN i.travelEvidence ELSE NULL END AS renamedEvidence,
         (i.sourceVisit IS NULL AND (i.sourceType IS NOT NULL OR COALESCE(i.sourceText,'')='')) AS canUseCache
         FROM days d JOIN items i ON i.dayId=d.id AND i.tripId=d.tripId
         WHERE d.tripId=:tripId AND i.type IN ('SIGHTSEEING','ACTIVITY') AND i.status!='SKIPPED'
-          AND i.latitude IS NULL AND i.longitude IS NULL
+          AND ((i.latitude IS NULL AND i.longitude IS NULL) OR
+              (i.datum='WGS84' AND i.latitude IS NOT NULL AND i.longitude IS NOT NULL AND
+               INSTR(COALESCE(i.travelEvidence,''),'"cloudVisit"')>0 AND
+               (i.sourceType='ALONG' OR i.sourceType='导入｜ALONG' OR i.sourceType LIKE 'ALONG｜抵达%' OR i.sourceType LIKE '导入｜ALONG｜抵达%')))
           AND COALESCE(NULLIF(TRIM(i.city),''),d.primaryCity,'')!=''
           AND COALESCE(i.sourceType,'') NOT LIKE '手动落点%'
           AND INSTR(COALESCE(i.travelEvidence,''),'"pendingName"')=0

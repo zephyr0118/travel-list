@@ -80,7 +80,7 @@ internal fun StationView.icon():ImageVector = when(kind) {
 }
 
 @Composable internal fun StationPhoto(s:ItemEntity,t:TripEntity,city:String?,model:StationView,
-    modifier:Modifier=Modifier,radius:Int=16,frame:Dp=2.dp) {
+    modifier:Modifier=Modifier,radius:Int=16,frame:Dp=2.dp,preview:Photo?=null) {
     val context=LocalContext.current.applicationContext
     val ticket=model.face==StopFace.TICKET
     // Notes are drawn separately. With no city, guide or attachment source
@@ -103,15 +103,17 @@ internal fun StationView.icon():ImageVector = when(kind) {
         }
         mutableStateOf(bundled?.let{Album.peek("$it-false")?.asImageBitmap()})
     }
+    val artwork=if(canLoad && !pending && s.attachments().isEmpty())preview ?: s.illustration(t,city) else null
+    var loadedUri by remember(s.id,s.photoUri,s.title,s.latitude,s.longitude){mutableStateOf<String?>(null)}
     if(canLoad) LaunchedEffect(s,t,city,revision) {
         val options=withContext(Dispatchers.IO) {
             val notes=s.attachments().toSet()
-            s.loadGallery(context,t,city).filter { it.specific && it.uri !in notes }
+            s.loadGallery(context,t,city).filter { (it.specific || s.photoUri==it.uri) && it.uri !in notes }
         }
         var loaded:ImageBitmap?=null
         for(option in options) {
             loaded=Album.load(context,s.art(t),false,option.uri)?.asImageBitmap()
-            if(loaded!=null)break
+            if(loaded!=null){loadedUri=option.uri;break}
         }
         photo=loaded
     }
@@ -119,9 +121,14 @@ internal fun StationView.icon():ImageVector = when(kind) {
     Box(modifier.size(60.dp).shadow(4.dp,shape,ambientColor=Color.Black.copy(.32f),spotColor=Color.Black.copy(.16f))
         .background(paper,shape).padding(frame).clip(shape)
         .background(if(ticket && paper==Color.White) Color(0xffe8e1fd) else Tint),contentAlignment=Alignment.Center) {
-        photo?.let { Image(it,s.title,Modifier.matchParentSize().testTag("station-image:" + s.id),
-            contentScale = ContentScale.Crop) }
-            ?: Icon(model.icon(),s.title,Modifier.size(20.dp),if(ticket || model.face==StopFace.NOTE) coal else Sub)
+        val pixel=photo
+        if(pixel!=null){
+            Image(pixel,s.title,Modifier.matchParentSize().testTag("station-image:" + s.id),
+                contentScale=ContentScale.Crop,alignment=PhotoFraming.alignment(loadedUri))
+            if(loadedUri?.isIllustration()==true)IllustrationMark()
+        }else if(artwork!=null && (!artwork.uri.isIllustration() || androidx.compose.ui.platform.LocalDensity.current.fontScale<=1.15f))
+            RealImage(artwork.uri,artwork.label,Modifier.matchParentSize().testTag("station-image:"+s.id))
+        else Icon(model.icon(),s.title,Modifier.size(20.dp),if(ticket || model.face==StopFace.NOTE) coal else Sub)
     }
 }
 
@@ -130,7 +137,7 @@ internal fun StationView.icon():ImageVector = when(kind) {
     s: ItemEntity, t: TripEntity, d: DayEntity, n: Int, active: Boolean,
     open: () -> Unit, time: () -> Unit, more: (() -> Unit)? = null,
     openPhotos: ((List<String>,Int) -> Unit)? = null, context: StopContext = StopContext(),
-    returnedPhoto: String? = null,
+    returnedPhoto: String? = null, preview:Photo?=null,
 ) {
     TraceJourneyPass("card")
     val model = remember(s, n, d, t.defaultTimezoneId) {
@@ -165,15 +172,15 @@ internal fun StationView.icon():ImageVector = when(kind) {
     }
     Box(Modifier.fillMaxWidth().testTag("station:" + s.id)) {
         Box(Modifier.matchParentSize().clearAndSetSemantics { }.then(click))
-        StationContents(s,t,d,model,photos,active,zone,click,time,openPhotos,returnedPhoto,extra,anchor,copy)
+        StationContents(s,t,d,model,photos,active,zone,click,time,openPhotos,returnedPhoto,extra,anchor,copy,preview)
     }
 }
 
 @Composable private fun StationContents(s:ItemEntity,t:TripEntity,d:DayEntity,model:StationView,
     photos:List<String>,active:Boolean,zone:String?,modifier:Modifier,time:()->Unit,openPhotos:((List<String>,Int)->Unit)?,
-    returnedPhoto:String?,extra:List<String>,anchor:String?,copy:StopCopy) {
+    returnedPhoto:String?,extra:List<String>,anchor:String?,copy:StopCopy,preview:Photo?) {
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Top) {
-        Box(modifier) { StationPhoto(s,t,s.city ?: d.primaryCity,model) }
+        Box(modifier) { StationPhoto(s,t,s.city ?: d.primaryCity,model,preview=preview) }
         Space(6)
         Column(Modifier.weight(1f)) {
             Column(Modifier.fillMaxWidth().then(if(model.face==StopFace.TICKET) Modifier else modifier).heightIn(min=48.dp).padding(start=8.dp,end=8.dp,top=1.dp,bottom=2.5.dp)){

@@ -616,6 +616,27 @@ class Workflow(unittest.TestCase):
         self.assertNotIn("photos", meal)
         self.assertIn("楼内", meal["locationNote"])
 
+    def test_hotel_meals_can_reuse_one_confirmed_stay_across_midnight_without_a_new_lookup(self):
+        body = itinerary()
+        stay, meal = body["days"][0]["items"]
+        stay.update(type="HOTEL", title="江南江畔旅宿")
+        meal.update(title=stay["title"], notes="酒店内饮早茶")
+        body["days"][1]["items"] = [dict(meal, startTime="08:15", notes="在酒店内早餐")]
+        original = self.atlas.place
+        calls = []
+        def record(title, *args, **kwargs):
+            calls.append(kwargs["kind"])
+            return original(title, *args, **kwargs)
+        self.atlas.place = record
+        self.gateway.replies = [reply(body)]
+        self.run_queue()
+        one, two = self.result()["plan"]["days"]
+        self.assertNotIn("FOOD", calls)
+        for row in (one["items"][1], two["items"][0]):
+            self.assertEqual((one["items"][0]["point"]["id"],"building"),
+                             (row["point"]["id"], row["point"]["precision"]))
+            self.assertFalse(any(k in row for k in ("facts","photos","route")))
+
     def test_lodging_anchor_is_not_confirmation_of_a_separate_restaurant(self):
         from travel.workflow import lodging_anchor
         hotel = dict(type="HOTEL", title="江边园林酒店(古城店)", point={"id":"h"})

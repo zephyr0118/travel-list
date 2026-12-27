@@ -65,6 +65,9 @@ internal fun Book.transferChange(revised:Book,change:Delta):String?{
     val time=original.approach?.let{"原估算 "+it+" 分钟"} ?: "原接驳"
     return when{
         next==null->"已是当天首站，"+time+"不再适用。请预留从住处出发的时间。"
+        next.id==old?.id && original.timeSensitiveLeg() && original.sameEndpoint(updated) &&
+            old!=null && next.sameEndpoint(old) && !sameDeparture(old,revised,next)->
+            "出发时刻有变化，"+time+"不再适用。请核对班次和路况。"
         next.id!=old?.id->"现在从「"+next.title+"」出发，"+time+"不再适用。新路程待核对，请预留交通时间。"
         else->"起点或终点有变化，"+time+"不再适用。新路程待核对，请预留交通时间。"
     }
@@ -116,11 +119,12 @@ internal fun Book.transferChange(revised:Book,change:Delta):String?{
                     }
                     Gap(13)
                 }
-                if(r.ai && r.changes.any(Delta::movesToPool))Caption("待安排里的站点仍保留照片和备注。关联调整需一起确认，之后可撤销。")
+                if(r.ai && r.changes.any{it.movesToPool() || it.preservesOriginal()})Caption("待安排里的站点仍保留照片和备注。关联调整需一起确认，之后可撤销。")
                 else if(r.changes.size>1)Caption(if(r.coupled) "关联的日期或时段需要一起采纳" else "还未写入 · 取消勾选即可保留原安排")
                 val reminders=r.note.lineSequence().filter{it.isNotBlank() && it !in issues && it!=protection}
                     .distinct().joinToString("\n")
                 if(reminders.isNotBlank())Caption(reminders)
+                RouteChanges(vm,r,revised,chosen.size==r.changes.size)
                 issues.forEach { Caption(it,C.error) }
                 if(protection!=null)Caption(protection,C.error)
                 if(issues.isNotEmpty() && r.ai && protection==null && !r.readOnly){
@@ -198,6 +202,11 @@ internal fun Book.transferChange(revised:Book,change:Delta):String?{
                                         }
                                     }
                                 }
+                            } else if(old!=null && new!=null && old.title!=new.title && old.sameEndpoint(new)) {
+                                Caption("只改站名")
+                                Head(old.title,16,Sub)
+                                Gap(6)
+                                Head(new.title,18)
                             } else if(old!=null && new!=null && old.photoUri==new.photoUri && old.art(r.book.trip)==new.art(r.book.trip)) {
                                 // A shared theme image cannot tell two different places apart.
                                 Caption("原计划")
@@ -244,7 +253,7 @@ internal fun Book.transferChange(revised:Book,change:Delta):String?{
                             }
                             lines.filterNot {it.startsWith("顺序 ") || it.startsWith("坐标系") || (it.startsWith("私人备注") && new?.notes?.startsWith("原计划（")==true) || (old!=null && new!=null && it.startsWith("停留分钟")) || it.startsWith("纬度")||it.startsWith("经度")||it.startsWith("datum ")||it.startsWith("名称 ")||it.startsWith("类别 ")}.forEach { Caption(it,Ink) }
                             if(old!=null && new!=null && old.type!=new.type) Caption("${types[old.type]} → ${types[new.type]}")
-                            if(old!=null && new!=null && old.title!=new.title && old.latitude==null) Caption("新地点的地址与入口需要核实",C.error)
+                            if(old!=null && new!=null && old.title!=new.title && old.latitude==null && !old.sameEndpoint(new)) Caption("新地点的地址与入口需要核实",C.error)
                             if(new?.notes?.startsWith("原计划（")==true && old?.notes!=new.notes) Caption("原备注会保留在旧地点名下")
                             if(old?.latitude!=new?.latitude || old?.longitude!=new?.longitude)Caption(if(new?.latitude==null)"原坐标将移除，需重新确认位置" else "将更新地图坐标",C.error)
                         }
@@ -257,8 +266,9 @@ internal fun Book.transferChange(revised:Book,change:Delta):String?{
             TripCapsule("放弃",null,Modifier.weight(1f,fill=false),enabled=!vm.saving){if(r.ai)vm.studio.decision("已拒绝"); vm.back()}
             val single=r.changes.singleOrNull()
             val to=single?.after?.str("title")?.takeIf {it.length<=9 && single.before?.str("title")!=it && single.before!=null}
+            val rename=single!=null && to!=null && r.book.stop(single.id)?.sameEndpoint(revised.stop(single.id))==true
             Space(12)
-            TripCapsule(if(r.readOnly || protection!=null)"仅供预览" else if(to!=null)"换成$to" else if(single?.after==null && single!=null)"确认删除" else "确认调整",null,Modifier.weight(2f),black=true,enabled=!r.readOnly && protection==null && !vm.saving && selected.isNotEmpty() && (!r.ai || issues.isEmpty())){vm.applyReview(r,selected.toSet())}
+            TripCapsule(if(r.readOnly || protection!=null)"仅供预览" else if(rename)"确认改名" else if(to!=null)"换成$to" else if(single?.after==null && single!=null)"确认删除" else "确认调整",null,Modifier.weight(2f),black=true,enabled=!r.readOnly && protection==null && !vm.saving && selected.isNotEmpty() && (!r.ai || issues.isEmpty())){vm.applyReview(r,selected.toSet())}
         }
     }
 }
@@ -271,24 +281,27 @@ internal fun Book.transferChange(revised:Book,change:Delta):String?{
         Caption("从 ${b.stop(vm.focus)?.title ?: "当天第一站"} 开始")
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup(),
             horizontalArrangement=Arrangement.spacedBy(15.dp)){
-            listOf(15,30,45,60).forEach{m->AiTab("$m 分",delay==m.toString()){delay=m.toString()}}
+            listOf(10,15,30,35,45,60).forEach{m->AiTab("$m 分",delay==m.toString()){delay=m.toString()}}
         }
         var more by rememberSaveable {mutableStateOf(false)}
-        val best=runCatching {b.disruption(d.id,vm.focus,delay.toInt(),false)}.getOrNull()
+        val best=remember(b,d.id,vm.focus,delay){delay.toIntOrNull()?.let{b.disruption(d.id,vm.focus,it,false)}}
         if(best!=null) {
-            if(best.changes.isEmpty()) Caption(best.answer,C.error)
-            else AiFrame(open={vm.change(b,best.changes,true)}){
+            if(best.changes.isEmpty()) Caption(best.answer,if("不变" in best.answer || "自由时间" in best.answer)Sub else C.error)
+            else AiFrame(open={vm.previewAdjustment(b,best)}){
                 Row(verticalAlignment=Alignment.CenterVertically){
                     Icon(JourneyIcons.route,null,tint=coal,modifier=Modifier.size(21.dp))
                     Space(10)
-                    Box(Modifier.weight(1f)){Head("缩短停留，尽量不删地点",16)}
+                    Box(Modifier.weight(1f)){Head(if("缩短" in best.answer)"保留地点，缩短部分停留" else "只顺延受影响的时段",16)}
                     Icon(Icons.Rounded.ChevronRight,null,Modifier.size(18.dp),tint=muted)
                 }
                 Gap(9)
                 Caption(best.answer)
             }
         }
-        Action(if(more)"收起" else "其他时长和方案"){more=!more}
+        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween,modifier=Modifier.fillMaxWidth()){
+            Action(if(more)"收起" else "其他时长和方案"){more=!more}
+            Action("改程历史"){vm.go("改程历史")}
+        }
         if(!more)return@Sheet
         AiField(delay,"晚了几分钟，提前用负数"){delay=it}
         Menu("按坐标减少折返","只交换可移动站点的时段。按直线邻近比较，未查询道路。") {
@@ -300,13 +313,10 @@ internal fun Book.transferChange(revised:Book,change:Delta):String?{
             }
             if(changes.isEmpty()) vm.report("没有可优化的坐标组合") else vm.change(b,changes,true)
         }
-        for(omit in listOf(true)) {
-            val result=runCatching { b.disruption(d.id,vm.focus,delay.toInt(),omit) }.getOrNull()
-            Menu(if(omit) "先把可舍弃项放回待排" else "保留地点，缩短停留",result?.let { "${it.changes.size} 项变化 · ${it.answer}" } ?: "请核对时间，跨日请手动选日期") {
-                if(result!=null && result.changes.isNotEmpty()) vm.change(b,result.changes,true)
-                else vm.report("没有可直接采纳的调整")
-            }
-        }
+        val alternate=remember(b,d.id,vm.focus,delay){delay.toIntOrNull()?.let{b.disruption(d.id,vm.focus,it,true)}}
+        if(alternate!=null && alternate.changes.isNotEmpty() && alternate.changes!=best?.changes)
+            Menu("优先压缩可选地点",alternate.answer){vm.previewAdjustment(b,alternate)}
+        if(delay.toIntOrNull()==null)Caption("请填写分钟数，提前可用负数。",C.error)
         AiSection("问沿途 AI")
         listOf("下雨，改去室内，保留票和酒店","轮渡停航，找陆路替代，标注待核费用","长辈累了，减少步行，加午休").forEach { q -> Menu(q,"带入助手，确认后再发送"){vm.words=q;vm.openAssistant(vm.focus,"当天")} }
     }

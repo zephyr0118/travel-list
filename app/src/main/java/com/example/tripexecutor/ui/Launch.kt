@@ -238,7 +238,7 @@ internal fun aiComposerHint(
     station->"想问这一站，还是调整停留时间？"
     inTrip->"想改哪一段，或问问沿途？"
     history->"继续聊，或说说想改哪里"
-    else->"想去哪里，打算玩几天？"
+    else->"想去哪里，或贴一篇攻略"
 }
 
 private fun stationIdeaIcon(type:ItemType,index:Int):ImageVector=when{
@@ -344,7 +344,7 @@ internal fun messageRows(turns:List<Exchange>,jobs:List<CloudJob>)=
         s.input=listOf(s.input.trimEnd(),value).filter{it.isNotBlank()}.joinToString("\n")
         if(submit)s.ask()
     }
-    Column(Modifier.fillMaxSize().background(if(timeline.isEmpty())aiBackdrop else paper)){
+    Column(Modifier.fillMaxSize().background(paper)){
         if(!compact && contextHeader){
             Row(Modifier.fillMaxWidth().padding(start=20.dp,end=20.dp,top=3.dp,bottom=4.dp),
                 verticalAlignment=Alignment.CenterVertically){
@@ -403,17 +403,17 @@ internal fun messageRows(turns:List<Exchange>,jobs:List<CloudJob>)=
                     Icon(JourneyIcons.assistant,null,Modifier.size(32.dp),tint=cyanLine)
                     Gap(16)
                 }
-                Head(if(stop!=null)"想多了解这一站？" else if(scope!=null)"一起看看怎么走" else "说说你想要的旅行",23)
+                Head(if(stop!=null)"想多了解这一站？" else if(scope!=null)"这趟旅行想改哪里？" else "想去哪，玩几天？",23)
                 Gap(8)
                 Caption(when{
                     stop!=null->"可以问路线、开放时间或附近的好去处。"
                     scope!=null->"查路线、调整时间，或找个顺路的去处。"
-                    else->"从一个想法、一篇攻略或几张截图开始。"
+                    else->"也可以带上攻略链接、截图或车票。"
                 })
                 Gap(18)
                 val ideas=when{
                     stop!=null -> stop.visitIdeas()
-                    scope!=null->listOf("今天最紧的一段在哪里？","如果下雨，有哪些室内替代？","少走路版怎么安排？","午饭选一家顺路的，先别改")
+                    scope!=null->listOf("今天最紧的一段在哪里？","如果下雨，有哪些室内替代？","第二天少走一点，酒店别动","午饭选一家顺路的，先别改")
                     else->listOf("想看雪，什么时候出发好？","和长辈去看园林，帮我安排三天")
                 }
                 if(!composerBusy && !typing)ideas.forEachIndexed{index,q->
@@ -465,7 +465,7 @@ internal fun messageRows(turns:List<Exchange>,jobs:List<CloudJob>)=
                         bmp?.let{Image(it.asImageBitmap(),"AI 生成作品",Modifier.fillMaxWidth().aspectRatio(it.width.toFloat()/it.height).clip(Curve),contentScale=ContentScale.Fit)}
                         Caption("AI 创作 · 仅作氛围参考",Blue)
                         Action("保存原图"){pictureToSave=image;saveArt.launch("沿途-AI创作-${t.at}.png")}
-                        Action("分享图片"){app.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("image/*").putExtra(Intent.EXTRA_STREAM,Uri.parse(image)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),"分享 AI 创作"))}
+                        Action("分享图片"){vm.shareIllustration(image)}
                         if(scope?.trip?.coverValue==image)Caption("当前封面 · 在日程可撤销上次操作") else if(scope!=null)Action("设为封面"){vm.change(scope,listOf(Op("trip",scope.trip.id,mapOf("coverType" to "PHOTO","coverValue" to image))),true)}
                     }
                     if(!composerBusy && t.state !in listOf("已回答","已生成") && t.state!=t.task?.state?.label)Caption(t.state)

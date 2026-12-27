@@ -26,7 +26,7 @@ FIELD = """
 从最晚必须到的地点倒推。游客中心、接驳站、入口、验票处、主要看点可能相距很远，进和出可能走不同的路。把首末段、候车、取行李和找站台的时间留在日程里。发车不确定时给改走或放弃的判断点。"""
 
 RESEARCH = """
-能独立判断的资料尽量一次并列提问，如首末接驳、跨城候选、时间窗、预报。地图用于消除影响决策的疑问，系统成稿后会定位各站、核对连续路段并反馈时间冲突。先选候选，再把独立查询放进同一次工具返回，不必查一段等一次。提前精查赶车、跨区、偏远或影响取舍的难点，普通短途由系统核对，不重复查相同事实。"""
+能独立判断的资料尽量一次并列提问，如首末接驳、跨城候选、时间窗、预报。地图用于消除影响决策的疑问，系统成稿后会定位各站、核对连续路段并反馈时间冲突。先选候选，再把独立查询放进同一次工具返回，不必查一段等一次。去回程或连续几段如不互相依赖，合为一批。先解决难点，不要逐站逐轮补齐短途；天气、住宿、末班等重要依据有了就写。提前精查赶车、跨区、偏远或影响取舍的难点，普通短途由系统核对，不重复查相同事实。"""
 WEB_NOTES = """
 网页全文不会跨轮保留。适合时把网页查证集中在取舍清晰后，查完直接写成稿。若查完网页还要调用其他工具，把值得保留的公开事实写到同批任意一次的 refs，各条给本轮返回的原网址 url 和一句含适用日期的 fact。其余一律填 []。不记录个人信息、搜索过程或分析。"""
 
@@ -56,7 +56,7 @@ FUNCTIONS = [
            dict(city="string", name="string", minutes="integer")),
 ]
 ENHANCED = """\n按真实接驳做取舍。查影响行程的路线时，origin 用实际出口，destination 用下一站入口的完整公开名称，公交或地铁用 transit。普通公交换乘放在下一站的 approachMode 和简洁提示中，保留站间时间，避免再拆成多条重复的候车项目。如果当天从地铁站出发，第一站用同名 BUFFER，startTime 为出发时刻，durationMinutes 为 0，把地铁接驳作为下一站 approachMode=transit。公交结果是查询时参考，未保证将来有车。总耗时已包含走到站和换乘，不叠加分段。transitFare 为整段参考票价，CNY 的 minor 是分。不要补写未经验证的米数、票价、班次、开放时间和出口。
-景区、车站、航站楼用地图可查的正式全名。内部时间含入园到出口。站内寄存、取件或用餐用车站作定位，柜台原名和找法写 notes，给站内移动留足时间。明确在住店楼内用餐也用住宿全名定位，餐厅名和楼层写 notes。独立门店一律单独定位。"""
+景区、车站、航站楼用地图可查的正式全名。游览时 title 写景区主体，实际进出点分别用 entryName 和 exitName，别用游客中心或单个门代替整片景区。内部时间含入园到出口。站内寄存、取件或用餐用车站作定位，柜台原名和找法写 notes，给站内移动留足时间。明确在住店楼内用餐也用住宿全名定位，餐厅名和楼层写 notes。独立门店一律单独定位。"""
 
 EXPANDED_ROUTE = schema("route", "查公开门点、车站或地点间路网。city 填起点城市，destinationCity 填终点城市。mode 选 walk、drive、bike、transit、taxi。打车优先独立出租车估计，缺失时按驾车估计且等车另计。公交仅供参考，已知出发日期和时刻时 departure 填起点当地 YYYY-MM-DD HH:mm，否则空串。",
                         dict(city="string", origin="string",destinationCity="string",destination="string",
@@ -183,6 +183,8 @@ def make_request(payload, ctx, step):
                 instructions += EVIDENCE
             paused = research.paused_groups(ctx)
             functions = [v for v in available(features) if research.group(v["name"]) not in paused]
+            if features.get("maps"):
+                functions = [research.route_set(f) if f["name"] == "route" else f for f in functions]
             if "map" in paused:
                 instructions += "\n反复查地图没有更多本地资料，用现有证据做决定并说明缺口。"
             if functions and payload.get("search"):

@@ -11,7 +11,7 @@ fun Book.at(s:ItemEntity):ZonedDateTime? {
 }
 
 fun Book.gapTo(a:ItemEntity,z:ItemEntity):Long? {
-    val duration=a.durationMinutes ?: return null
+    val duration=(a.durationMinutes ?: return null)+departureOffset(a)
     val from=at(a)
     val to=at(z)
     if(from!=null && to!=null) return Duration.between(from,to).toMinutes()-duration

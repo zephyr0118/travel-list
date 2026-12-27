@@ -11,6 +11,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
@@ -106,6 +108,33 @@ internal fun CloudResult.withWeatherCredit():String {
     return guide+"\n\n"+weather.joinToString("\n"){it.place+" · 天气资料（"+it.stamp+" 当地时间）  "+it.attribution}
 }
 
+/** Compact only known first-party attribution links. Extra supplier credits
+ * stay verbatim. The expanded forecast and all exports retain the full URL. */
+internal fun List<String>.weatherAttributionLink():String?=when(this){
+    listOf("和风天气","https://developer.qweather.com/attribution.html"),
+    listOf("和风天气","https://www.qweather.com/"),
+    listOf("Open-Meteo","https://open-meteo.com/")->last()
+    else->null
+}
+
+@Composable private fun WeatherCredit(sources:List<String>,expanded:Boolean){
+    val url=sources.weatherAttributionLink()
+    if(url!=null){
+        val handler=LocalUriHandler.current
+        val context=LocalContext.current
+        Row(Modifier.heightIn(min=48.dp).clickable(role=Role.Button,onClickLabel="用浏览器查看天气数据来源"){
+            try{handler.openUri(url)}
+            catch(_:Exception){android.widget.Toast.makeText(context,"暂时无法打开该来源",android.widget.Toast.LENGTH_SHORT).show()}
+        },verticalAlignment=Alignment.CenterVertically){
+            Text("数据来自 "+sources.first(),fontSize=13.sp,lineHeight=19.sp,color=Blue,modifier=Modifier.weight(1f,false))
+            Space(4)
+            Icon(Icons.Outlined.OpenInNew,null,Modifier.size(14.dp),Blue)
+        }
+        if(!expanded)return
+    }
+    SelectionContainer { Text(sources.joinToString(" · "),fontSize=13.sp,lineHeight=19.sp,color=Sub) }
+}
+
 @Composable internal fun WeatherPanel(forecasts:List<WeatherSnapshot>){
     if (forecasts.isEmpty()) return
     val now by produceState(Instant.now().epochSecond){
@@ -144,8 +173,7 @@ internal fun CloudResult.withWeatherCredit():String {
             Caption(if(shown.size>1)"查看全部 "+shown.size+" 条逐日预报" else forecasts.first().stamp+"  当地时间")
         }
         if(expired)Caption("资料已过更新期，出发前请重新核对。",C.error)
-        Gap(6)
-        SelectionContainer { Text(sources.joinToString(" · "),fontSize=13.sp,lineHeight=19.sp,color=Sub) }
-        Gap(7)
+        WeatherCredit(sources,details)
+        Gap(3)
     }
 }

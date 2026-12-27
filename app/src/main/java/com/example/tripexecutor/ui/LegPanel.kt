@@ -34,9 +34,10 @@ import java.time.*
 import kotlinx.coroutines.*
 
 internal fun legIcon(name:String?):ImageVector = when(name){
-    "步行"->JourneyIcons.walk
+    "步行","楼内步行"->JourneyIcons.walk
     "骑行"->JourneyIcons.bike
-    "公交","公共交通"->JourneyIcons.bus
+    "公交","公共交通","公交转地铁","地铁转公交","公交与地铁"->JourneyIcons.bus
+    "地铁"->JourneyIcons.train
     "驾车"->JourneyIcons.car
     "打车"->JourneyIcons.taxi
     else->Icons.Outlined.Schedule
@@ -47,22 +48,26 @@ internal fun legIcon(name:String?):ImageVector = when(name){
     val recheck = b.skippedOrigin(to)
     val route = if (recheck) null else rememberLeg(vm, from, to, from.city ?: d.primaryCity,
         to.city ?: d.primaryCity, b)?.takeIf { it.isNetworkRoute }
-    val view = remember(from, to, d, route, b.trip.defaultTimezoneId, recheck) {
-        b.connectionView(from, to, route?.mode, route?.distanceMeters, route?.durationMinutes)
+    val proof=if(recheck)null else rememberMeasured(vm,from,to,b)?.proof
+    val outdated=proof?.let{rememberReceiptExpired(it.validUntil)}==true
+    val mode=route?.mode ?: if(recheck)null else rememberReceiptMode(vm,b,from,to)
+    val view = remember(from,to,d,route,b.trip.defaultTimezoneId,recheck,mode) {
+        b.connectionView(from,to,mode,route?.distanceMeters,route?.durationMinutes)
     }
-    val proof = if (edit || recheck) null else rememberMeasured(vm,from,to,b)?.proof
-    val outdated = proof?.let{rememberReceiptExpired(it.validUntil)}==true
-    val directions = when{
-        edit || recheck -> null
-        proof?.carTime==true || proof==null && route?.mode=="驾车" && to.arrival().startsWith("打车") -> "按驾车估算，不含等车"
-        proof!=null -> proof.short
-        else -> rememberPassage(vm,from,to,d)?.title
+    val timing=remember(from,to,d,route,b.trip.defaultTimezoneId,recheck){
+        b.legTiming(from,to,route?.durationMinutes ?: b.plannedApproach(to))
     }
-    val timing = remember(from, to, d, route, b.trip.defaultTimezoneId, recheck) {
-        b.legTiming(from, to, route?.durationMinutes ?: b.plannedApproach(to))
-    }
-    LegConnection(from, to, timing, view, route != null,
-        if(outdated)"已过期 · "+directions.orEmpty() else directions, edit, open, recheck)
+    LegConnection(from,to,timing,view,route!=null,proof,edit,open,recheck,route?.checkedAt ?: 0L,outdated,
+        !recheck && route==null && vm.cloud.resources.readingRoute(to))
+}
+
+@Composable internal fun PreviewLeg(vm:MainViewModel,book:Book,to:ItemEntity){
+    val from=remember(book,to){book.departureFor(to)} ?: return
+    val day=book.day(to.dayId) ?: return
+    if(!hasLegEntry(vm,book,from,to))return
+    var open by rememberSaveable(from.id,to.id){mutableStateOf(false)}
+    LegRow(vm,book,day,from,to,false){open=true}
+    if(open)LegPanel(vm,book,from,to){open=false}
 }
 
 private val legModes = listOf("步行","骑行","打车","驾车","公交")
@@ -188,9 +193,9 @@ internal fun initialLegSelection(initialMode:String?,saved:String?):String? =
     val active=known[mode]
     // Keep a planner's mode-neutral estimate until a particular route is selected.
     // Opening the sheet alone must not reinterpret it as a walking estimate.
-    val usePlan = selected == null && route == null && !alternative && link==null && to.approach != null
+    val usePlan = selected == null && route == null && !alternative && link==null && b.plannedApproach(to) != null
     val travel = if (usePlan) to.approach else active?.durationMinutes
-        ?: to.approach?.takeIf { saved == mode && !alternative }
+        ?: b.plannedApproach(to)?.takeIf { saved == mode && !alternative }
     val canQuery=validPoint && profile in profiles && eligible==null
     val requestRoute=eligible!=null && active==null && failure==null
     val chosenPassage = if (compareOnly || edit || alternative || disclosure || receipt!=null) null else rememberPassage(vm, from, to, b.day(to.dayId))

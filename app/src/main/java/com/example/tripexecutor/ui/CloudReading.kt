@@ -164,6 +164,7 @@ private fun GuideText.styled()=buildAnnotatedString{
     })
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun CloudReader(vm:MainViewModel,job:CloudJob,result:CloudResult,
                                      history:@Composable ()->Unit){
     val cloud=vm.cloud
@@ -234,27 +235,25 @@ private fun GuideText.styled()=buildAnnotatedString{
     val window=LocalWindowInfo.current.containerSize
     val density=LocalDensity.current
     val width=window.width/density.density
-    val compact=width>=525 && window.height<450*density.density
-    val crowding=width<62+56*density.fontScale+panes.size*(30*density.fontScale+10)
+    val crowding=width<105+56*density.fontScale+panes.size*(30*density.fontScale+10)
+    val compactTabs=crowding && density.fontScale>=1.55f && width<112+panes.size*(28*density.fontScale+5)
     fun openOutline(){
         bookmark=list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset
         outline=true
     }
     Column(Modifier.fillMaxSize()){
-        Row(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=3.dp),verticalAlignment=Alignment.CenterVertically){
-            if(compact && pane==Pane.GUIDE && hasOutline){
-                Row(Modifier.testTag("cloud:outline").clip(Curve).clickable(role=Role.Button){openOutline()}
-                    .heightIn(min=48.dp).padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically){
-                    Icon(Icons.Outlined.Menu,null,Modifier.size(19.dp),coal);Space(6)
-                    Caption("目录",coal)
+        Row(Modifier.fillMaxWidth().padding(horizontal=if(compactTabs)3.dp else 10.dp,vertical=3.dp),verticalAlignment=Alignment.CenterVertically){
+            if(pane==Pane.GUIDE && hasOutline){
+                IconButton(onClick=::openOutline,modifier=Modifier.testTag("cloud:outline")){
+                    Icon(Icons.Outlined.Menu,"攻略目录",Modifier.size(21.dp),tint=coal)
                 }
             }
             panes.forEach{entry->
                 AiTab(entry.label,entry==pane,
-                    Modifier.weight(1f).testTag("cloud:tab-"+entry.name.lowercase())){switchTo(entry)}
+                    Modifier.weight(1f).testTag("cloud:tab-"+entry.name.lowercase()),compact=compactTabs){switchTo(entry)}
             }
             if(result.draft!=null){
-                Space(6)
+                if(!compactTabs)Space(6)
                 val label=if(job.trip==null && !job.replacingDraft && !job.adoptedCurrent && !job.imported)
                     "编辑草稿" else job.primaryAction()
                 if(crowding)FilledIconButton(onClick={cloud.preview(job)},enabled=!job.replacingDraft,
@@ -287,23 +286,9 @@ private fun GuideText.styled()=buildAnnotatedString{
                     dismissOutline((it+firstBlock) to 0)
                 }
             }
-            if(pane==Pane.GUIDE && hasOutline && !compact){
-                val tripTitle=job.displayTitle(vm,"旅行攻略")
-                val title by remember(blocks,list,tripTitle,firstBlock){derivedStateOf{
-                    val index=(list.firstVisibleItemIndex-firstBlock).coerceAtMost(blocks.lastIndex)
-                    (index downTo 0).firstNotNullOfOrNull{i->
-                        blocks[i].takeIf{it.kind==GuideType.HEADING && it.level<=3}?.text?.plain
-                    } ?: tripTitle
-                }}
-                Row(Modifier.fillMaxWidth().padding(horizontal=20.dp,vertical=4.dp).testTag("cloud:outline")
-                    .clip(Curve).background(chalk).clickable(role=Role.Button){openOutline()}
-                    .heightIn(min=44.dp).padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
-                    Icon(Icons.Outlined.Menu,null,Modifier.size(19.dp),coal);Space(6)
-                    Caption("目录",coal);Space(10)
-                    Text(title,color=Sub,fontSize=13.sp,modifier=Modifier.weight(1f),
-                        maxLines=1,overflow=TextOverflow.Ellipsis)
-                }
-            }
+            val readingTop by remember(list){derivedStateOf{
+                list.firstVisibleItemIndex==0 && list.firstVisibleItemScrollOffset==0 && !list.isScrollInProgress
+            }}
             LazyColumn(Modifier.fillMaxSize().testTag("cloud:detail"),
                 state=list,contentPadding=PaddingValues(horizontal=20.dp,vertical=12.dp),
                 verticalArrangement=Arrangement.spacedBy(11.dp)){
@@ -314,11 +299,28 @@ private fun GuideText.styled()=buildAnnotatedString{
                                 Caption("规划中断，计费结果未知。以下为已保存的内容，未自动重试。",Blue)
                                 Gap(8)
                             }
-                            val overview=result.brief.overview()
-                            if(job.resultVersion!=null && overview.isNotBlank())Text(overview,fontSize=13.sp,lineHeight=19.sp,color=Sub)
+                            CloudLead(vm,job,result,state,readingTop){day->
+                                state.day=day
+                                state.offsets.remove(Pane.MAP.name)
+                                switchTo(Pane.MAP)
+                            }
+                            if(result.changes.isNotEmpty()){
+                                var changed by rememberSaveable(job.resultKey){mutableStateOf(false)}
+                                Row(Modifier.fillMaxWidth().heightIn(min=44.dp).clip(Curve).clickable{changed=!changed},
+                                    verticalAlignment=Alignment.CenterVertically){
+                                    Text("本次变化",color=coal,fontSize=14.sp,fontWeight=FontWeight.Medium)
+                                    Space(10)
+                                    Text(if(changed)"收起" else result.changes.first(),Modifier.weight(1f),
+                                        maxLines=1,overflow=TextOverflow.Ellipsis,color=Sub,fontSize=13.sp)
+                                    Icon(if(changed)Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                        null,Modifier.size(18.dp),tint=muted)
+                                }
+                                if(changed)result.changes.forEach{Gap(5);Caption(it,Ink)}
+                            }
                             if(job.sensitive || job.imported)
                                 Caption("个人笔记只作体验参考。票价、预约和营业安排请再核对运营方公告。")
                             if(result.notices.isNotEmpty()){
+                                Gap(9)
                                 Row(Modifier.fillMaxWidth().clip(Curve).clickable{expanded=!expanded}
                                     .background(chalk).heightIn(min=48.dp).padding(horizontal=12.dp,vertical=9.dp),
                                     verticalAlignment=Alignment.CenterVertically){
@@ -333,7 +335,8 @@ private fun GuideText.styled()=buildAnnotatedString{
                             GuideParagraph(block,i,state,result.sources)
                         }
                         item{
-                            Strip{
+                            FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+                                if(result.draft!=null && job.confirmedFinal)ShareGuide(vm,job,result)
                                 Action("复制攻略",Icons.Rounded.ContentCopy){vm.copyTravelText(result.withWeatherCredit())}
                                 if(Pane.SOURCES in panes)Action("查看来源"){switchTo(Pane.SOURCES)}
                                 Action("回到开头"){scope.launch{list.scrollToItem(0)}}
@@ -341,13 +344,15 @@ private fun GuideText.styled()=buildAnnotatedString{
                         }
                     }
                     Pane.MAP->{
-                        item{AiSection(job.displayTitle(vm,"旅行攻略"));Gap(4);Caption(result.brief.overview())}
                         item{CloudOverview(vm,job,result,state)}
                         item{CloudGallery(vm,job,result)}
+                        if(result.draft!=null && job.confirmedFinal)item{ShareGuide(vm,job,result)}
                     }
                     Pane.SOURCES->{
                         item{
                             AiSection("资料来源")
+                            Gap(6)
+                            Caption(result.brief.overview())
                             Gap(6)
                             Caption("个人笔记仅作体验参考，营业时间与临时变更以运营方公告为准。")
                             Gap(9)

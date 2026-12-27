@@ -96,13 +96,13 @@ internal val aiBackdrop:Color @Composable get()=
 
 /** Match the date rail, including its selection semantics and 22 dp underline. */
 @Composable internal fun AiTab(
-    title:String,active:Boolean,modifier:Modifier=Modifier,select:()->Unit
+    title:String,active:Boolean,modifier:Modifier=Modifier,compact:Boolean=false,select:()->Unit
 ){
     val side=if(LocalDensity.current.fontScale>=1.55f)2.dp else 6.dp
     Column(modifier.semantics{selected=active}.clickable(role=Role.Tab,onClick=select)
         .heightIn(min=48.dp).padding(horizontal=side),horizontalAlignment=Alignment.CenterHorizontally){
         Box(Modifier.heightIn(min=40.dp).padding(top=8.dp,bottom=3.dp),contentAlignment=Alignment.Center){
-            Text(title,fontSize=14.sp,lineHeight=19.sp,letterSpacing=0.sp,
+            Text(title,fontSize=if(compact)12.sp else 14.sp,lineHeight=19.sp,letterSpacing=0.sp,
                 fontWeight=if(active)FontWeight.Bold else FontWeight.Medium,
                 color=if(active)coal else muted)
         }

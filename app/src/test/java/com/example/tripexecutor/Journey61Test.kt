@@ -22,7 +22,7 @@ class Journey61Test {
         val v=book.connectionView(a,b.copy(approach=null,sourceType=null))
         assertEquals(130L,v.gap)
         assertNull(v.slack)
-        assertTrue(v.caption.contains("可用间隔"))
+        assertEquals("交通待核实",v.caption)
         assertEquals(45L,book.connectionView(b,c).slack)
         val short=book.connectionView(b,c.copy(startLocalTime="13:54"))
         assertTrue(short.conflict)

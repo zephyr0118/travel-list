@@ -164,10 +164,12 @@ internal object Album {
     private val bundledImage = Regex("asset://(ways|landmarks|covers61|journey70)/[A-Za-z0-9]+[.]jpg")
     private val names=listOf("coast","city","food","stay","nature","journey")
     fun peek(key:String)=pool.get(key)
+    fun evict(uri:String){pool.remove(uri+"-false");pool.remove(uri+"-true")}
     internal fun retainedBytes()=pool.size()
     suspend fun load(ctx:Context,art:Scene,large:Boolean,uri:String?):Bitmap?=withContext(work) {
         val key="${uri?:art.name}-$large"
-        if(uri!=null && !uri.startsWith("asset://") && !canRead(ctx,uri)) {pool.remove(key);return@withContext null}
+        val artFile=uri?.startsWith("illustration://")==true
+        if(uri!=null && !uri.startsWith("asset://") && !(if(artFile)JourneyArt.visible(uri) else canRead(ctx,uri))) {pool.remove(key);return@withContext null}
         val report = JourneyTrace.subscriber
         pool.get(key)?.let { cached ->
             report?.invoke("bitmap-hit", 0L)
@@ -175,7 +177,8 @@ internal object Album {
         }
         val started = if (report != null) System.nanoTime() else 0L
         val result = runCatching {
-            if(uri!=null && uri.matches(bundledImage))ctx.assets.open(uri.removePrefix("asset://")).use{input->
+            if(artFile)JourneyArt.read(requireNotNull(uri),large)
+            else if(uri!=null && uri.matches(bundledImage))ctx.assets.open(uri.removePrefix("asset://")).use{input->
                 BitmapFactory.decodeStream(input,null,BitmapFactory.Options().apply{inSampleSize=if(large)1 else 2})
             } else if(uri!=null) personal(ctx,Uri.parse(uri),if(large) 1440 else 356)
             else ctx.assets.open("album/${names[art.ordinal/4]}.jpg").use { input ->
@@ -249,6 +252,7 @@ internal object Album {
         }
         Box(modifier.clipToBounds().background(Color(art.wash))) {
             (custom ?: fallback)?.let { bmp -> Image(bmp.asImageBitmap(),if(custom==null)"主题配图" else if(bundled)"离线配图" else "旅行照片",Modifier.matchParentSize(),contentScale=ContentScale.Crop) }
+            if(custom!=null && uri?.isIllustration()==true)IllustrationMark(large)
             if(mark && custom==null) Text(if(uri==null)"主题配图" else "照片不可用 · 主题配图",modifier=Modifier.align(Alignment.TopEnd).padding(9.dp).background(Color(0x70081a26),RoundedCornerShape(5.dp)).padding(horizontal=6.dp,vertical=3.dp),color=Color.White,fontSize=10.sp,lineHeight=13.sp)
         }
     }

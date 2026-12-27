@@ -14,7 +14,7 @@ internal fun ItemEntity.boardingLabel(day:DayEntity?):String? =
 /** Shared by edits in the planner and by direct repository writes. */
 internal fun ItemEntity.matchesBoardingContext(other:ItemEntity):Boolean =
     purchased!=true && fixedLevel!=FixedLevel.HARD && dayId==other.dayId && tripId==other.tripId &&
-    title==other.title && type==other.type && subtype==other.subtype && city==other.city &&
+    routeTitle()==other.routeTitle() && type==other.type && subtype==other.subtype && city==other.city &&
     address==other.address && boarding==other.boarding && dropoff==other.dropoff &&
     latitude==other.latitude && longitude==other.longitude && service==other.service &&
     dateShift==other.dateShift && timezoneId==other.timezoneId && arrivalTimezoneId==other.arrivalTimezoneId &&

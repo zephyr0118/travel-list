@@ -1,4 +1,4 @@
-# 沿途 8 规划调用路径
+# 沿途 8.5 规划调用路径
 
 新规划和修订在同一任务中按缺口获取证据。模型可以决定何时按城市和日期比较铁路、航班、天气和时效信息。当前的地点与站间查询通过 `travel/discovery.py` 编排，由 `travel/quota.py` 在派发前做缓存、并发、用量和冷却判定。用户主动编辑时的公开地点查询由 `travel/places.py` 处理，单段更新由 `travel/segment.py` 处理。两者共享供应商额度，不会另外创建模型任务。
 
@@ -11,6 +11,13 @@ Android 路径从 `app/src/main/java/com/example/tripexecutor/` 起算，服务�
 | 离线整理、即时对话与旧版多轮规划 | 本机视图模型、会话及工具 | 已写入的对话和草案可恢复。未完成的本机调用可能中断 |
 | 旧版 `/v1/tasks` | 通用队列执行一次已提交的模型请求 | 按原任务取回。没有独立的旅行工具循环 |
 | 7.0 `/along-travel/v1/plans` | 独立旅行服务的规划与执行进程 | **被服务端接收后**，取回页面、手机和桌面均可离线。回执未确认前仍要联网核对 |
+
+## 8.5 的关键路径
+
+- 简单的“晚了 10 分钟”“多逛半小时”由 `QuickChange.clockRequest` 识别，复杂条件仍进入助手。两个改程入口共用 `Book.adjustDay`，在本机扣除接驳、进站与额外预留。先用空档，再保留最短停留，未采纳不写入。已经开始的站点保留事实，相关接驳的离开时间可另记。改动以 `Delta` 组提交。涉及票务、后续实付、同字段编辑和过期路段时由 `ChangeSafety`、`UndoConnections` 与 `PlanHistory` 核对。历史为本机的计划快照，恢复时合并实时记录。
+- 云端将相邻路线批次拆成独立的计费项，按已确认的实体、时窗和方向复用。见 `research.expand_routes`、`gap_key`、`progress`、`discovery.TravelTools` 和 `quota.Broker`。同一缺口连续两轮无新增事实便停止尝试。新的目的地或时窗可继续。里程与几何保留给客户端，模型使用短摘要。成稿核对可用 `timing.propose` 做确定性小范围修正。
+- `Step.save` 将可选补图队列与成稿一同持久化。`AlbumWorker` 独立领取，先查实景，然后按权限、质量、缓存与额度决定是否请求网关绘制。回执与成稿分开同步。Android 的 `CloudSync`、`CloudVault`、`CloudAlbum` 和 `CloudResources` 核对版本、地点、图片和来源。手动绘图仍走原有入口。
+- 站间行以 `SegmentLink.display` 的当前路段为准。旧稿有有效回执时直接读取，未定位或时窗失效时显示待核或明确说明参考时间。分段决定公交、地铁和混合换乘的文案，查询仍使用统一的公共交通类别。列表与详情的余量、地图估时和计划预留分开计算。
 
 ## 普通输入与资料入口
 
@@ -32,7 +39,7 @@ Android 路径从 `app/src/main/java/com/example/tripexecutor/` 起算，服务�
 
 1. **提交与接收**　`ui/CloudRevision.kt` 的 `cloudBasis` 生成授权范围内的改程基线。`CloudProtocol.kt` 的 `freezeSubmission` 固定请求号、正文和版本。`CloudVault.stage` 在发送前保存加密请求及基线。`CloudSync.access` 经 `Store.enroll/identify` 登记并核对安装身份，`CloudHttps.request` 发送。`travel/api.py` 的 `Service.dispatch`、`input.py` 的 `validate_request/selected_notes/decode_images` 检查身份、资料和附件。`store.py` 的 `Store.new` 在同一事务保存任务及附件，按归属、幂等键和正文指纹返回原任务或拒绝冲突。`CloudSync.sync` 通过 `advanceCloud`、`CloudVault.acknowledge` 持久化回执。回包丢失仍以原键和原文核对。
 2. **计划与提示词**　`travel/service.py` 启动工作进程。`workflow.py` 的 `Planner.claim/step → Step.run` 按检查点推进。`start` 准备输入，`turn` 通过 `design.py` 的 `make_request` 组装提示。截图提取用 `READER`，成稿用 `ROLE`，按权限、需求和基线加入 `FIELD`、`RESEARCH`、`FOCUS`、`OVERNIGHT`、无搜索说明、改程约束及 `compact` 压缩的原稿。局部修复用 `FIXER` 和输出格式。`choose` 在自动模式按任务选择 Astra 6.3、Sol 6.2 或 Sol 6.1 和推理强度。截图提取固定使用 Sol 6.1 low。
-3. **模型与工具**　`executor.py` 的 `Executor.claim/step` 执行单轮，`gateway.py` 的 `Gateway.invoke`、`events/assemble` 读取 Responses 事件、文字、工具、出处和用量。`ledger.py` 分别核算已确认及可能发生的消耗。原生 `web_search` 遵守搜索授权。`design.FUNCTIONS` 只注册 `place`、`route`、`inside`。`Step.begin_tools/tool/cached` 与 `design.check_call/resolve` 校验、执行、复用并回送工具结果。`Step.enrich` 另行调用 `atlas/__init__.py` 的 `Atlas.place/route/inside/facts/photos` 核对地点、接驳、景区、资料和许可图。`retry_picture` 处理缺图。
+3. **模型与工具**　`executor.py` 的 `Executor.claim/step` 执行单轮，`gateway.py` 的 `Gateway.invoke`、`events/assemble` 读取 Responses 事件、文字、工具、出处和用量。`ledger.py` 分别核算已确认及可能发生的消耗。原生 `web_search` 遵守搜索授权。`design.FUNCTIONS` 只注册 `place`、`route`、`inside`。`Step.begin_tools/tool/cached` 与 `design.check_call/resolve` 校验、执行、复用并回送工具结果。`Step.enrich` 另行调用 `atlas/__init__.py` 的 `Atlas.place/route/inside/facts/photos` 核对地点、接驳、景区、资料和许可图。旧请求由 `retry_picture` 处理缺图。带 `media` 的请求在交稿后独立补图。
 4. **成稿**　`Step.receive` 调用 `travel/plan.py` 的 `parse_reply/project/protect/pool_moves` 处理正文、日程、保护项及待安排，`source_list/bind_sources` 绑定来源。缺条件可进入等待补充，冲突进入修复，重复无改善保留可读进度。`Step.finish` 通过 `inspect`、正文和非空日期检查后，`Step.save` 按版本和租约发布持久结果，`Store.publish` 记录事件。阶段稿和最终完成分别确认。
 5. **重试、暂停与停止**　`Executor.step` 只对明确未发送或限流的模型请求自动退避重试，最多三次。已发送而终态不明时保留未知状态，提交存储失败只重试本地写入。`Executor.recover`、`Planner.recover`、`Store.recover_prose` 分别处理未确认调用、规划检查点和已留下的可读内容。`ui/CloudUI.kt` 的 `CloudControls` 和 `CloudDetail.kt` 的 `CloudProgressPane` 汇入 `CloudPlan.command → withAction → CloudSync.sync`，先保存独立操作键，再交 `Store.command`。普通暂停阻止新步骤并等待在途请求，立即中断可能使续做重复计费。停止使迟到写入失效。补充、撤回与恢复按任务版本处理。`CloudPlan.forget` 与 `Store.delete` 负责删除，`Store.cleanup` 处理过期。
 6. **重开、通知与退出**　`ui/AppUi.kt` 的 `TripExecutorRoot` 按前台生命周期运行 `CloudPlan.observe`。`load` 先读本机，`discover/refresh/syncNow` 经 `Store.read` 按身份分页发现、按事件游标补拉。`CloudTransport.kt` 的 `disconnected` 退避，恢复联网后再核对。`CloudHistory/CloudDetail` 打开用户记录与成稿。`CloudJob.trace` 和 `CloudProgressPane` 对照进程代号、提交次数、事件序号、操作时间与失败原因。退后台本身不足以判定进程被杀。`CloudReminder.kt` 的 `CloudCompletionWorker.doWork` 只查状态，`MainActivity.handleShare → OpenCloudNotice` 按当前授权和任务版本匹配通知。`credentialsChanged`、`privateMode`、`revoke` 停止本机读取并隔离身份。离开页面不会给独立服务发送取消。

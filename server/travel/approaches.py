@@ -72,9 +72,17 @@ def boundary(tools, point, access, other, departure, mode, avoid):
     allowed = {"GATE","EXIT" if departure else "ENTRANCE"}
     car=mode in ("drive","taxi")
     doors=[p for p in access if p.get("role") in allowed and same_area(point,p)
-           and not (avoid and p.get("wheelchair")=="no" or car and p.get("pedestrianOnly"))]
+           and not (avoid and p.get("wheelchair")=="no" or mode!="walk" and p.get("pedestrianOnly"))]
     if doors:
         return min(doors, key=lambda p:(avoid and p.get("wheelchair")!="yes",metres(coords(p),coords(other))))
+    if departure and mode=="walk" and role=="AREA":
+        # The inventory still calls these entrances. The reviewed outside
+        # approach is independent of which exit the venue will allow today.
+        sides = [p for p in access if p.get("precision")=="gate_side" and p.get("pedestrianOnly")
+                 and p.get("role")=="ENTRANCE" and p.get("reason") and same_area(point,p)
+                 and not (avoid and p.get("wheelchair")!="yes")]
+        if len(sides)==1:
+            return dict(sides[0], role="GATE", name=sides[0]["name"]+"外")
     if not requires_entry(point) or role!="AREA":
         return
     possible = [v for p in access if (v:=visitor_point(point,p))]
@@ -124,6 +132,10 @@ def bind(tools, previous, row, mode, avoid):
         stop[direction+"Reference"]=True
         if selected.get("precision")=="visitor_centre":
             meeting_note(stop)
+        if selected.get("precision")=="gate_side" and selected.get("reason"):
+            note=selected["reason"]
+            if note not in stop.get("locationNote",""):
+                stop["locationNote"]="。".join(filter(None,[stop.get("locationNote","").rstrip("。"),note]))
 
 
 def meeting_note(stop, point=None):

@@ -399,6 +399,7 @@ internal fun CloudResult.restoreEdited(edits:String?):CloudResult {
             if(!item.alternative)previousId=sourceId.takeIf{visit!=null}
             item.copy(atlasPoint=attached,departurePoint=departure,siteGuide=guide,pendingPlace=attached==null &&
                 prior?.pendingPlace==true && prior.title==item.title,cloudVisit=visit,incomingReceipt=incoming,
+                connectionClock=prior?.connectionClock?.takeIf{incoming!=null},
                 confirmedTicket=sameVisit && sameClock && item.locked && prior?.locked==true && prior.confirmedTicket)
         })
     })

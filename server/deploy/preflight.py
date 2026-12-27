@@ -46,6 +46,10 @@ def package(root, geography):
 
     require(Path(service.__file__).resolve() == root / "travel" / "service.py", "wrong_service")
     require(Atlas(geography, online=False).health().get("status") == "ready", "index_not_ready")
+    pack = root / "atlas" / "photo-pack"
+    if pack.exists() or pack.is_symlink():
+        from atlas.media_pack import verify
+        require(verify(geography, pack)["verified"], "invalid_photo_pack")
     tables = {"plans", "turns", "accounts", "commands", "tools", "events", "beats"}
     airports = 0
     if enhanced(root):
@@ -54,6 +58,8 @@ def package(root, geography):
         # The same bounds are enforced by tools/airport_index.py.
         require(3000 < airports < 10000, "airport_index_invalid")
         tables.update({"resource", "dispatch", "breaker", "dispatch_stats"})
+    if (root / "travel" / "album.py").is_file():
+        tables.update({"albums", "album_snapshots", "art_calls"})
     with TemporaryDirectory(prefix="along-preflight-") as sandbox:
         store = Store(sandbox, Fernet.generate_key())
         store.init()
@@ -95,9 +101,18 @@ def rollback(path, now):
         outbox = db.execute("""SELECT count(*) FROM turns
             WHERE state IN ('queued','sending','running')""").fetchone()[0]
         held = 0
-        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dispatch'").fetchone():
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "dispatch" in tables:
             held = db.execute("SELECT count(*) FROM dispatch WHERE outcome='sent' AND expires>?",
                               (now,)).fetchone()[0]
+        # 8.0 has no worker for 8.5 photos. A paused album is resumable,
+        # and a cancelled album may still have a request in flight.
+        if "albums" in tables:
+            held += db.execute("""SELECT count(*) FROM albums
+                WHERE state NOT IN ('done','cancelled','failed') OR lease IS NOT NULL OR auth IS NOT NULL
+                """).fetchone()[0]
+        if "art_calls" in tables:
+            held += db.execute("SELECT count(*) FROM art_calls WHERE state='sent'").fetchone()[0]
     require(not (active or outbox or held), "rollback_requires_idle_queue")
 
 

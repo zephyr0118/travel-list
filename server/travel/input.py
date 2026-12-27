@@ -87,7 +87,7 @@ def decode_images(images):
 def validate_request(obj):
     require(isinstance(obj, dict))
     fields = {"sessionId", "question", "date", "intent", "model", "search", "routes", "refresh",
-              "tripId", "baseVersion", "notes", "base", "images"}
+              "tripId", "baseVersion", "notes", "base", "images", "media"}
     require(not set(obj) - fields)
     q = obj.get("question")
     require(isinstance(q, str) and 1 <= len(q.strip()) <= 125000 and not PRIVATE.search(q))
@@ -102,6 +102,12 @@ def validate_request(obj):
         require(type(obj.get(key, False)) is bool)
     body = dict(obj)
     body["routes"] = bool(body.get("routes") and body.get("search"))
+    if "media" in body:
+        require(body["routes"] and body["media"] in ("real", "illustrated"))
+        # Editing an existing trip never implicitly authorises a new artwork.
+        if (body.get("intent", "plan") != "plan" or
+                any(key in body for key in ("tripId", "baseVersion", "base", "images", "notes"))):
+            body["media"] = "real"
     if "base" in body:
         base = body["base"]
         require(isinstance(base, dict) and isinstance(base.get("days"), list) and 0 < len(base["days"]) <= 366)

@@ -89,7 +89,7 @@ import java.time.format.DateTimeFormatter
                             val walk=part.mode=="walk"
                             Icon(legIcon(if(walk)"步行" else "公交"),null,Modifier.size(15.dp),Sub)
                             Space(3)
-                            Text(if(walk)"步行" else part.line.orEmpty(),Modifier.widthIn(max=160.dp),color=Sub,
+                            Text(if(walk)"步行" else part.vehicleName,Modifier.widthIn(max=160.dp),color=Sub,
                                 fontSize=12.sp,lineHeight=18.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
                         }
                     }
@@ -150,9 +150,9 @@ import java.time.format.DateTimeFormatter
                             Caption(listOfNotNull("步行 "+legDistanceText(requireNotNull(part.metres)),duration).joinToString(" · "),Ink)
                             if(next!=null || index==proof.parts.lastIndex)Caption("到 "+(next ?: proof.destinationLabel))
                         }else{
-                            Text(listOfNotNull(part.line,part.direction?.let{"往 $it"}).joinToString("  ·  "),
+                            Text(listOfNotNull(part.vehicleName,part.direction?.let{"往 $it"}).joinToString("  ·  "),
                                 fontSize=15.sp,lineHeight=22.sp,fontWeight=FontWeight.SemiBold,color=Ink)
-                            Caption("上车 "+part.on+"  →  下车 "+part.off,Ink)
+                            Caption("上车 "+(part.on ?: "站点待核")+"  →  下车 "+(part.off ?: "站点待核"),Ink)
                             val ride=listOfNotNull(part.stops?.let{"$it 站"},duration,part.metres?.let{legDistanceText(it)})
                             if(ride.isNotEmpty())Caption(ride.joinToString(" · "))
                             val gates=listOfNotNull(part.entrance?.let{"进站 $it"},part.exit?.let{"出站 $it"})
@@ -166,6 +166,8 @@ import java.time.format.DateTimeFormatter
             }
             Caption(if(proof.dated)"已按计划出发时间筛选，含接驳步行。当天请核实班次和站口。"
                 else "总耗时含接驳步行。换乘按查询时的方案，出发当天请确认班次和站口。")
+        }else if(leg.key.mode=="公交"){
+            Caption("地图只提供了公共交通总耗时，线路、上下车站和候车时间请在出发前核对。")
         }else if(leg.key.mode=="打车"){
             Caption(if(proof.carTime)"按驾车路网估算车上时间，不含等车。" else "出租车参考车程，不含叫车、等候和走到上车点的时间。")
             proof.taxi?.let{TaxiCaption(it,proof.zone)}

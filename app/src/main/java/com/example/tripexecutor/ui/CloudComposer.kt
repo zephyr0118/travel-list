@@ -164,6 +164,16 @@ internal fun CloudPlan.route(studio:Studio,append:String?,fromNewTrip:Boolean=fa
         }
         return true
     }
+    // A precise timing statement or display name needs neither research
+    // nor a model. Never intercept an attachment, a pending revision, an
+    // explicit request for fresh facts, or a supplement to a running job.
+    if(!fromNewTrip && studio.owner!=null && studio.mode=="对话" && !attachments && !studio.freshOnce &&
+        current?.active!=true && current?.command==null && current?.status!="unknown" &&
+        vm.chosen.value==studio.owner && vm.book.value?.trip?.id==studio.owner &&
+        (raw.clockRequest()!=null || vm.assistantTarget!=null && raw.requestedLabel()!=null)){
+        local(studio)
+        return true
+    }
     val previous=current?.takeIf{it.brief?.guideOnly==false && it.adopted==null && it.trip==null && !it.legacy}
     val prior=studio.thread.pendingDraft()?.takeUnless{current.precedesLocalResume(it.at)}?.plan
     val category=if(notes.isNotEmpty() && studio.owner==null)"导入" else studio.mode
@@ -260,7 +270,9 @@ internal fun CloudPlan.send(choice:CloudPrompt,always:Boolean,mask:Boolean,ocr:B
                 trip=choice.trip,baseVersion=basis?.revision ?: outline?.planDigest()?.take(24),target=choice.target,
                 focusDay=choice.day,dayOnly=choice.day!=null,appendTo=choice.appendTo,
                 intent=choice.intent,sensitive=choice.sensitive,imported=choice.imported,
-                model=options.model,search=search,routes=routes,approved=true,sessionTrip=choice.sessionTrip)
+                model=options.model,search=search,routes=routes,approved=true,sessionTrip=choice.sessionTrip,
+                allowArt=options.autoArt && !choice.sensitive && outline==null && choice.trip==null &&
+                    choice.intent=="plan" && search && routes)
             val frozen=try{
                 withContext(Dispatchers.Default){
                     freezeSubmission(seed,receivedAt,choice.preferences,outline,choice.notes,images,choice.refresh)

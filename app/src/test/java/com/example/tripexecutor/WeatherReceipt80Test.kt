@@ -6,6 +6,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WeatherReceipt80Test {
+    @Test fun compactCreditsLinkOnlyToTheOriginalProvider(){
+        val q="https://developer.qweather.com/attribution.html"
+        assertEquals(q,listOf("和风天气",q).weatherAttributionLink())
+        assertNull(listOf("和风天气",q,"额外署名需原样展示").weatherAttributionLink())
+        assertNull(listOf("Open-Meteo",q).weatherAttributionLink())
+        assertNull(listOf("和风天气",q+"?next=other").weatherAttributionLink())
+    }
     private val from = 1_704_067_200L // 2024-01-01T00:00Z
     private val proof = """
         {"location":"北京","zone":"Asia/Shanghai","checkedAt":1704067200,"validUntil":1704070800,

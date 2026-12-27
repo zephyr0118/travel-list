@@ -17,9 +17,10 @@ import java.io.File
 import java.util.UUID
 import javax.inject.Inject
 
-data class Review(val book:Book,val changes:List<Delta>, val ai:Boolean,val note:String="",val readOnly:Boolean=false) {
-    val coupled:Boolean get()=changes.size>1 && (
-        changes.any(Delta::clearsLeg) || ai && changes.any(Delta::movesToPool) ||
+data class Review(val book:Book,val changes:List<Delta>, val ai:Boolean,val note:String="",val readOnly:Boolean=false,
+                  val grouped:Boolean=false) {
+    val coupled:Boolean get()=changes.size>1 && (grouped ||
+        changes.any(Delta::clearsLeg) || ai && changes.any{it.movesToPool() || it.preservesOriginal()} ||
         changes.any { it.kind=="trip" && (it.before?.str("startDate")!=it.after?.str("startDate") ||
             it.before?.str("baseCurrency")!=it.after?.str("baseCurrency")) } ||
         changes.count { it.kind=="day" && it.before?.str("dayIndex")!=it.after?.str("dayIndex") }>1 ||
@@ -118,7 +119,7 @@ class MainViewModel @Inject constructor(
     val book=chosen.flatMapLatest { id -> if(id==null) flowOf(null) else store.watch(id) }
         .flowOn(Dispatchers.IO).stateIn(viewModelScope,SharingStarted.Eagerly,null)
     val config=settings.values.stateIn(viewModelScope,SharingStarted.Eagerly,AppSettings())
-    internal data class Notice(val text:String,val revision:Long?=null)
+    internal data class Notice(val text:String,val revision:Long?=null,val assistant:Boolean=revision!=null)
     internal val messages=MutableSharedFlow<Notice>(extraBufferCapacity=8)
     val files=MutableSharedFlow<File>(extraBufferCapacity=2)
     var screen by mutableStateOf("旅行")
@@ -355,17 +356,21 @@ class MainViewModel @Inject constructor(
         try {
             require(chosen.value==r.book.trip.id) { "已切换旅行" }
             var sequence:Long?=null
-            val record:(suspend (Long)->Unit)?=if(submitted==null)null else {seq->
-                cloud.markRevision(submitted,seq,label)
+            val record:suspend (Long)->Unit={seq->
+                if(submitted!=null)cloud.markRevision(submitted,seq,label)
                 sequence=seq
             }
             withContext(Dispatchers.IO) { store.commit(r.book,r.changes,r.ai,record) }
             if(submitted!=null)cloud.finishReview(submitted,label,checkNotNull(sequence))
             done()
-            if(screen!="日程"){
-                val confirmation="行程已更新 · 可撤销"
-                val seq=sequence
-                if(seq==null)report(confirmation) else reportRevision(confirmation,seq)
+            if(screen!="日程" || r.changes.any{it.kind=="stop" || it.kind=="day"}){
+                val confirmation=when{
+                    !r.grouped || r.note.isBlank()->"行程已更新 · 可撤销"
+                    r.note.length<=35 && '\n' !in r.note->r.note+" · 可撤销"
+                    r.changes.any(Delta::clearsLeg)->"行程已调整，请核对变化的接驳 · 可撤销"
+                    else->"已更新 "+r.changes.count{it.kind=="stop"}.takeIf{it>0}?.let{"$it 站安排"}.orEmpty().ifEmpty{"行程"}+" · 可撤销"
+                }
+                messages.tryEmit(Notice(confirmation,sequence,r.ai))
             }
         } finally { saving=false }
     }
@@ -378,12 +383,21 @@ class MainViewModel @Inject constructor(
         saveReview(r.copy(changes=changes),submitted,label) {
             if(r.ai && submitted==null)studio.decision(label)
             back()
-            if(screen in setOf("助手","编辑","改计划")) back()
+            if(screen in setOf("助手","编辑","改计划","改程历史")) back()
             if(screen=="编辑") back()
             if(screen=="详情" && changes.any { it.id==focus && it.after==null }) back()
             changes.firstOrNull { it.kind=="stop" && it.after!=null && !it.movesToPool() }?.let {
                 select(it.after!!.str("dayId"),it.id);anchor++
             }
+        }
+    }
+    fun previewVersion(b:Book,seq:Long)=runAction {
+        val restored=withContext(Dispatchers.IO){store.previewVersion(b,seq)}
+        if(chosen.value!=b.trip.id || screen!="改程历史")return@runAction
+        if(restored.changes.isEmpty())report("可恢复的安排与当前一致")
+        else{
+            review=Review(b,restored.changes,false,restored.message,grouped=true)
+            go("变更预览")
         }
     }
     fun undo(aiOnly:Boolean=false,id:String?=null,expectedSeq:Long?=null)=runAction {
@@ -488,9 +502,16 @@ class MainViewModel @Inject constructor(
                     ensureActive()
                     if(result.changes.isEmpty()) answer=result.answer.ifBlank { "未找到适用改动" }
                     else {
+                        val timing=q.clockRequest()!=null
+                        if(timing && ids!=null && result.changes.any{it.id !in ids}){
+                            answer=if(range=="此项")"这次调整还会影响后续站点。选择「当天」可查看连锁变化。" else "这次调整跨过当天，选择「全程」可查看影响。"
+                            return@launch
+                        }
                         val changes=withContext(Dispatchers.Default) { b.propose(b.expandDates(result.changes),true,q,ids) }
                         ensureActive()
-                        review=Review(b,changes,true,result.answer,q.previewOnly())
+                        if(chosen.value!=b.trip.id || assistantTarget!=target || words.trim()!=q)return@launch
+                        cloud.reviewJob=null
+                        review=Review(b,changes,true,result.answer,q.previewOnly(),grouped=timing)
                         go("变更预览")
                     }
                 }
@@ -550,12 +571,24 @@ class MainViewModel @Inject constructor(
             studio.activeProposal=null;draft=null;wish="";answer="";guideInput=false;appendTo=null;go("日程",true)
         } finally { saving=false }
     }
+    fun previewAdjustment(b:Book,proposal:Suggestions)=runAction{
+        if(proposal.changes.isEmpty()){report(proposal.answer);return@runAction}
+        val changes=withContext(Dispatchers.Default){b.propose(proposal.changes,true).also{b.requirePlannerSafe(it)}}
+        if(chosen.value!=b.trip.id || screen!="改计划")return@runAction
+        cloud.reviewJob=null
+        review=Review(b,changes,true,proposal.answer,grouped=true)
+        go("变更预览")
+    }
     fun delayNow(b:Book,s:ItemEntity,minutes:Int)=runAction{
-        val changes=b.delayChanges(s,minutes)
-        commit(Review(b,changes,true,"延误调整")){
-            lastAuto=changes
-            report("已顺延 "+changes.size+" 站 · 未动锁定项，可撤销")
-        }
+        val plan=withContext(Dispatchers.Default){b.adjustDay(s,minutes)}
+        if(plan.ops.isEmpty()){report(plan.message);return@runAction}
+        val changes=withContext(Dispatchers.Default){b.delayChanges(s,minutes)}
+        val proposal=Review(b,changes,true,plan.message,grouped=true)
+        if(plan.needsReview || plan.shortened>0){
+            cloud.reviewJob=null
+            review=proposal
+            go("变更预览")
+        }else commit(proposal){lastAuto=changes}
     }
     fun navigate(s:ItemEntity,choose:Boolean=false)=runAction {
         if(routing || routeChoice!=null || s.tripId!=chosen.value)return@runAction
@@ -597,49 +630,10 @@ class MainViewModel @Inject constructor(
             }
         }
     }
-    fun poster(lines:List<ShareLine>,art:Scene)=runAction {
-        require(lines.size in 1..70)
-        val f=File(context.cacheDir,"exports/私人路书-${System.currentTimeMillis()}.png")
-        withContext(Dispatchers.Default){
-            val bmp=android.graphics.Bitmap.createBitmap(900,550+lines.size*106,android.graphics.Bitmap.Config.ARGB_8888)
-            try {
-                val canvas=android.graphics.Canvas(bmp)
-                val pen=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-                canvas.drawColor(0xfff4f7fc.toInt())
-                Album.load(context,art,true,null)?.let{image->
-                    val src=android.graphics.Rect(0,0,image.width,image.height)
-                    val width=minOf(image.width,(image.height*2.5).toInt())
-                    src.inset((image.width-width)/2,(image.height-width*2/5)/2)
-                    canvas.drawBitmap(image,src,android.graphics.Rect(0,0,900,360),pen)
-                }
-                pen.color=0x66081729;canvas.drawRect(0f,0f,900f,360f,pen)
-                pen.color=-1;pen.textSize=56f;pen.isFakeBoldText=true;canvas.drawText("私人路书",46f,270f,pen)
-                pen.textSize=26f;pen.isFakeBoldText=false;canvas.drawText("沿途   /   主题配图",48f,321f,pen)
-                lines.forEachIndexed { i,line->
-                    val y=454f+i*106
-                    pen.textSize=32f;pen.color=0xff0068e0.toInt()
-                    canvas.drawText("D${line.day}",44f,y,pen)
-                    canvas.drawText(line.time,148f,y,pen)
-                    pen.color=0xff162234.toInt()
-                    val label=line.label
-                    val n=pen.breakText(label,true,561f,null)
-                    canvas.drawText(label.take(n)+if(n<label.length)"…" else "",274f,y,pen)
-                    pen.color=0xffdce5ef.toInt();canvas.drawLine(44f,y+35,855f,y+35,pen)
-                }
-                pen.color=0xff708198.toInt();pen.textSize=24f;canvas.drawText("时间以当地为准，请在出行前核对。",44f,bmp.height-49f,pen)
-                f.parentFile?.mkdirs()
-                f.outputStream().use{require(bmp.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it))}
-            } finally {bmp.recycle()}
-        }
-        files.emit(f)
+    fun poster(lines:List<ShareLine>,art:Scene,photo:Photo?=null)=runAction {
+        files.emit(guideFile(context,lines,art,photo,web=false))
     }
-    fun export(lines:List<ShareLine>,art:Scene)=runAction {
-        val f=File(context.cacheDir,"exports/私人路书-${System.currentTimeMillis()}.html")
-        withContext(Dispatchers.IO) { f.parentFile?.mkdirs(); val image=Album.load(context,art,true,null)?.let { bmp->
-            java.io.ByteArrayOutputStream().use { buf->bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG,80,buf)
-                android.util.Base64.encodeToString(buf.toByteArray(),android.util.Base64.NO_WRAP) }
-        }
-        f.writeText(html(lines,image.orEmpty())) }
-        files.emit(f)
+    fun export(lines:List<ShareLine>,art:Scene,photo:Photo?=null)=runAction {
+        files.emit(guideFile(context,lines,art,photo,web=true))
     }
 }

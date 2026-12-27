@@ -183,3 +183,26 @@ def publish(result, ctx):
             usage.update(fields)
     except Exception:
         pass
+
+def rebind_walks(ctx, source, updated):
+    """Keep dispatch attribution across local timing-only corrections.
+
+    Both the endpoints and the underlying observation must be identical.
+    A shifted motorised departure can never inherit an old receipt.
+    """
+    records=(ctx.get("edgeAudit") or {}).get("rows",{})
+    for old,new in zip(source["days"], updated["days"]):
+        for i in range(1,len(old["items"])):
+            p,a=old["items"][i-1:i+1]
+            q,b=new["items"][i-1:i+1]
+            before,after=a.get("route") or {},b.get("route") or {}
+            mode=before.get("mode")
+            record=records.get(before.get("legId"))
+            if not record or record.get("binding")!=_binding(old,p,a,mode,before):
+                continue
+            if any(before.get(k)!=after.get(k) for k in ("provider","legId","mode","checkedAt","durationSeconds",
+                    "durationMinutes","distanceM","origin","destination","fromPointId","toPointId")):
+                continue
+            if mode not in ("walk","bike") and before.get("departureAt")!=after.get("departureAt"):
+                continue
+            record["binding"]=_binding(new,q,b,mode,after)

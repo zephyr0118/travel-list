@@ -30,12 +30,14 @@ legacy_previous=0
 started=0
 if [ -L current ]; then
     test -f "$state"
-    if [ ! -f current/travel/quota.py ]; then
-        legacy_previous=1
-    elif [ ! -f "$dest/travel/quota.py" ]; then
-        rollback=1
-        preflight rollback "$state"
-    fi
+    for feature in quota album; do
+        if [ ! -f "current/travel/$feature.py" ] && [ -f "$dest/travel/$feature.py" ]; then
+            legacy_previous=1
+        elif [ -f "current/travel/$feature.py" ] && [ ! -f "$dest/travel/$feature.py" ]; then
+            rollback=1
+        fi
+    done
+    if [ "$rollback" = 1 ]; then preflight rollback "$state"; fi
     readlink -e current > "$backup/previous"
     readlink -e data > "$backup/previous-index"
     cp -p /etc/systemd/system/along-travel@.service "$backup/"
@@ -52,8 +54,8 @@ restore() {
     systemctl stop "${units[@]}" || :
     if [ -f "$backup/previous" ]; then
         if [ "$started" = 1 ] && [ "$legacy_previous" = 1 ] &&
-                [ -f "$dest/travel/quota.py" ] && ! preflight rollback "$state"; then
-            # An 8.0 worker or API could already have checkpointed new work.
+                ! preflight rollback "$state"; then
+            # A new worker or API could already have checkpointed new work.
             # Preserve the current DB and consumer, never replace accepted jobs.
             systemctl start "${units[@]}" || :
             echo 'Activation failed. Legacy rollback deferred to protect queued plans.' >&2

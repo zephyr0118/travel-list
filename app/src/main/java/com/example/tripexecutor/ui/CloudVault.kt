@@ -61,7 +61,7 @@ internal class CloudIdentity(val client:String,val account:String?=null,val toke
 @Serializable internal data class CloudOptions(
     val localOnly:Boolean=false,val model:String="auto",val approvedSessions:Set<String> = emptySet(),
     val revoked:Boolean=false,val revoking:Boolean=false,val approvedScopes:Map<String,String> = emptyMap(),
-    val memory:String="",val alertEpoch:String=""
+    val memory:String="",val alertEpoch:String="",val autoArt:Boolean=false
 ){
     override fun toString()="CloudOptions(redacted)"
 }
@@ -180,6 +180,25 @@ internal class CloudVault private constructor(
         }.getOrDefault(emptyList())
     }
 
+    fun album(job:CloudJob):JsonObject? {
+        if(job.albumSaved==0L || !job.acceptsAlbum)return null
+        return runCatching {
+            Json.parseToJsonElement(bytes(job.resultKey+"-album").decodeToString()).jsonObject
+                .also{it.validateAlbum(job,job.albumSaved)}
+        }.getOrNull()
+    }
+
+    @Synchronized fun keepAlbum(job:CloudJob,packet:JsonObject) {
+        val current=cloudCodec.decodeFromString<CloudJob>(bytes(job.key+"-job").decodeToString())
+        require(current.sameReceipt(job) && current.acceptsAlbum && current.remote==job.remote &&
+            current.brief?.digest==job.brief?.digest && current.albumSerial<=job.albumSaved)
+        val settings=options()
+        require(hasSegmentAuthorization && !settings.localOnly && !settings.revoked && !settings.revoking)
+        packet.validateAlbum(job,job.albumSaved)
+        save(job.resultKey+"-album",packet.toString().encodeToByteArray())
+        save(job)
+    }
+
     @Synchronized fun requireSegment(job:CloudJob):CloudJob {
         val current=cloudCodec.decodeFromString<CloudJob>(bytes(job.key+"-job").decodeToString())
         require(current.sameReceipt(job) && current.permitsSegment() && current.remote==job.remote &&
@@ -210,7 +229,7 @@ internal class CloudVault private constructor(
         jobs.filterNot{it.legacy}.forEach(::discard)
         // A kill before writing a job marker leaves an encrypted payload
         // without a row. Only remove v7 UUID files owned by this vault.
-        val abandoned=Regex("""([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32})-(?:base|request|v\d+(?:-[0-9a-f]{16})?-(?:result|edits|segments))""")
+        val abandoned=Regex("""([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32})-(?:base|request|v\d+(?:-[0-9a-f]{16})?-(?:result|edits|segments|album))""")
         dir.listFiles().orEmpty().filter{it.isFile}.forEach{f->
             val id=abandoned.matchEntire(f.name)?.groupValues?.get(1) ?: return@forEach
             if(id !in keep && !exists(id+"-job"))remove(f.name)
@@ -267,6 +286,8 @@ internal class CloudVault private constructor(
                 // interrupted fork must never erase an uncommitted user edit.
                 if(!exists(name.removeSuffix("-result")+"-edits"))remove(name)
             }
+            if(abandoned && name.endsWith("-album") && name.removeSuffix("-album") !in referenced)
+                remove(name)
             if(abandoned && name.endsWith("-segments") && name.removeSuffix("-segments") !in referenced)
                 remove(name)
             if(name.endsWith("-request")){

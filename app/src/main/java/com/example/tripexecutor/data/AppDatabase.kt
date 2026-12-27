@@ -29,8 +29,8 @@ class EnumConverters {
 @Database(
     entities = [TripEntity::class, DayEntity::class, ItemEntity::class, PlaceEntity::class,
         TripPlaceSnapshotEntity::class, TransitDetailEntity::class, ChecklistEntity::class,
-        ExchangeRateEntity::class, RouteCacheEntity::class, ImportDraftEntity::class, Revision::class, Notebook::class],
-    version = 9,
+        ExchangeRateEntity::class, RouteCacheEntity::class, ImportDraftEntity::class, Revision::class, Notebook::class, PlanVersion::class],
+    version = 10,
     exportSchema = true,
 )
 @TypeConverters(EnumConverters::class)
@@ -116,5 +116,13 @@ val Upgrade7 = object : androidx.room.migration.Migration(7,8) {
 val Upgrade8 = object : androidx.room.migration.Migration(8,9) {
     override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
         db.execSQL("ALTER TABLE items ADD COLUMN travelWindow TEXT")
+    }
+}
+
+/** Keep 8.0's undo stack intact. The first local edit captures the baseline lazily. */
+val Upgrade9 = object : androidx.room.migration.Migration(9,10) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS plan_versions (seq INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, tripId TEXT NOT NULL, createdAt INTEGER NOT NULL, label TEXT NOT NULL, departure INTEGER NOT NULL, fingerprint TEXT NOT NULL, payload TEXT NOT NULL, FOREIGN KEY(tripId) REFERENCES trips(id) ON DELETE CASCADE)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_plan_versions_tripId ON plan_versions(tripId)")
     }
 }

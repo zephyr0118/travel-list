@@ -34,7 +34,7 @@ class MigrationFrameworkTest {
             InstrumentationRegistry.getInstrumentation().targetContext,
             AppDatabase::class.java,
             DB_NAME,
-        ).addMigrations(com.example.tripexecutor.data.Upgrade1,com.example.tripexecutor.data.Upgrade2,com.example.tripexecutor.data.Upgrade3,com.example.tripexecutor.data.Upgrade4,com.example.tripexecutor.data.Upgrade5,com.example.tripexecutor.data.Upgrade6,com.example.tripexecutor.data.Upgrade7,com.example.tripexecutor.data.Upgrade8).build()
+        ).addMigrations(com.example.tripexecutor.data.Upgrade1,com.example.tripexecutor.data.Upgrade2,com.example.tripexecutor.data.Upgrade3,com.example.tripexecutor.data.Upgrade4,com.example.tripexecutor.data.Upgrade5,com.example.tripexecutor.data.Upgrade6,com.example.tripexecutor.data.Upgrade7,com.example.tripexecutor.data.Upgrade8,com.example.tripexecutor.data.Upgrade9).build()
         try {
             database.openHelper.writableDatabase
         } finally {
@@ -141,6 +141,28 @@ class MigrationFrameworkTest {
                 check(c.getString(5)=="17:30 左右，班次待核")
             }
             db.query("PRAGMA foreign_key_check").use { check(!it.moveToFirst()) }
+        }
+    }
+
+    @Test fun versionNineAddsHistoryAndPreservesTravelRecords() {
+        val name="migration-9-10-history"
+        helper.createDatabase(name,9).use { db->
+            db.execSQL("""INSERT INTO trips(id,name,status,baseCurrency,coverType,countries,cities,archived,createdAt,updatedAt)
+                VALUES('trip','沿途','UPCOMING','CNY','AUTO','','',0,'then','then')""")
+            db.execSQL("""INSERT INTO items(id,tripId,poolState,type,title,fixedLevel,priority,status,
+                reminderEnabled,bufferLocked,sortOrder,createdAt,updatedAt,travelWindow,purchased,photoUri,actualCostMinor)
+                VALUES('a','trip','TRIP_POOL','TRANSIT','列车','HARD','PREFER','PLANNED',
+                0,0,20,'then','then','window',1,'content://original',28300)""")
+            db.execSQL("INSERT INTO revisions(seq,tripId,assistant,changes) VALUES(5,'trip',1,'[]')")
+        }
+        helper.runMigrationsAndValidate(name,10,true,com.example.tripexecutor.data.Upgrade9).use{db->
+            db.query("SELECT travelWindow,purchased,photoUri,actualCostMinor FROM items").use{c->
+                check(c.moveToFirst() && c.getString(0)=="window" && c.getInt(1)==1 &&
+                    c.getString(2)=="content://original" && c.getInt(3)==28300)
+            }
+            db.query("SELECT seq FROM revisions").use{check(it.moveToFirst() && it.getInt(0)==5)}
+            db.query("SELECT seq FROM plan_versions").use{check(!it.moveToFirst())}
+            db.query("PRAGMA foreign_key_check").use{check(!it.moveToFirst())}
         }
     }
 

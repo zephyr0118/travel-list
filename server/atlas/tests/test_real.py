@@ -44,6 +44,57 @@ class RealCatalogue(unittest.TestCase):
         self.assertTrue(p["url"].startswith("https://"))
         return p
 
+    def test_named_public_terminal_is_distinct_from_other_airports_and_station(self):
+        for name, number, ident in (("双流",1,"w372544412"),("双流",2,"w854222293"),
+                                    ("天府",1,"r18562220"),("天府",2,"r18562218")):
+            terminal = self.point("成都", f"成都{name}国际机场 T{number}航站楼", "AIR")
+            self.assertEqual((ident,"terminal"), (terminal["id"],terminal["precision"]))
+        for name,kind in (("成都双流机场 T3","AIR"),("T2","TRANSPORT"),("成都双流机场 T2","METRO")):
+            self.assertNotEqual("matched",self.a.place(name,"成都",kind=kind)["status"])
+
+    def test_front_and_rear_mountain_do_not_share_a_gate(self):
+        front = self.a.place("青城山前山景区","都江堰",kind="SIGHTSEEING")
+        self.assertEqual(("w410202467","AREA"),(front["point"]["id"],front["point"]["role"]))
+        self.assertEqual(["w1171914288"],[p["id"] for p in front["access"]])
+        self.assertEqual("visitor_centre",front["access"][0]["precision"])
+        self.assertEqual("w471760326",self.point("成都","青城山(后山)")["id"])
+        self.assertNotEqual("matched",self.a.place("青城山前山景区","成都",district="青羊区")["status"])
+        north = [p for p in self.a.place("成都市人民公园","成都")["access"] if p["id"]=="n1192818263"][0]
+        self.assertEqual(("ENTRANCE","gate_side",True),(north["role"], north["precision"], north["pedestrianOnly"]))
+        self.assertIn("未核实",north["reason"])
+
+    def test_pedestrian_street_and_station_concourse_are_not_shops(self):
+        street = self.point("顺德","华盖路步行街","SHOPPING")
+        self.assertEqual(("w520336814","STREET",True),(street["id"],street["role"],street["pedestrianOnly"]))
+        self.assertNotEqual("matched",self.a.place("华盖路步行街","上海",kind="SHOPPING")["status"])
+        desk = self.point("京都","佐川急便 アスティ京都手荷物預かり・宅配カウンター","ACTIVITY")
+        self.assertEqual(("n267316272","building"),(desk["id"],desk["precision"]))
+        self.assertIn("京都",desk["name"])
+
+    def test_local_aliases_do_not_invent_a_restaurant_or_gate(self):
+        street = self.point("京都","伏見稲荷大社 裏参道","FOOD")
+        self.assertEqual(("w297888106","STREET",True), (street["id"],street["role"],street["pedestrianOnly"]))
+        self.assertIn("未指定餐厅",street["reason"])
+        self.assertNotEqual("matched",self.a.place("伏見稲荷大社 裏参道","京都",kind="HOTEL")["status"])
+        self.assertNotEqual("matched",self.a.place("伏見稲荷大社 裏参道","京都",district="東山区",kind="FOOD")["status"])
+        garden = self.point("南京","愚园（胡家花园）","SIGHTSEEING")
+        self.assertEqual(("w91997119","AREA"), (garden["id"],garden["role"]))
+        self.assertNotEqual("matched",self.a.place("愚园（胡家花园）","上海",kind="SIGHTSEEING")["status"])
+
+    def test_pedestrian_bridge_routes_end_on_correct_bank(self):
+        bridge = self.a.place("すみだリバーウォーク","东京",kind="ACTIVITY")
+        self.assertTrue(bridge["point"]["pedestrianOnly"])
+        access = {p["id"]:p for p in bridge["access"]}
+        west, east = access["n9663212548"], access["n7949448596"]
+        self.assertTrue(west["lon"] < east["lon"] and all(p["pedestrianOnly"] for p in (west,east)))
+        mall = self.point("東京", "東京ミズマチ", "ACTIVITY")
+        tower = self.point("东京","東京スカイツリー","SIGHTSEEING")
+        for origin,destination in [(east,mall),(mall,tower)]:
+            path = self.a.route(origin,destination,"walk")
+            self.assertEqual("routed",path["status"])
+            self.assertTrue(0 < path["distanceM"] < 1200)
+            self.assertTrue(path["durationMinutes"] > 0 and max(path["startOffsetM"],path["endOffsetM"])<=30)
+
     def test_stations_separate_lines_and_unassigned_platforms(self):
         if not all((self.root / pack / "entries.sqlite").is_file()
                    for pack in ("cataluna", "languedoc-roussillon")):

@@ -19,6 +19,27 @@ class Review(NamedTuple):
 
 
 PHOTOS: dict[str, Review] = {
+    "w91997119": Review("南京市", "愚园", "漢服を着る大学生たちは小舟に乗る.jpg",
+                        "M107621156", "e2d98096ee733dc82f4766ec5a830297c20b3dfd","2026-12-28"),
+    "w852229507": Review("東京", "すみだリバーウォーク", "すみだリバーウォークと東京スカイツリー20240407-IMG 0575.jpg",
+                         "M147956390", "af645b76b9e7863c34abe6c4608a60583399b908"),
+    # This is an in-park view of Shangqing Palace. No entrance or gate binding.
+    "w410202467": Review("成都市", "青城山", "青城山上清宫-山门 01.jpg",
+                         "M129740166", "fa7dccf0d0f60c5bedec03e9d05bb7785eb409a1"),
+    # These are the two joined pedestrian sections of one street in Nankai
+    # (common OSM node 3040919381). The photograph never changes navigation.
+    "w299981954": Review("天津市", "古文化街", "天津古文化街春节灯会.jpg",
+                         "M159144021", "648abaddd0f0c424fed34b596c9f4944285a924f"),
+    "w1094066480": Review("南京市", "南京市博物馆", "Chaotiangong Dachengdian 2018.jpg",
+                          "M67407668", "795a59384e78e4e5a88186d47d1b653efcecb80b"),
+    "r2142077": Review("上海市", "外滩", "The Bund, Shanghai at night.jpg",
+                       "M169214693", "a01428bfc54e4ce9d7fb12c9acfa998e31b6e9d9"),
+    "Q28769": Review("南京市", "明孝陵", "明孝陵明楼2019.jpg",
+                     "M83958951", "c0a4ee004a80ea1d1d622c9d2c2a8c490d003dfd"),
+    "w91008673": Review("東京", "本殿", "Main Hall of Sensoji.jpg",
+                        "M91568531", "0a7be2c91640b14aa68ad00f09ce7dc5a1169de4"),
+    "w859751371": Review("東京", "仲見世商店街", "Nakamise dori.jpg",
+                         "M998074", "bf8affde47668eea5bcc47454ba60601806230ae"),
     "r9436735": Review("大阪府", "関西国際空港", "関西国際空港全体写真20220811.jpg",
                        "M122423951", "0d94c092b61e512b357bacfb13e4ec3e59e25cb4"),
     "g13532958": Review("万宁市", "石梅湾", "Shimei Bay in Wanning.jpg",
