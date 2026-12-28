@@ -42,8 +42,8 @@ sudo bash deploy/check.sh '' geoapify.poi rail.timetable notes.compare_selected
 
 | 设置 | 意义 |
 | --- | --- |
-| `artDaily` | 默认 0，不自动绘图。正整数限制全服务每天的预占张数，最高 24，按 UTC 计日。每一授权身份每天、每个计划整个生命周期各最多 3 次新请求。必须同时启用增强、允许后台配图且取得用户授权。计数只控制张数，费用以网关账单为准 |
-| `albumEnabled` | 设为 false 关闭后台实景补查及插画，不修改已生成的正文。仅关闭绘图可单设 `artDaily` 为 0 |
+| `artEnabled` | 开启后先找实景，取得逐景点补绘授权的任务按缺图景点去重生成，不设每日或单行程张数上限。旧版授权保持原范围。按网关实际调用计费 |
+| `albumEnabled` | 设为 false 关闭后台实景补查及插画，不修改已生成的正文。仅关闭绘图可单设 `artEnabled` 为 false |
 | `localRepair` | 设为 false 停用成稿时的局部时间修正。保留原有时刻检查及模型修复 |
 | `localWalk` | 设为 false 停用新增的离线步行补查。其它地点与交通工具按原有配置运行 |
 

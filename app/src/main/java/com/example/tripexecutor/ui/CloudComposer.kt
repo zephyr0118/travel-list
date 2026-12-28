@@ -207,7 +207,9 @@ internal fun CloudPlan.route(studio:Studio,append:String?,fromNewTrip:Boolean=fa
         uncertain=current?.status=="unknown")
     studio.lastError=""
     val scope=vm.context.publicInfoEnabled().let{it to (it && vm.context.autoRoutesEnabled())}
-    if(!studio.configured || !canSync || !options.permits(request,scope)){
+    if(!studio.configured || !canSync || !options.permits(request,scope) ||
+        (options.fillSights==null && request.intent=="plan" && !request.sensitive &&
+            request.trip==null && request.previous==null && request.prior==null && scope.second)){
         studio.cloudConsent=request
     }else send(request,false,studio.mask,studio.localOcr)
     return true
@@ -236,7 +238,8 @@ internal fun CloudPlan.local(studio:Studio){
     }
 }
 
-internal fun CloudPlan.send(choice:CloudPrompt,always:Boolean,mask:Boolean,ocr:Boolean,permissions:PlannerPermissions?=null){
+internal fun CloudPlan.send(choice:CloudPrompt,always:Boolean,mask:Boolean,ocr:Boolean,permissions:PlannerPermissions?=null,
+    fillSights:Boolean?=null){
     val studio=vm.studio
     if(preparing!=null || studio.thread.id!=choice.session || !canSync)return
     val session=choice.session
@@ -275,7 +278,7 @@ internal fun CloudPlan.send(choice:CloudPrompt,always:Boolean,mask:Boolean,ocr:B
                 focusDay=choice.day,dayOnly=choice.day!=null,appendTo=choice.appendTo,
                 intent=choice.intent,sensitive=choice.sensitive,imported=choice.imported,
                 model=options.model,search=search,routes=routes,approved=true,sessionTrip=choice.sessionTrip,
-                allowArt=options.autoArt && !choice.sensitive && outline==null && choice.trip==null &&
+                allowArt=(fillSights ?: options.fillSights ?: false) && !choice.sensitive && outline==null && choice.trip==null &&
                     choice.intent=="plan" && search && routes)
             val frozen=try{
                 withContext(Dispatchers.Default){
@@ -291,6 +294,8 @@ internal fun CloudPlan.send(choice:CloudPrompt,always:Boolean,mask:Boolean,ocr:B
                 ocr!=studio.localOcr && session==studio.thread.id)
                 throw CloudFailure("资料范围刚刚变化。请重新确认后发送。",true)
             permissions?.approve()
+            if(permissions!=null && fillSights!=null && search && routes && !choice.sensitive)
+                saveOptions{it.copy(autoArt=fillSights,fillSights=fillSights)}
             if(always && !choice.sensitive)saveOptions{it.allow(choice,selectedScope)}
             withContext(Dispatchers.IO){
                 client.vault.ensureIdentity()

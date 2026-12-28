@@ -1,4 +1,5 @@
 """Offline image queue, disclosure, billing and race checks."""
+import base64
 import io
 import tempfile
 import unittest
@@ -224,7 +225,7 @@ class Album(unittest.TestCase):
         self.assertEqual(self.model.artwork.call_count,1)
         self.assertEqual(album(self.store,self.user,pid)["entries"][0]["code"],"uncertain")
 
-    def test_three_slots_and_daily_cap(self):
+    def test_legacy_inline_album_honours_its_original_consent(self):
         pid = self.create([sight(i) for i in range(5)])
         self.run_all()
         self.assertEqual(self.model.artwork.call_count,3)
@@ -232,8 +233,48 @@ class Album(unittest.TestCase):
                          if x["kind"] == "illustration"],["cover","stop","stop"])
         other = self.create([sight(12)])
         self.run_all()
-        self.assertEqual(album(self.store,self.user,other)["entries"][0]["code"], "budget")
-        self.assertEqual(self.model.artwork.call_count,3)
+        self.assertEqual(album(self.store,self.user,other)["entries"][0]["kind"], "illustration")
+        self.assertEqual(self.model.artwork.call_count,4)
+
+    def test_complete_fills_all_missing_sights_and_detaches_pixels(self):
+        from travel.album import artwork
+        pid = self.create([sight(i) for i in range(7)], media="complete")
+        self.run_all()
+        data = album(self.store,self.user,pid)
+        self.assertEqual(self.model.artwork.call_count,7)
+        self.assertEqual(len(data["entries"]),7)
+        for entry in data["entries"]:
+            self.assertTrue(entry["separate"])
+            self.assertNotIn("content",entry)
+        sha = data["entries"][0]["sha256"]
+        image = artwork(self.store,self.user,pid,sha,data["digest"])
+        self.assertEqual(sha256(base64.b64decode(image["content"])).hexdigest(),sha)
+        with self.assertRaises(Problem):
+            artwork(self.store,"stranger",pid,sha,data["digest"])
+        with self.assertRaises(Problem):
+            artwork(self.store,self.user,pid,sha,"0"*64)
+        other = self.create([sight(3),sight(8)],media="complete")
+        self.run_all()
+        self.assertEqual(self.model.artwork.call_count,8)
+        self.assertTrue(album(self.store,self.user,other)["entries"][0]["cached"])
+
+    def test_already_delivered_real_only_album_can_be_filled_once(self):
+        pid = self.create([sight(1),sight(2)],media="real")
+        self.run_all()
+        prev = album(self.store,self.user,pid)
+        body = dict(action="fill", version=1, digest=prev["digest"])
+        with self.assertRaises(Problem):
+            control(self.store,self.user,pid,"missing-auth",body)
+        for _ in range(2):
+            control(self.store,self.user,pid,"explicit",body,"a")
+        self.run_all()
+        self.assertEqual(self.model.artwork.call_count,2)
+        after = album(self.store,self.user,pid)
+        self.assertEqual(len(after["entries"]),2)
+        self.assertGreater(after["serial"],prev["serial"])
+        with self.assertRaises(Problem):
+            control(self.store,self.user,pid,"another",body,"a")
+        self.assertEqual(self.store.read(self.user,pid)["version"],1)
 
     def test_bad_image_and_near_duplicate(self):
         self.model.artwork.return_value = b"bad", {}

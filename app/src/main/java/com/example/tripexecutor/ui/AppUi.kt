@@ -113,11 +113,12 @@ import java.io.File
         else -> page
     }
     val detailBar=remember(page,vm.focus){mutableIntStateOf(0)}
+    val sight=if (page=="详情") b?.stop(vm.focus)?.takeIf { it.visitable() } else null
     Scaffold(modifier=Modifier.imePadding(),snackbarHost={
         if(page=="详情")DetailSnackbar(snack,detailBar)
         else SnackbarHost(snack,Modifier.padding(bottom=if(page in listOf("日程","编辑","导入预览","变更预览"))72.dp else 0.dp))
     },topBar={
-        if(page!="日程" && page!="编辑") AlongTopBar(vm,page,title,rootTab,b!=null)
+        if(page!="日程" && page!="编辑" && sight==null) AlongTopBar(vm,page,title,rootTab,b!=null)
     },bottomBar={
         if(rootTab || page in listOf("旅行","我的")) Navigation(vm,page)
         // The dedicated detail page already supplies DetailActions.
@@ -164,7 +165,9 @@ import java.io.File
                         "总览" -> Overview(vm,b)
                         "日程" -> Schedule(vm,b)
                         "跟走" -> Now(vm,b,true)
-                        "详情"->key(vm.focus){CompositionLocalProvider(LocalDetailBarHeight provides detailBar){Guide(vm,b)}}
+                        "详情"->key(vm.focus){CompositionLocalProvider(LocalDetailBarHeight provides detailBar){
+                            if(sight!=null) SightDetail(vm,b,sight) else Guide(vm,b)
+                        }}
                         "改计划" -> Replan(vm,b)
                         "改程历史" -> PlanHistory(vm,b)
 

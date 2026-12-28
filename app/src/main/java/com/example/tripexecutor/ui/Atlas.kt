@@ -108,7 +108,7 @@ val atlas=listOf(
         LazyColumn(Modifier.weight(1f).fillMaxWidth().clipToBounds().testTag("guide-scroll"),
             contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 24.dp)) {
             item("station/" + s.id) {
-                if (!inline) {
+                if (!inline && !LocalSightDrawer.current) {
                     Gap(12)
                     Text(s.title, fontWeight = FontWeight.Bold, color = coal, fontSize = 24.sp, lineHeight = 30.sp)
                     Gap(12)

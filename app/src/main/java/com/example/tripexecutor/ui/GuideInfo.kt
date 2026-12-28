@@ -101,7 +101,23 @@ import kotlinx.coroutines.*
     val location = city?.takeIf(String::isNotBlank) ?: s.address?.takeIf { it.isNotBlank() && it != s.title }
     val line = listOfNotNull(day?.tabName(), location, zone, model.status.takeUnless { ticket },
         if (s.isAiSuggestion()) "AI 建议" else null).distinct().joinToString(" · ")
-    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
+    if(LocalSightDrawer.current && !ticket) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            SightPill(listOfNotNull(city?.removeSuffix("市")?.takeIf{it.isNotBlank()},model.category)
+                .joinToString(" · "),true)
+            if(time!=null)SightPill(time)
+            if(duration!=null)SightPill(duration)
+            if(model.status!=null)SightPill(model.status)
+            if(s.isAiSuggestion())SightPill("AI 建议")
+        }
+        val secondary=listOfNotNull(day?.tabName(),location?.takeIf{city.isNullOrBlank()},zone).joinToString(" · ")
+        if(secondary.isNotBlank()){
+            Gap(4)
+            Text(secondary,Modifier.clickable(role=Role.Button,onClickLabel="在地图查看此站",onClick=showMap),
+                color=muted,fontSize=12.sp,lineHeight=18.sp)
+        }
+    } else FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp)) {
         if (!ticket) {
             val tint = model.tint()
@@ -289,6 +305,8 @@ import kotlinx.coroutines.*
         s.travelEvidence != null && s.stationSources()?.entries?.isEmpty() != true
     }
     if (facts.isEmpty() && entry == null && window == null && !showSources && !arrival) return
+    val framed=LocalSightDrawer.current && (facts.isNotEmpty() || entry!=null || window!=null || arrival)
+    val information:@Composable ()->Unit = {
     if (facts.isNotEmpty() || entry != null || window != null || arrival) {
         val heading = when {
             s.type == ItemType.FOOD -> "到店前"
@@ -296,7 +314,7 @@ import kotlinx.coroutines.*
             arrival && facts.isEmpty() && entry == null && window == null -> "怎么到这里"
             else -> "出发前留意"
         }
-        GuideSubhead(heading)
+        if(framed){ SightHeading("实用信息"); Gap(8) }else GuideSubhead(heading)
     }
     if (arrival) GuideArrival(vm, b, s, gate, address, named, showMap)
     facts.forEach { (name, body) ->
@@ -336,6 +354,11 @@ import kotlinx.coroutines.*
         Gap(8)
         Caption("按行程记录整理，出行前再看当日公告")
     }
+    }
+    if(framed) {
+        Gap(19)
+        SightGroup { information() }
+    }else information()
     if (showSources) SourceSheet(b, s, vm.journeyClock.instant().toEpochMilli())
 }
 

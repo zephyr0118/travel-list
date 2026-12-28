@@ -516,7 +516,9 @@ internal class CloudResources(private val vm:MainViewModel,
             val vault=if(job.acceptsAlbum && job.albumSaved>0 &&
                 (retry || job.created>PublicData.mediaClearedAt(mediaContext)))vm.cloud.requireService().vault else null
             val supplemental=if(vault!=null)withContext(Dispatchers.IO){
-                runCatching{result.albumContent(job,vault.album(job))}.getOrDefault(AlbumContent())
+                runCatching{result.albumContent(job,vault.album(job)){entry->
+                    entry.decodeArt(false,vault,job)?.let{it.recycle();true}==true
+                }}.getOrDefault(AlbumContent())
             }else AlbumContent()
             if(binding[job.key]!=owner || generation!=publicWrites.generation())return@launchWork
             if(vault!=null){

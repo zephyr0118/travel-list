@@ -3,7 +3,7 @@
 这是一个以本地数据为核心的 Android 旅行规划与当天执行 App。使用 Kotlin、Jetpack Compose、Room、Hilt、
 DataStore、Android Keystore、Coroutines/Flow 与 kotlinx.serialization。
 
-## 8.5.1
+## 8.5.2
 
 - **回答沿途 AI**　遇到规划前的追问，可逐项点选、手填，或一次写下全部回答。提交前可回看和修改。旧任务也会尝试整理问题和日期表。
 - **景点怎么玩**　在攻略和日程里点开景点，查看游览顺序、沿途看点和位置。部分景区有可缩放的离线地图，地图点与步骤相互定位。[数据来源和覆盖范围](tools/VISIT_ATLAS.md)

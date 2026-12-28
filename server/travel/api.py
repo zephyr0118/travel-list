@@ -99,14 +99,18 @@ class Service:
         path = PATH.fullmatch(u.path)
         require(path, 404, "not_found")
         pid, action = path.groups()
-        if action == "album" and pid and not u.query:
-            from .album import album, control
+        if action == "album" and pid:
+            from .album import album, artwork, control
+            if u.query:
+                match = re.fullmatch(r"image=([a-f0-9]{64})&digest=([a-f0-9]{64})", u.query)
+                require(method == "GET" and match)
+                return 200, artwork(store, owner, pid, *match.groups())
             if method == "GET":
                 return 200, album(store, owner, pid)
             require(method == "POST", 405, "method")
             idem = http.one("Idempotency-Key")
             require(KEY.fullmatch(idem), 400, "idempotency_required")
-            return 200, control(store, owner, pid, idem, http.json(1024))
+            return 200, control(store, owner, pid, idem, http.json(1024), auth)
         if method == "GET":
             require(action in (None, "events", "result"), 404, "not_found")
             if pid and action != "events":

@@ -52,7 +52,7 @@ class CloudAlbum85Test {
         assertFalse(CloudOptions().autoArt)
         assertEquals("real",frozen(job))
         val yes=job.copy(allowArt=true)
-        assertEquals("illustrated",frozen(yes))
+        assertEquals("complete",frozen(yes))
         assertNull(frozen(yes.copy(search=false)))
         assertNull(frozen(yes.copy(routes=false)))
         assertEquals("real",frozen(yes.copy(sensitive=true)))

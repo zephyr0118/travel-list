@@ -17,6 +17,7 @@ internal fun CloudJob.withAction(name:String,text:String="",interrupt:Boolean=fa
         "cancel"->(active || status=="partial") && status!="stopping"
         "resume"->status=="paused" || !legacy && status=="partial"
         "albumPause"->acceptsAlbum && albumRunning
+        "albumFill"->canFillSights
         "albumResume"->acceptsAlbum && albumState=="paused"
         "albumCancel"->acceptsAlbum && (albumRunning || albumState=="paused")
         "delete"->!legacy && !active
@@ -47,7 +48,7 @@ internal fun CloudJob.acknowledgeAction(packet:JsonObject):CloudJob {
         "undo"->supplements.dropLast(1)
         else->supplements
     }
-    return next.copy(command=null,supplements=extras,
+    return next.copy(command=null,supplements=extras,allowArt=allowArt || action.name=="albumFill",
         heldSupplement=if(action.name=="supplement")"" else heldSupplement)
         .trace("已确认"+action.actionLabel())
 }
@@ -168,6 +169,17 @@ internal class CloudSync(
         val packet=transport.request(CloudRequest("GET",job.remotePath()+"/album"),access())
         val serial=packet.validateAlbum(job,job.albumSerial)
         val next=job.copy(albumSaved=serial,albumSerial=serial,albumState=packet.cloudString("state")!!,albumFailures=0)
+        if(job.allowArt && !job.sensitive) {
+            val proof=requireNotNull(job.brief).digest
+            val requested=packet.cloudList("entries").filterIsInstance<JsonObject>()
+                .filter{it.cloudString("kind")=="illustration" && it.cloudBool("separate")==true}
+                .mapNotNull{it.cloudString("sha256")}.distinct()
+            for(hash in requested){
+                if(withContext(Dispatchers.IO){vault.imageBytes(job,hash)!=null})continue
+                val image=transport.request(CloudRequest("GET",job.remotePath()+"/album?image=$hash&digest=$proof"),access())
+                withContext(Dispatchers.IO){vault.keepImage(next,hash,image)}
+            }
+        }
         withContext(Dispatchers.IO){vault.keepAlbum(next,packet)}
         return next
     }
@@ -259,7 +271,8 @@ internal class CloudSync(
                 return
             }
             if(state.command?.name in albumActions && e is CloudFailure && e.code in setOf(404,409)){
-                recorded(state.copy(command=null,albumFailures=0).trace("配图状态已变化，正在核对"))
+                recorded(state.copy(command=null,albumFailures=0,failure=if(state.command?.name=="albumFill")
+                    "没有可补绘的景点，或云端原稿已更新、过期。" else "").trace("配图状态已变化，正在核对"))
             }else if(state.acceptsAlbum && state.command==null && state.needsSync &&
                 (e !is CloudFailure || e.code !in setOf(401,403))){
                 recorded(state.copy(albumFailures=state.albumFailures+1,retryAt=System.currentTimeMillis()+30_000L))

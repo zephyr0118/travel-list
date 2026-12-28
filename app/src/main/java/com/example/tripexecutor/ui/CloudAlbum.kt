@@ -21,7 +21,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.*
 
 internal val albumStates=setOf("queued","working","paused","cancelled","failed","done")
-internal val albumActions=setOf("albumPause","albumResume","albumCancel")
+internal val albumActions=setOf("albumPause","albumResume","albumCancel","albumFill")
 
 internal fun JsonObject.validateAlbum(job:CloudJob,minimum:Long):Long {
     require(job.acceptsAlbum && job.accepted && job.remote==cloudString("id") &&
@@ -29,8 +29,7 @@ internal fun JsonObject.validateAlbum(job:CloudJob,minimum:Long):Long {
     val serial=requireNotNull(cloudLong("serial"))
     require(serial in maxOf(minimum,1L)..1_000_000L && cloudString("state") in albumStates)
     val entries=requireNotNull(get("entries") as? JsonArray)
-    require(entries.size<=32 && entries.all{it is JsonObject} &&
-        entries.count{it.jsonObject.cloudString("kind")=="illustration"}<=3)
+    require(entries.all{it is JsonObject})
     return serial
 }
 
@@ -60,8 +59,10 @@ internal fun JsonObject.artBytes():ByteArray?=runCatching {
     bytes
 }.getOrNull()
 
-private fun JsonObject.decodeArt(large:Boolean):Bitmap? {
-    val bytes=artBytes() ?: return null
+internal fun JsonObject.decodeArt(large:Boolean,vault:CloudVault?=null,job:CloudJob?=null):Bitmap? {
+    val bytes=if(cloudBool("separate")==true && job!=null)
+        vault?.imageBytes(job,cloudString("sha256") ?: return null) ?: return null
+        else artBytes() ?: return null
     val opt=BitmapFactory.Options().apply{inJustDecodeBounds=true}
     BitmapFactory.decodeByteArray(bytes,0,bytes.size,opt)
     if(opt.outMimeType!="image/jpeg" || opt.outWidth.toLong()!=cloudLong("width") ||
@@ -76,7 +77,8 @@ internal data class AlbumArt(val photo:Photo,val keys:Set<String>,val cover:Bool
     val previews:Set<String> = emptySet())
 internal data class AlbumContent(
     val pictures:Map<String,List<JsonObject>> = emptyMap(),val art:List<AlbumArt> = emptyList(),
-    val generated:Int=0,val reused:Int=0,val unknown:Boolean=false,val limited:Boolean=false
+    val generated:Int=0,val reused:Int=0,val unknown:Boolean=false,val limited:Boolean=false,
+    val gaps:Int=0
 )
 
 internal fun CloudResult.albumContent(job:CloudJob,packet:JsonObject?,decode:(JsonObject)->Boolean={
@@ -142,7 +144,8 @@ internal fun CloudResult.albumContent(job:CloudJob,packet:JsonObject?,decode:(Js
             }
         }
     }
-    return AlbumContent(extra,art.distinctBy{it.digest},generated,reused,unknown,limited)
+    val gaps=packet.cloudList("entries").filterIsInstance<JsonObject>().count{it.cloudString("kind")=="missing"}
+    return AlbumContent(extra,art.distinctBy{it.digest},generated,reused,unknown,limited,gaps)
 }
 
 private val generatedAttachment=Regex("ai-[a-f0-9-]{36}[.]png")
@@ -174,7 +177,7 @@ internal object JourneyArt {
             records[uri]=Record(job.key,art,{large->
                 vault.album(job)?.cloudList("entries")?.filterIsInstance<JsonObject>()?.firstOrNull{
                     it.cloudString("kind")=="illustration" && it.cloudString("sha256")==art.digest
-                }?.decodeArt(large)
+                }?.decodeArt(large,vault,job)
             },hidden)
         }
         changes.update{it+1}
@@ -232,20 +235,37 @@ internal object PhotoFraming {
     @Synchronized fun alignment(uri:String?):Alignment=uri?.let{frames[it]} ?: Alignment.Center
 }
 
+@Composable internal fun FillPictures(vm:MainViewModel,job:CloudJob) {
+    if(!job.canFillSights)return
+    var review by remember(job.resultKey){mutableStateOf(false)}
+    val enabled=vm.cloud.canSync && vm.cloud.connected && job.command==null && !vm.cloud.working(job.key)
+    Action("补齐缺图景点",enabled=enabled){review=true}
+    if(review)AiSheet(onDismissRequest={review=false},title={Head("为这份行程补图")},text={
+        Text("先找实景。仍缺图的景点会用公开地名和季节绘制 AI 示意，不限张数，可能按张计费。不会重排行程，也不发送个人照片。",color=coal,lineHeight=23.sp)
+    },confirmButton={Action("开始补图",filled=true,enabled=enabled){
+        review=false
+        vm.cloud.command(job.key,"albumFill",replyTo=job)
+    }},dismissButton={Action("取消"){review=false}})
+}
+
 @Composable internal fun AlbumStatus(vm:MainViewModel,job:CloudJob,content:AlbumContent?) {
     val cloud=vm.cloud
-    if(!job.acceptsAlbum || job.albumState.isEmpty())return
+    if(!job.acceptsAlbum)return
+    val fill=job.canFillSights && (job.albumState.isEmpty() || job.albumState in setOf("cancelled","failed") ||
+        (content?.gaps ?: 0)>0)
     val text=when{
         job.albumFailures>=3->"补图暂未同步，攻略已保存"
-        job.albumRunning->"云端正在精选配图，离开后仍可继续"
+        job.albumRunning->if(job.allowArt)"云端正在找实景、补绘缺图，离开后仍会继续" else "云端正在精选实景，离开后仍会继续"
         job.albumState=="paused"->"已暂停补图"
         job.albumState=="cancelled"->"已停止补图，已取回的图片保留"
         job.albumState=="failed"->"部分图片未能取回"
         content?.unknown==true->"绘图结果未确认，已停止自动重试"
-        content?.limited==true->"绘图未启用或已到额度，保留实景"
+        content?.limited==true->"这次未能补绘，可用实景已保留"
+        (content?.gaps ?: 0)>0->"配图已结束，仍有 "+content?.gaps+" 处未取得合格图片"
         else->null
     }
     if(text!=null){Gap(8);Caption(text)}
+    if(fill)FillPictures(vm,job)
     val working=cloud.working(job.key) || job.command!=null
     if(job.albumRunning || job.albumState=="paused" || job.albumFailures>=3){
         Strip{

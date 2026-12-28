@@ -25,6 +25,9 @@ CREATE TABLE IF NOT EXISTS albums(
  digest TEXT NOT NULL, serial INTEGER NOT NULL, state TEXT NOT NULL, queue BLOB,
  receipt BLOB NOT NULL, auth BLOB, due INTEGER DEFAULT 0, lease TEXT);
 CREATE INDEX IF NOT EXISTS album_queue ON albums(state,due);
+CREATE TABLE IF NOT EXISTS album_images(
+ plan TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE, sha TEXT NOT NULL,
+ data BLOB NOT NULL, PRIMARY KEY(plan,sha));
 CREATE TABLE IF NOT EXISTS album_snapshots(
  plan TEXT NOT NULL, version INTEGER NOT NULL, digest TEXT NOT NULL, serial INTEGER NOT NULL,
  state TEXT NOT NULL, queue BLOB, receipt BLOB NOT NULL, authorized INTEGER NOT NULL,
@@ -108,7 +111,7 @@ def candidates(plan):
             subjects[entity] = dict(point=p, rows=[row["id"]], season=season(day, p), art=allow,
                 weak=bool(photos), rank=(0 if row["type"] == "SIGHTSEEING" else 1 if allow else 2),
                 code=row.get("photoStatus", "missing"))
-    items = sorted(subjects.values(), key=lambda s: s["rank"])[:32]
+    items = sorted(subjects.values(), key=lambda s: s["rank"])
     return items, cover
 
 
@@ -119,8 +122,12 @@ def schedule(store, db, pid, version, result, payload):
     todo, cover = candidates(result["plan"])
     if not todo:
         return
-    ai = payload["media"] == "illustrated" and any(e["art"] for e in todo)
-    queue = dict(todo=todo, realCover=cover, illustrated=ai, slots=0, phase="real", missing=[])
+    complete = payload["media"] == "complete"
+    ai = (complete or payload["media"] == "illustrated") and any(e["art"] for e in todo)
+    # Older clients negotiated a small, inline response and a different consent.
+    # Only the new format publishes a manifest with separately fetched artwork.
+    queue = dict(todo=todo if complete else todo[:32], realCover=cover, illustrated=ai,
+                 complete=complete, slots=0, phase="real", missing=[])
     db.execute("""INSERT OR REPLACE INTO albums(plan,version,digest,serial,state,queue,receipt,auth)
        SELECT id,?,?,1,'queued',?,?,CASE WHEN ? THEN auth ELSE NULL END FROM plans WHERE id=?""",
        (version, result["digest"], store.seal(queue), store.seal([]), ai, pid))
@@ -170,10 +177,52 @@ def album(store, owner, pid):
                     state=data["state"], entries=store.open(data["receipt"]))
 
 
-def control(store, owner, pid, key, body):
+def artwork(store, owner, pid, sha, digest):
+    with store.db() as db:
+        row = store.fetch(db, owner, pid, summary=True)
+        require(row["state"] == "completed" and row["digest"] == digest, 409, "album_changed")
+        data = db.execute("SELECT receipt FROM albums WHERE plan=? AND version=? AND digest=?",
+                          (pid, row["version"], digest)).fetchone()
+        require(data and any(e.get("separate") and e.get("sha256") == sha and e.get("kind") == "illustration"
+                             for e in store.open(data[0])), 404, "no_image")
+        part = db.execute("SELECT data FROM album_images WHERE plan=? AND sha=?", (pid, sha)).fetchone()
+        require(part, 404, "no_image")
+        return dict(id=pid, version=row["version"], digest=digest, sha256=sha, content=store.open(part[0]))
+
+
+def fill(store, db, owner, pid, auth):
+    """Explicit permission for this immutable plan. Do not call a planner or
+    send the user's transcript, notes, attachments or coordinates to the artist."""
+    row = store.fetch(db, owner, pid)
+    payload = store.open(row["payload"])
+    require(auth and payload.get("routes") and payload.get("search"), 409, "no_picture_scope")
+    prior = db.execute("SELECT * FROM albums WHERE plan=? AND version=? AND digest=?",
+                       (pid, row["version"], row["digest"])).fetchone()
+    require(not prior or prior["state"] in ("done", "failed", "cancelled"), 409, "album_active")
+    previous = store.open(prior["receipt"]) if prior else []
+    result = store.open(row["result"])
+    todo, cover = candidates(result["plan"])
+    finished = set()
+    for entry in previous:
+        if (entry["kind"] == "illustration" or strong_photo(entry.get("photos", [])) or
+                entry.get("code") in {"unknown", "uncertain", "rejected", "removed"}):
+            finished.update(entry["rows"])
+            cover |= entry.get("purpose") == "cover"
+    todo = [e for e in todo if e["art"] and not finished.intersection(e["rows"])]
+    require(todo, 409, "no_missing_sights")
+    # Keep existing weak photos while the worker tries to improve them.
+    queue = dict(todo=todo, realCover=cover, illustrated=True, complete=True, slots=0,
+                 phase="real", missing=[], refill=True)
+    db.execute("""INSERT OR REPLACE INTO albums(plan,version,digest,serial,state,queue,receipt,auth)
+               VALUES(?,?,?,?,'queued',?,?,?)""",
+               (pid, row["version"], row["digest"], prior["serial"]+1 if prior else 1,
+                store.seal(queue), store.seal(previous), store.seal(auth)))
+
+
+def control(store, owner, pid, key, body, auth=None):
     require(set(body) == {"version", "digest", "action"} and type(body["version"]) is int)
     action = body["action"]
-    require(action in ("pause", "resume", "cancel"))
+    require(action in ("pause", "resume", "cancel", "fill"))
     with store.db(True) as db:
         row = store.fetch(db, owner, pid, summary=True)
         require(row["version"] == body["version"] and row["digest"] == body["digest"]
@@ -182,6 +231,9 @@ def control(store, owner, pid, key, body):
         old = db.execute("SELECT sig FROM commands WHERE plan=? AND idem=?", (pid, idem)).fetchone()
         if old:
             require(old[0] == sig, 409, "idempotency_conflict")
+        elif action == "fill":
+            fill(store, db, owner, pid, auth)
+            db.execute("INSERT INTO commands VALUES(?,?,?)", (pid, idem, sig))
         else:
             state = summary(db, row).get("albumState")
             require(state in ("queued", "working", "paused"), 409, "album_finished")
@@ -209,7 +261,7 @@ def briefing(subject, purpose, domain):
                f"仅用于区分画集，不绘制编号 {STYLE}/{LAYOUT}/{ASTRA}/{domain}。")
 
 
-def reserve(store, db, actor, job, request, daily):
+def reserve(store, db, actor, job, request, alternate=None):
     stamp = store.clock()
     signature = store.scope("album", actor, fingerprint(request))
     previous = db.execute("SELECT state,asset FROM art_calls WHERE signature=?", (signature,)).fetchone()
@@ -217,11 +269,13 @@ def reserve(store, db, actor, job, request, daily):
         if previous["state"] == "ready" and previous["asset"]:
             return None, dict(store.open(previous["asset"]), cached=True)
         return None, {"code": "uncertain" if previous["state"] in ("sent","unknown") else previous["state"]}
-    day = stamp - stamp % 86400
-    if (db.execute("SELECT COUNT(*) FROM art_calls WHERE started>=?", (day,)).fetchone()[0] >= daily or
-        db.execute("SELECT COUNT(*) FROM art_calls WHERE actor=? AND started>=?", (actor,day)).fetchone()[0] >= 3 or
-        db.execute("SELECT COUNT(*) FROM art_calls WHERE job=?", (job,)).fetchone()[0] >= 3):
-        return None, {"code": "budget"}
+    if alternate:
+        other = store.scope("album", actor, fingerprint(alternate))
+        prior = db.execute("SELECT state,asset FROM art_calls WHERE signature=?", (other,)).fetchone()
+        if prior:
+            if prior["state"] == "ready" and prior["asset"]:
+                return None, dict(store.open(prior["asset"]), cached=True)
+            return None, {"code": "uncertain" if prior["state"] in ("sent", "unknown") else prior["state"]}
     db.execute("INSERT INTO art_calls(signature,actor,job,started,state) VALUES(?,?,?,?,'sent')",
                (signature, actor, job, stamp))
     return signature, None
@@ -280,24 +334,24 @@ class AlbumWorker:
     def policy(self):
         registry = getattr(self.atlas, "tools_registry", None)
         policy = registry().policy if registry else {}
-        limit = policy.get("artDaily", 0)
-        if policy.get("enabled") is not True or policy.get("albumEnabled") is False or type(limit) is not int:
-            return 0
-        return max(0, min(24, limit))
+        return (policy.get("enabled") is True and policy.get("albumEnabled") is not False
+                and policy.get("artEnabled") is True)
 
     def generate(self, r, subject, purpose):
         store = self.store
-        daily = self.policy()
-        if not daily or not r["auth"]:
+        if not self.policy() or not r["auth"]:
             return {"code": "disabled"}
         actor = r["bearer"]
         job = store.scope("art-plan", r["plan"])
-        domain = store.scope("gallery", actor, subject["point"]["id"], purpose)[:20]
-        request = briefing(subject, purpose, domain)
+        def render(use):
+            domain = store.scope("gallery", actor, subject["point"]["id"], use)[:20]
+            return briefing(subject, use, domain)
+        request = render(purpose)
+        alternate = render("stop" if purpose == "cover" else "cover")
         auth = store.open(r["auth"])
         with store.db(True) as db:
             self.check(db, r)
-            signature, hit = reserve(store, db, actor, job, request, daily)
+            signature, hit = reserve(store, db, actor, job, request, alternate)
         if hit:
             return hit
 
@@ -390,7 +444,9 @@ class AlbumWorker:
                 due = max(due, queue["todo"][0].get("after", 0))
             elif queue["missing"]:
                 queue["phase"] = "art"
-                limit = 2 if queue["realCover"] else 3
+                # The old Android protocol explicitly consented to a limited
+                # inline set. A complete album has no count or daily ceiling.
+                limit = len(queue["missing"]) if queue.get("complete") else (2 if queue["realCover"] else 3)
                 queue["missing"].sort(key=lambda e: e["rank"])
                 queue["todo"] = queue["missing"][:limit]
                 entries.extend(skipped(e, "priority") for e in queue["missing"][limit:])
@@ -404,12 +460,23 @@ class AlbumWorker:
             if item["kind"] == "illustration":
                 item.pop("code", None)
             entries.append(item)
-            if asset.get("code") in ("unknown", "uncertain", "budget", "disabled"):
+            if asset.get("code") == "disabled" or (not queue.get("complete") and
+                    asset.get("code") in ("unknown", "uncertain", "budget")):
                 entries.extend(skipped(e, "withheld") for e in queue["todo"])
                 queue["todo"] = []
         more = bool(queue["todo"])
         with self.store.db(True) as db:
             self.check(db, r)
+            if queue.get("complete") and item.get("kind") == "illustration" and "content" in item:
+                db.execute("INSERT OR IGNORE INTO album_images VALUES(?,?,?)",
+                           (r["plan"], item["sha256"], self.store.seal(item.pop("content"))))
+                item["separate"] = True
+            if queue.get("refill"):
+                # Replace a row only once a new answer has actually arrived.
+                by_row = {}
+                for entry in entries:
+                    by_row[tuple(entry["rows"])] = entry
+                entries = list(by_row.values())
             db.execute("""UPDATE albums SET state=?,serial=serial+1,queue=?,receipt=?,lease=NULL,due=?,
                        auth=CASE WHEN ? THEN auth ELSE NULL END WHERE plan=?""",
                        ("queued" if more else "done", self.store.seal(queue) if more else None,

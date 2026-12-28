@@ -49,6 +49,24 @@ private fun String.mapName(): String {
     }
 }
 
+@Composable internal fun SightMap(data:GuideMap,selected:Int,tag:String,wide:Boolean,open:()->Unit) {
+    Box(Modifier.fillMaxSize().background(Tint)) {
+        Box(Modifier.fillMaxSize().padding(bottom=if(wide)0.dp else 20.dp,end=if(wide)16.dp else 0.dp)
+            .testTag("$tag:map").clickable(role=Role.Button,onClickLabel="展开景点地图",onClick=open)
+            .semantics { contentDescription="景点地图，"+data.markers.joinToString("、"){it.name} }) {
+            VisitCanvas(data,selected,null,hero=true)
+            Row(Modifier.align(Alignment.BottomEnd).padding(end=12.dp,bottom=12.dp)
+                .background(paper,CircleShape).padding(horizontal=12.dp,vertical=9.dp),
+                verticalAlignment=Alignment.CenterVertically){
+                Icon(Icons.Outlined.OpenInFull,null,Modifier.size(17.dp),tint=coal)
+            }
+            Text(data.credit,Modifier.align(Alignment.BottomStart).padding(start=7.dp,end=62.dp,bottom=4.dp)
+                .background(paper.copy(.80f),RoundedCornerShape(4.dp)).padding(horizontal=4.dp,vertical=1.dp),
+                fontSize=10.sp,lineHeight=13.sp,color=muted)
+        }
+    }
+}
+
 @Composable private fun VisitPlot(data: GuideMap, selected: Int, choose: ((Int) -> Unit)? = null) {
     // Attribution participates in measurement, including on a narrow screen
     // with large text. It never covers the route or intercepts taps on pins.
@@ -60,12 +78,12 @@ private fun String.mapName(): String {
     }
 }
 
-@Composable private fun VisitCanvas(data: GuideMap, selected: Int, choose: ((Int) -> Unit)?) {
+@Composable private fun VisitCanvas(data: GuideMap, selected: Int, choose: ((Int) -> Unit)?,hero:Boolean=false) {
     val night = paper.luminance()<.5f
-    val full = choose!=null
-    val ink = if (night) Color(0xffe3ecf4) else Color(0xff253548)
+    val full = choose!=null || hero
+    val ink = if (night) Color(0xffe3ecf4) else Color(0xff222222)
     val halo = if (night) Color(0xff1b2634) else Color.White
-    val blue = journeyBlue
+    val blue = if(night)Color(0xff007fa9) else Color(0xff19bafb)
     val density = LocalDensity.current
     val labels = remember(data) { data.markers.map { it.name.mapName() } }
     val font = remember(full,density) {
@@ -86,7 +104,7 @@ private fun String.mapName(): String {
         }
     }
     val key = remember(data) { labels.toSet() }
-    BoxWithConstraints(Modifier.fillMaxSize().background(if (night) Color(0xff202c37) else Color(0xfff0f3f5))) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(if (night) Color(0xff202c37) else Color(0xfff5f5f7))) {
         val w=maxWidth.value
         val h=maxHeight.value
         val fit=remember(data,w,h,full) { data.initialView(w,h,full).camera }
@@ -99,7 +117,7 @@ private fun String.mapName(): String {
         }
         val onSelect by rememberUpdatedState(choose)
         val display by rememberUpdatedState(pins)
-        val gestures=if (!full) Modifier else Modifier.pointerInput(fit) {
+        val gestures=if (choose==null) Modifier else Modifier.pointerInput(fit) {
             detectTransformGestures { at,pan,zoom,_ ->
                 val current=manual ?: fit
                 val moved=current.move(pan.x/density.density.toDouble(),pan.y/density.density.toDouble(),
@@ -156,11 +174,11 @@ private fun String.mapName(): String {
                     val r=(if (number==null) { if (chosen) 8 else 5 }
                         else if (chosen) { if(full) 14 else 11 }
                         else if (full) 11 else 9)*d
-                    if (chosen) drawCircle(blue.copy(.16f),r+6*d,p)
-                    drawCircle(halo,r+1.8f*d,p)
-                    drawCircle(if (chosen) blue else ink,r,p)
+                    if (chosen) drawCircle(blue.copy(.13f),r+5*d,p)
+                    drawCircle(Color.White,r+1.8f*d,p)
+                    drawCircle(if (chosen) Color(0xff151515) else blue,r,p)
                     if (number!=null) {
-                        numbers.color=if (chosen) android.graphics.Color.WHITE else halo.toArgb()
+                        numbers.color=android.graphics.Color.WHITE
                         canvas.drawText(number.toString(),p.x,p.y-(numbers.ascent()+numbers.descent())/2,numbers)
                     }
                 }
@@ -180,7 +198,7 @@ private fun String.mapName(): String {
                 }
             }
         }
-        if (full) IconButton(onClick={manual=null},modifier=Modifier.align(Alignment.TopEnd).padding(5.dp)
+        if (choose!=null) IconButton(onClick={manual=null},modifier=Modifier.align(Alignment.TopEnd).padding(5.dp)
             .background(paper,CircleShape).testTag("visit:reset")) {
             Icon(Icons.Outlined.CropFree,"显示全部点位",Modifier.size(21.dp),tint=coal)
         }

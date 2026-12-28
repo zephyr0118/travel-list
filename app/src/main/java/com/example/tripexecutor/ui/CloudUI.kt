@@ -75,8 +75,8 @@ import java.time.format.DateTimeFormatter
     Menu("规划记录","云端保留 7 天。已取回的成稿加密保留在本机。",Icons.Rounded.History){vm.go("规划记录")}
     if(cloud.canSync && cloud.ready){
         CloudMemory(vm)
-        CloudToggle("缺图时自动绘制 AI 示意","开启后，新云端行程先找实景，再用公开地名和季节绘制最多 3 张示意图，可能另计费用。关闭后新行程只取实景，已提交的任务可在配图中停止。",mode.autoArt){enabled->
-            cloud.launchWork{cloud.saveOptions{it.copy(autoArt=enabled)}}
+        CloudToggle("缺图时自动绘制 AI 示意","先找实景，缺图景点逐个补绘，不限张数，可能按张计费。只用公开地名和季节，不画导航与出入口。关闭后新行程只取实景。",mode.fillSights==true){enabled->
+            cloud.launchWork{cloud.saveOptions{it.copy(autoArt=enabled,fillSights=enabled)}}
         }
         CloudAlertSetting(vm)
     }
@@ -282,9 +282,13 @@ internal fun String.notePages():List<String>{
     val sending=cloud.preparing!=null
     val configured=studio.configured && cloud.canSync
     val includePreferences=disclosure.includePreferences
+    val offerArt=selected.online && selected.routes && request.intent=="plan" && !request.sensitive &&
+        request.trip==null && request.previous==null && request.prior==null
+    var fillSights by remember(disclosure){mutableStateOf(cloud.options.fillSights ?: true)}
     fun submit(always:Boolean){
         if(!configured){studio.cloudConsent=null;vm.go("设置");return}
-        cloud.send(if(includePreferences)request else request.copy(preferences=""),always,studio.mask,studio.localOcr,selected)
+        cloud.send(if(includePreferences)request else request.copy(preferences=""),always,studio.mask,studio.localOcr,selected,
+            fillSights.takeIf{offerArt})
     }
     AiSheet(
         modifier=Modifier.testTag("cloud:permission"),busy=sending,
@@ -351,6 +355,7 @@ internal fun String.notePages():List<String>{
                 Gap(4)
                 CloudToggle("查公开资料与配图","按需向地图、天气、铁路、航班或搜索服务提交必要的公开地名、日期和查询词。关闭后仅用已有资料和公共离线索引。",selected.online,selected::research)
                 if(selected.online)CloudToggle("查实际道路","按需向路线服务发送两端公共地点坐标、出行方式和计划出发时间。",selected.routes,selected::routing)
+                if(offerArt)CloudToggle("缺图时自动绘制 AI 示意","先找真实照片，仍缺图的景点逐个绘制。不限张数，可能按张计费。会记住选择，可在设置中关闭。",fillSights){if(!sending)fillSights=it}
                 Gap(7)
                 Caption("沿途云端 · "+(cloudModels[cloud.options.model] ?: "自动选择")+"。模型和搜索按服务商规则计费。")
                 Gap(6)
@@ -364,7 +369,7 @@ internal fun String.notePages():List<String>{
                 if(studio.lastError.isNotBlank())Caption(studio.lastError,C.error)
             }
         },
-        confirmButton={Action(if(configured)"仅这次发送" else "去设置",filled=true,enabled=!sending){submit(false)}},
+        confirmButton={Action(when{!configured->"去设置";offerArt && fillSights->"发送并允许按张计费";else->"仅这次发送"},filled=true,enabled=!sending){submit(false)}},
         dismissButton={Action("保持离线",enabled=!sending){cloud.local(studio)}}
     )
 }

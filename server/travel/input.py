@@ -103,7 +103,7 @@ def validate_request(obj):
     body = dict(obj)
     body["routes"] = bool(body.get("routes") and body.get("search"))
     if "media" in body:
-        require(body["routes"] and body["media"] in ("real", "illustrated"))
+        require(body["routes"] and body["media"] in ("real", "illustrated", "complete"))
         # Editing an existing trip never implicitly authorises a new artwork.
         if (body.get("intent", "plan") != "plan" or
                 any(key in body for key in ("tripId", "baseVersion", "base", "images", "notes"))):

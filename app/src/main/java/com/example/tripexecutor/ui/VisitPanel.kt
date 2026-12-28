@@ -23,6 +23,8 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.tripexecutor.data.*
 import com.example.tripexecutor.domain.*
 
@@ -112,26 +114,41 @@ private class VisitPage(val row: ItemEntity, val reading: SiteReading,
     val hint = visit.headline.ifEmpty { visit.doors ?: visit.walk?.names?.joinToString(" · ") ?: visit.intro.orEmpty() }
     if(compact)VisitLink("visit:link-"+s.id,title,hint,true) { open=true }
     else {
-        val preview=remember(visit,pictures.isEmpty()) { if(pictures.isEmpty()) visit.locationMap() else null }
-        Gap(14)
-        if(preview!=null){
-            VisitMapPreview(preview,visit.focus,tag="visit:overview-"+s.id) { open=true }
-            Gap(6)
+        val preview=remember(visit,pictures.isEmpty()) {
+            if(pictures.isEmpty()) visit.locationMap() else null
         }
-        Row(Modifier.fillMaxWidth().testTag("visit:link-"+s.id).clip(Curve)
-            .background(chalk).clickable(role=Role.Button){open=true}.padding(horizontal=12.dp,vertical=13.dp),
-            verticalAlignment=Alignment.CenterVertically){
-            Icon(if(map)Icons.Outlined.Map else Icons.Outlined.Route,null,
-                Modifier.size(38.dp).background(paper,CircleShape).padding(8.dp),tint=journeyBlue)
-            Space(10)
-            Column(Modifier.weight(1f)){
-                Text(title,fontSize=16.sp,fontWeight=FontWeight.SemiBold,lineHeight=22.sp,color=coal)
-                if(hint.isNotBlank()){
-                    Gap(3)
-                    Text(hint,color=muted,fontSize=13.sp,lineHeight=19.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+        Gap(19)
+        SightGroup(Modifier.testTag("visit:link-"+s.id).clip(RoundedCornerShape(25.dp))
+            .clickable(role=Role.Button,onClickLabel="查看完整游览顺序和位置"){open=true}){
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Text(visit.parentName ?: if(visit.choices.isEmpty())"现场安排" else "怎么玩",
+                    Modifier.weight(1f),color=coal,fontSize=19.sp,lineHeight=28.sp,fontWeight=FontWeight.Medium)
+                if(map){
+                    Icon(Icons.Outlined.Map,null,Modifier.size(15.dp),tint=muted)
+                    Space(4)
+                }
+                Text(if(map)"景点地图" else "查看详情",fontSize=13.sp,lineHeight=20.sp,color=muted)
+                Icon(Icons.Outlined.ChevronRight,null,Modifier.size(17.dp),tint=quiet)
+            }
+            if(preview!=null && !LocalSightDrawer.current){
+                Gap(12)
+                VisitMapPreview(preview,visit.focus,tag="visit:overview-"+s.id) { open=true }
+            }
+            val first=visit.choices.firstOrNull()
+            if(hint.isNotBlank()){
+                Gap(13)
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Top){
+                    SightMark(first?.name ?: s.title)
+                    Space(11)
+                    Column(Modifier.weight(1f)){
+                        Text(hint,fontSize=15.sp,lineHeight=23.sp,fontWeight=FontWeight.Medium,color=coal)
+                        first?.detail?.takeIf{it.isNotBlank() && it!=hint}?.let{
+                            Gap(3)
+                            Text(it,fontSize=14.sp,lineHeight=22.sp,color=muted,maxLines=2,overflow=TextOverflow.Ellipsis)
+                        }
+                    }
                 }
             }
-            Icon(Icons.Outlined.ChevronRight,null,Modifier.size(18.dp),tint=muted)
         }
     }
     if (open) VisitPanel(listOf(VisitPage(s,visit){pictures})) { open=false }
@@ -142,11 +159,9 @@ private class VisitPage(val row: ItemEntity, val reading: SiteReading,
     val index = pages.indexOfFirst { it.row.id==focus }.coerceAtLeast(0)
     val page = pages[index]
     val many = pages.size>1
-    AiSheet(onDismissRequest=close,modifier=Modifier.testTag("visit:sheet"),title={
-        Text(if (many) "逐站怎么玩" else page.title, fontSize=21.sp,lineHeight=28.sp,
-            fontWeight=FontWeight.Bold,color=coal,maxLines=2,overflow=TextOverflow.Ellipsis)
-    },text={
-        Column(Modifier.fillMaxWidth()) {
+    Dialog(onDismissRequest=close,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
+        Box(Modifier.fillMaxSize().background(paper).safeDrawingPadding().testTag("visit:sheet")){
+            key(page.row.id) { VisitBody(page,close) {
             if (many) {
                 val rail=rememberLazyListState()
                 LaunchedEffect(index) {
@@ -163,9 +178,9 @@ private class VisitPage(val row: ItemEntity, val reading: SiteReading,
                 }
                 Gap(7)
             }
-            key(page.row.id) { VisitBody(page) }
+            } }
         }
-    })
+    }
 }
 
 private enum class Layer(val title: String) { PLAN("看点"), PATH("步道"), SERVICE("服务点") }
@@ -175,25 +190,39 @@ private enum class Layer(val title: String) { PLAN("看点"), PATH("步道"), SE
     var focus by rememberSaveable{mutableStateOf<String?>(null)}
     val index=images.indexOfFirst{it.uri==focus}
     if(index>=0)PhotoViewer(images,index,onPage={focus=it.uri}){focus=null}
-    BoxWithConstraints(Modifier.fillMaxWidth().testTag("visit:photos")){
+    SightGallery(images,focus,"visit"){focus=it.uri}
+}
+
+@Composable internal fun SightGallery(images:List<Photo>,focus:String?,group:String,open:(Photo)->Unit){
+    if(images.isEmpty())return
+    val state=rememberLazyListState()
+    LaunchedEffect(focus,images){
+        val index=images.indexOfFirst {it.uri==focus}
+        if(index>=0 && state.layoutInfo.visibleItemsInfo.none{
+                it.index==index && it.offset>=0 && it.offset+it.size<=state.layoutInfo.viewportEndOffset
+            }) state.scrollToItem(index)
+    }
+    val tag=if(group=="guide") "guide-" else "visit:"
+    BoxWithConstraints(Modifier.fillMaxWidth().testTag(tag+"photos")){
         val room=maxWidth
-        val height=(room*.45f).coerceIn(118.dp,174.dp)
-        LazyRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(7.dp)){
+        val hasMany=images.size>1
+        val height=if(hasMany)(room*.47f).coerceIn(126.dp,204.dp) else (room*.45f).coerceIn(128.dp,208.dp)
+        LazyRow(Modifier.fillMaxWidth(),state=state,horizontalArrangement=Arrangement.spacedBy(7.dp),
+            verticalAlignment=Alignment.CenterVertically){
             itemsIndexed(images,key={_,photo->photo.uri}){i,p->
-                val ratio=if(p.width>0 && p.height>0)p.width.toFloat()/p.height else 1.42f
+                val ratio=if(p.width>0 && p.height>0)(p.width.toFloat()/p.height).coerceIn(.30f,4f) else 1.42f
                 val crop=p.shareCredit!=null || p.uri.isIllustration() || p.uri.startsWith("asset://")
-                val w=if(images.size==1 && crop && ratio>1.15f)room
-                    else (height*ratio).coerceAtMost(if(images.size==1)room else room*.83f)
+                val w=if(!hasMany && crop && ratio>1.15f)room
+                    else (height*ratio).coerceAtMost(if(hasMany)room*.76f else room)
                 val h=if(crop)height else (w/ratio).coerceAtMost(height)
-                Box(Modifier.clip(Curve).testTag("visit:photo-$i").clickable(role=Role.Button,
-                    onClickLabel="查看大图与来源"){focus=p.uri}){
+                Box(Modifier.clip(RoundedCornerShape(20.dp)).testTag(tag+"photo-"+i).clickable(role=Role.Button,
+                    onClickLabel="查看第 "+(i+1)+" 张照片与来源"){open(p)}){
                     RealImage(p.uri,p.label,Modifier.size(w,h),large=true,
                         scale=if(crop)ContentScale.Crop else ContentScale.Fit)
                 }
             }
         }
     }
-    Gap(12)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -203,14 +232,14 @@ private enum class Layer(val title: String) { PLAN("看点"), PATH("步道"), SE
     val time=if(group)page.reading.choices.firstOrNull()?.time else row.startLocalTime
     FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp),
         verticalArrangement=Arrangement.spacedBy(5.dp)){
-        if(count>0)Badge("$count 处看点",journeyBlue,journeyBlue.copy(.09f))
-        if(!time.isNullOrBlank())Badge(time.take(5)+if(group)" 开始" else " 抵达",muted,chalk)
-        if(!group)row.durationMinutes?.takeIf{it>0}?.let{Badge(roadMinutes(it.toLong()),muted,chalk)}
+        if(count>0)SightPill("$count 处看点",true)
+        if(!time.isNullOrBlank())SightPill(time.take(5)+if(group)" 开始" else " 抵达")
+        if(!group)row.durationMinutes?.takeIf{it>0}?.let{SightPill(roadMinutes(it.toLong()))}
     }
     Gap(9)
 }
 
-@Composable private fun VisitBody(page: VisitPage) {
+@Composable private fun VisitBody(page: VisitPage,close:()->Unit,tabs:@Composable ()->Unit) {
     val s=page.row
     val v=page.reading
     val ctx=LocalContext.current
@@ -230,44 +259,31 @@ private enum class Layer(val title: String) { PLAN("看点"), PATH("步道"), SE
     val data=current?.second
     val showingPlan=current==null || current.first==Layer.PLAN || plan==null
     val scroll=rememberScrollState()
-    Column(Modifier.fillMaxWidth().testTag("visit:body").verticalScroll(scroll)) {
+    if (data!=null && full) FullVisitMap(page.title,data,chosen,{chosen=it}) { full=false }
+    SightDrawer(page.title,close,data,chosen,"visit",open={full=true}) {
+    Column(Modifier.fillMaxSize().padding(horizontal=22.dp)){
+        tabs()
+        Column(Modifier.fillMaxWidth().weight(1f).testTag("visit:body").verticalScroll(scroll)
+            .padding(top=3.dp,bottom=24.dp)) {
         VisitFacts(page,order.size)
-        v.intro?.let { ArticleParagraph(it,s.id+"-visit-intro",3); Gap(6) }
-        if (v.doors!=null) {
-            Row(verticalAlignment=Alignment.CenterVertically){
-                Icon(Icons.Outlined.Place,null,Modifier.size(16.dp),tint=muted)
-                Space(5)
-                Text(v.doors,color=muted,fontSize=14.sp,lineHeight=21.sp)
-            }
-            Gap(7)
-        }
+        v.intro?.let { ArticleParagraph(it,s.id+"-visit-intro",3); Gap(10) }
         VisitPhotos(page.pictures())
-        if (data!=null) {
-            if (maps.size>1) {
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup(),
-                    horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                    for ((mode,_) in maps) {
-                        AiTab(mode.title,current.first==mode,Modifier.testTag("visit:layer-"+mode.name)) {
-                            layer=mode
-                            chosen=0
-                        }
+        if (data!=null && maps.size>1) {
+            Gap(8)
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup(),
+                horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                for ((mode,_) in maps) {
+                    AiTab(mode.title,current.first==mode,Modifier.testTag("visit:layer-"+mode.name)) {
+                        layer=mode
+                        chosen=0
                     }
                 }
-            } else Gap(3)
-            VisitMapPreview(data,chosen) { full=true }
-            Gap(6)
-            Caption(when {
-                data.facilities -> "服务点位置 · 开放情况以现场为准"
-                data.venueOnly -> "仅标出行程位置 · 请现场核对入口"
-                data.measured -> "已核步道 · "+data.estimate+"，不含游览"
-                else -> "点开查看位置 · 请按现场标识通行"
-            })
-            if (full) FullVisitMap(page.title,data,chosen,{chosen=it}) { full=false }
-            Gap(5)
+            }
         }
         if (current!=null && current.first!=Layer.PLAN && data!=null) {
             Gap(12)
-            Head(if (data.measured) "步道分段" else "服务点位置",17)
+            SightGroup {
+            SightHeading(if (data.measured) "步道分段" else "服务点位置")
             Gap(2)
             data.markers.forEachIndexed { i,pin ->
                 VisitStep(VisitRead(pin.name,pin.detail),i,{
@@ -275,13 +291,13 @@ private enum class Layer(val title: String) { PLAN("看点"), PATH("步道"), SE
                     full=true
                 },"node",numbered=pin.number!=null)
             }
+            }
         }
         if (showingPlan && order.isNotEmpty()) {
-            Gap(8)
-            AiFrame(Modifier.testTag("visit:order")){
-            Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {
-                Text(v.label,Modifier.weight(1f),color=coal,fontSize=17.sp,lineHeight=24.sp,
-                    fontWeight=FontWeight.SemiBold)
+            Gap(18)
+            SightGroup(Modifier.testTag("visit:order")){
+            Row(Modifier.fillMaxWidth().heightIn(min=32.dp),verticalAlignment=Alignment.CenterVertically) {
+                SightHeading(v.label,Modifier.weight(1f))
                 if (optional) {
                     Space(6)
                     Text(if (brief) "全部看点" else "只看重点",Modifier.testTag("visit:short")
@@ -289,6 +305,7 @@ private enum class Layer(val title: String) { PLAN("看点"), PATH("步道"), SE
                         .heightIn(min=48.dp).padding(vertical=13.dp),color=journeyBlue,fontSize=14.sp,lineHeight=21.sp)
                 }
             }
+            Gap(5)
             order.forEachIndexed { index, step ->
                 val marker = plan?.markers?.indexOfFirst { it.number==index+1 } ?: -1
                 VisitStep(step,index,if (marker<0) null else ({
@@ -297,6 +314,20 @@ private enum class Layer(val title: String) { PLAN("看点"), PATH("步道"), SE
                     full=true
                 }),last=index==order.lastIndex,active=marker>=0 && marker==chosen)
             }
+            }
+        }
+        if(data!=null || v.doors!=null) {
+            Gap(18)
+            SightGroup {
+                SightHeading("实用信息")
+                Gap(7)
+                v.doors?.let{SightFact(Icons.Outlined.Place,"出入口",it)}
+                if(data!=null)SightFact(Icons.Outlined.Map,"地图与位置",when {
+                    data.facilities -> "服务点位置 · 开放情况以现场为准"
+                    data.venueOnly -> "仅标出行程位置 · 请现场核对入口"
+                    data.measured -> "已核步道 · "+data.estimate+"，不含游览"
+                    else -> "按序号对照看点，通行请以现场标识为准"
+                }){full=true}
             }
         }
         if (showingPlan && v.shorter!=null) {
@@ -339,12 +370,14 @@ private enum class Layer(val title: String) { PLAN("看点"), PATH("步道"), SE
             }
         }
         if (showingPlan && !v.notes.isNullOrBlank() && v.notes!=v.intro && v.notes!=v.headline) {
-            Gap(14)
-            Head(if (order.isEmpty()) "现场安排" else "原行程备注",16)
-            Gap(4)
-            ArticleParagraph(v.notes,s.id+"-visit",if(order.isEmpty()) 8 else 3)
+            Gap(18)
+            SightGroup {
+                SightHeading(if (order.isEmpty()) "现场安排" else "原行程备注")
+                Gap(7)
+                ArticleParagraph(v.notes,s.id+"-visit",if(order.isEmpty()) 8 else 3)
+            }
         }
-        Gap(8)
+        Gap(15)
         v.guide?.let { guide ->
             if (guide.reason.isNotBlank() && guide.reason!=walk?.reason) Caption(guide.reason)
             val source=guide.source.takeUnless { it.isBlank() || it.contains("OpenStreetMap",true) }
@@ -360,45 +393,34 @@ private enum class Layer(val title: String) { PLAN("看点"), PATH("步道"), SE
             Menu(link.title,publicSourceHost(link.url).orEmpty()) { ctx.openSource(link.url) }
         }
         Gap(8)
+        }
+    }
     }
 }
 
 @Composable private fun VisitStep(step: VisitRead,index: Int,open: (() -> Unit)?,tag: String="step",
     numbered:Boolean=true,last:Boolean=true,active:Boolean=false) {
-    val scale = LocalDensity.current.fontScale
-    val size=(25f*scale.coerceIn(1f,1.5f)).dp
     val link=if (open==null) Modifier else Modifier.clickable(role=Role.Button,
         onClickLabel="在地图上查看"+step.name,onClick=open)
-    val stroke=hairline
-    Row(Modifier.fillMaxWidth().testTag("visit:$tag-$index").drawBehind{
-        if(numbered && tag=="step"){
-            val x=size.toPx()/2
-            if(index>0)drawLine(stroke,Offset(x,0f),Offset(x,6.dp.toPx()),1.dp.toPx())
-            if(!last)drawLine(stroke,Offset(x,size.toPx()+12.dp.toPx()),Offset(x,this.size.height),1.dp.toPx())
-        }
-    }.clip(Curve).then(link)
-        .heightIn(min=48.dp).padding(vertical=9.dp)) {
-        if (numbered) {
-            Box(Modifier.size(size).background(if(active)journeyBlue else chalk,CircleShape),contentAlignment=Alignment.Center) {
-                Text((index+1).toString(),color=if(active)paper else coal,fontSize=(13f*scale.coerceAtMost(1.5f)/scale).sp,
-                    fontWeight=FontWeight.SemiBold,maxLines=1)
-            }
-            Space(10)
-        }
+    Row(Modifier.fillMaxWidth().testTag("visit:$tag-$index").clip(Curve).then(link)
+        .heightIn(min=48.dp).padding(top=13.dp,bottom=if(last)5.dp else 11.dp)) {
+        SightMark(step.name)
+        Space(12)
         Column(Modifier.weight(1f)) {
-            val prefix=step.time?.let { "$it  " }.orEmpty()
-            Text(prefix+step.name, fontSize=16.sp,lineHeight=24.sp,
-                fontWeight=FontWeight.SemiBold,color=coal)
-            if (step.detail.isNotBlank() || step.optional) {
+            val prefix=if(numbered)"${index+1}. " else ""
+            Text(prefix+step.name,fontSize=16.sp,lineHeight=23.sp,
+                fontWeight=FontWeight.Medium,color=coal)
+            if (step.detail.isNotBlank()) {
                 Gap(3)
-                val note=if (step.optional && !step.detail.startsWith("时间够再去"))
-                    listOf("时间够再去",step.detail).filter(String::isNotBlank).joinToString(" · ") else step.detail
-                Text(note,fontSize=15.sp,lineHeight=23.sp,color=muted)
+                Text(step.detail,fontSize=14.sp,lineHeight=23.sp,color=Ink)
             }
+            val label=listOfNotNull(step.time,if(step.optional)"时间够再去" else null).joinToString(" · ")
+            if(label.isNotBlank()){Gap(7);SightPill(label)}
         }
         if (open!=null) {
-            Space(8)
-            Icon(Icons.Outlined.Place,null,Modifier.padding(top=3.dp).size(18.dp),tint=journeyBlue)
+            Space(6)
+            Icon(if(active)Icons.Outlined.Place else Icons.Outlined.ChevronRight,null,
+                Modifier.padding(top=3.dp).size(17.dp),tint=if(active)journeyBlue else quiet)
         }
     }
 }

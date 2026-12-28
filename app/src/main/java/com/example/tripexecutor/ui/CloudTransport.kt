@@ -26,7 +26,7 @@ internal class CloudRequest(
         if(path.endsWith("/segment"))require(method=="POST" && idem!=null && body!=null && body.size<=1024)
     }
     companion object {
-        private val pathPattern=Regex("""/(?:enroll|revoke|places|plans(?:\?before=\d+(?:\.\d+)?|/pln_[0-9a-f]{32}(?:/(?:result|pause|resume|cancel|supplement|undo|segment|album|events\?after=\d+))?)?)""")
+        private val pathPattern=Regex("""/(?:enroll|revoke|places|plans(?:\?before=\d+(?:\.\d+)?|/pln_[0-9a-f]{32}(?:/(?:result|pause|resume|cancel|supplement|undo|segment|album(?:\?image=[0-9a-f]{64}&digest=[0-9a-f]{64})?|events\?after=\d+))?)?)""")
         private val legacyPath=Regex("""/tasks(?:/tsk_[0-9a-f]{32}(?:/(?:result|pause|resume|cancel|events\?after=\d+))?)?""")
     }
 }

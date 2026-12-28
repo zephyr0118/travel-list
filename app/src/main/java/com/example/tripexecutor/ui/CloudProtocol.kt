@@ -82,6 +82,7 @@ private val processEpoch=UUID.randomUUID().toString().take(8)
     val acceptsAlbum get()=confirmedFinal && pictureScope && routes && !localOnly && !userCopy &&
         editedVersion==null && decision!="已撤销"
     val albumRunning get()=albumState=="queued" || albumState=="working"
+    val canFillSights get()=acceptsAlbum && accepted && !sensitive && !albumRunning && albumState!="paused"
     val albumReady get()=acceptsAlbum && albumSerial>albumSaved &&
         (!albumRunning || albumSerial-albumSaved>=6)
     val needsSync get()=!localOnly && !requiresAction && (active || needsResult || command!=null ||
@@ -95,7 +96,7 @@ private val processEpoch=UUID.randomUUID().toString().take(8)
             "supplement"->"正在提交补充"
             "undo"->"正在撤回补充"
             "delete"->"正在删除"
-            "albumPause","albumResume","albumCancel"->"正在确认配图操作"
+            "albumPause","albumResume","albumCancel","albumFill"->"正在确认配图操作"
             else->"正在确认操作"
         }
         status=="sending" -> "尚未确认接收，请保持联网"
@@ -141,6 +142,7 @@ internal fun CloudAction.actionLabel()=when(name){
     "supplement"->"补充要求"
     "delete"->"删除规划"
     "albumPause"->"暂停补图"
+    "albumFill"->"为缺图景点补图"
     "albumResume"->"继续补图"
     "albumCancel"->"停止补图"
     else->"操作"
@@ -294,7 +296,7 @@ internal fun freezeSubmission(seed:CloudJob,date:LocalDate,preferences:String,ba
         put("search",seed.search);put("routes",seed.routes && seed.search)
         if(seed.routes && seed.search && !seed.legacy)
             put("media",if(seed.allowArt && !seed.sensitive && base==null && seed.trip==null &&
-                seed.intent=="plan")"illustrated" else "real")
+                seed.intent=="plan")"complete" else "real")
         put("refresh",refresh);put("model",seed.model);put("intent",seed.intent)
         base?.let{put("base",it)}
         if(notesOnly.isNotEmpty())put("notes",cloudCodec.encodeToJsonElement(notesOnly))

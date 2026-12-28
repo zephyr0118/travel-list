@@ -496,7 +496,11 @@ internal class CloudPlan(val vm:MainViewModel) {
                 lock(key).withLock{
                     val current=get(key) ?: return@withLock
                     if(!canSync || current.command!=null)return@withLock
-                    if(replyTo!=null && (current.version!=replyTo.version || current.status!="waiting" ||
+                    if(name=="albumFill" && (replyTo==null || !current.sameReceipt(replyTo) ||
+                            current.version!=replyTo.version || current.albumSerial!=replyTo.albumSerial)){
+                        vm.report("配图已更新，请重新核对");return@withLock
+                    }
+                    if(name=="supplement" && replyTo!=null && (current.version!=replyTo.version || current.status!="waiting" ||
                         current.progress!=replyTo.progress || current.clarification!=replyTo.clarification)){
                         vm.report("问题已更新，请核对后再提交")
                         return@withLock
