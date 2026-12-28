@@ -12,7 +12,7 @@ import socket
 import threading
 from datetime import date
 
-from atlas.common import public_label
+from atlas.common import coords, public_label
 from atlas.selection import illustration
 from .discovery import TravelTools
 from .gateway import ASTRA
@@ -43,11 +43,11 @@ LAYOUT = "landscape-3x2-1"
 SIZE = "1536x1024"
 QUALITY = "medium"
 # No generated directions, recognition images, evidence, or imitations of a shop.
-NO_ART = re.compile(r"入口|出口|进出|通道|检票|门票|安检|售票|出站|进站|出入|寄存|取件|取[回]?行李|"
+PRIVATE_LABEL = re.compile(r"私人|小区|我家|住所|公寓|住宅|房间|订单|电话|\d{6}")
+NO_ART = re.compile(r"入口|出口|进出|通道|票|安检|出站|进站|出入|寄存|取件|取[回]?行李|"
     r"停车|接驳|候车|换乘|航站|车站|站牌|机场|码头|无障碍|地图|导览|路线|导航|"
-    r"站口|公交|车票|船票|登机|票据|集合点|[东西南北正侧大城]门|[駅站口門]$|"
-    r"entrance|exit|terminal|parking|platform|airport|station|ticket|gate\b|"
-    r"私人|小区|我家|住所|公寓|住宅|房间|订单|电话|\d{6}", re.I)
+    r"站口|公交|登机|集合点|[东西南北正侧大城]门|[駅站口門]$|"
+    r"entrance|exit|terminal|parking|platform|airport|station|ticket|gate\b", re.I)
 REAL_TYPES = {"SIGHTSEEING", "ACTIVITY", "FOOD", "HOTEL", "SHOPPING"}
 ART_TYPES = {"SIGHTSEEING", "ACTIVITY"}
 DENY_PRECISION = {"building", "street_corner", "station_meeting", "visitor_centre",
@@ -68,9 +68,17 @@ def art_subject(row):
     if not eligible(row) or row["type"] not in ART_TYPES:
         return False
     p = row["point"]
-    return (p.get("role") in {"SUBJECT", "AREA", "STREET"} and not p.get("parentId") and
+    # Some independent sights (美龄宫, for example) are nested in a park.
+    # They need their own verified subject, not an entrance or a park image.
+    if p.get("parentId") and not (p.get("role") == "SUBJECT" and p.get("kind") == "attraction"
+            and p["id"] != p["parentId"] and (p.get("name") or "").strip() == row["title"].strip()):
+        return False
+    # Access-point suffixes describe a stop, not the city (e.g. 海口, 澳門).
+    return (p.get("role") in {"SUBJECT", "AREA", "STREET"} and
+            coords(p) not in (None, (0, 0)) and
             public_label(p.get("city")) and public_label(p.get("name")) and
-            not NO_ART.search(p["name"]) and not NO_ART.search(p["city"]) and not NO_ART.search(row["title"]))
+            not PRIVATE_LABEL.search(p["city"]) and
+            not any(PRIVATE_LABEL.search(v) or NO_ART.search(v) for v in (p["name"], row["title"])))
 
 
 def season(day, point):
@@ -104,13 +112,22 @@ def candidates(plan):
             cover |= strong and allow
             if photos and (strong or not allow):
                 continue
-            if entity in subjects:
-                if subjects[entity]["art"] == allow:
-                    subjects[entity]["rows"].append(row["id"])
+            # One point can occur as both an operational stop and a visit.
+            # Look up its photo once, but never bind an illustration to the
+            # operational row, regardless of which row came first.
+            subject = subjects.get(entity)
+            rank = 0 if row["type"] == "SIGHTSEEING" else 1 if allow else 2
+            if subject is None:
+                subject = subjects[entity] = dict(point=p, rows=[], season=season(day, p), art=allow,
+                    weak=False, rank=rank, code=row.get("photoStatus", "missing"))
+            elif allow and not subject["art"]:
+                subject.update(point=p, rows=[], realOnly=subject["rows"], art=True, season=season(day, p))
+            elif not allow and subject["art"]:
+                subject.setdefault("realOnly", []).append(row["id"])
                 continue
-            subjects[entity] = dict(point=p, rows=[row["id"]], season=season(day, p), art=allow,
-                weak=bool(photos), rank=(0 if row["type"] == "SIGHTSEEING" else 1 if allow else 2),
-                code=row.get("photoStatus", "missing"))
+            subject["rows"].append(row["id"])
+            subject["rank"] = min(rank, subject["rank"])
+            subject["weak"] |= bool(photos)
     items = sorted(subjects.values(), key=lambda s: s["rank"])
     return items, cover
 
@@ -190,6 +207,13 @@ def artwork(store, owner, pid, sha, digest):
         return dict(id=pid, version=row["version"], digest=digest, sha256=sha, content=store.open(part[0]))
 
 
+def detach(store, db, pid, entry):
+    if entry.get("kind") == "illustration" and "content" in entry:
+        db.execute("INSERT OR IGNORE INTO album_images VALUES(?,?,?)",
+                   (pid, entry["sha256"], store.seal(entry.pop("content"))))
+        entry["separate"] = True
+
+
 def fill(store, db, owner, pid, auth):
     """Explicit permission for this immutable plan. Do not call a planner or
     send the user's transcript, notes, attachments or coordinates to the artist."""
@@ -202,14 +226,34 @@ def fill(store, db, owner, pid, auth):
     previous = store.open(prior["receipt"]) if prior else []
     result = store.open(row["result"])
     todo, cover = candidates(result["plan"])
-    finished = set()
+    sight_rows = {rid for e in todo if e["art"] for rid in e["rows"]}
+    finished, fallback = set(), {}
     for entry in previous:
-        if (entry["kind"] == "illustration" or strong_photo(entry.get("photos", [])) or
-                entry.get("code") in {"unknown", "uncertain", "rejected", "removed"}):
+        # A real-photo lookup can itself report 'uncertain'. Only a dispatch
+        # with an artwork purpose is evidence of a possible image charge.
+        dispatched = entry.get("purpose") in ("cover", "stop")
+        if entry["kind"] == "illustration" or strong_photo(entry.get("photos", [])):
             finished.update(entry["rows"])
-            cover |= entry.get("purpose") == "cover"
-    todo = [e for e in todo if e["art"] and not finished.intersection(e["rows"])]
+            cover |= (entry.get("purpose") == "cover" or
+                      entry["kind"] == "photo" and not sight_rows.isdisjoint(entry["rows"]))
+        elif dispatched and entry.get("code") in {"unknown", "uncertain", "rejected", "removed"}:
+            finished.update(entry["rows"])
+        elif entry.get("photos"):
+            for row_id in entry["rows"]:
+                fallback[row_id] = entry["photos"]
+    for e in todo:
+        e["rows"] = [rid for rid in e["rows"] if rid not in finished]
+        e.pop("realOnly", None)
+        for rid in e["rows"]:
+            if rid in fallback:
+                e.update(weak=True, photos=fallback[rid])
+                break
+    todo = [e for e in todo if e["art"] and e["rows"]]
     require(todo, 409, "no_missing_sights")
+    # The explicit fill action negotiates detached artwork. Do not keep
+    # retransmitting large legacy inline images with every progress update.
+    for entry in previous:
+        detach(store, db, pid, entry)
     # Keep existing weak photos while the worker tries to improve them.
     queue = dict(todo=todo, realCover=cover, illustrated=True, complete=True, slots=0,
                  phase="real", missing=[], refill=True)
@@ -264,18 +308,21 @@ def briefing(subject, purpose, domain):
 def reserve(store, db, actor, job, request, alternate=None):
     stamp = store.clock()
     signature = store.scope("album", actor, fingerprint(request))
-    previous = db.execute("SELECT state,asset FROM art_calls WHERE signature=?", (signature,)).fetchone()
-    if previous:
-        if previous["state"] == "ready" and previous["asset"]:
-            return None, dict(store.open(previous["asset"]), cached=True)
-        return None, {"code": "uncertain" if previous["state"] in ("sent","unknown") else previous["state"]}
+    keys = [signature]
     if alternate:
-        other = store.scope("album", actor, fingerprint(alternate))
-        prior = db.execute("SELECT state,asset FROM art_calls WHERE signature=?", (other,)).fetchone()
-        if prior:
-            if prior["state"] == "ready" and prior["asset"]:
-                return None, dict(store.open(prior["asset"]), cached=True)
-            return None, {"code": "uncertain" if prior["state"] in ("sent", "unknown") else prior["state"]}
+        keys.append(store.scope("album", actor, fingerprint(alternate)))
+    previous = None
+    for key in keys:
+        prior = db.execute("SELECT state,asset,job,started FROM art_calls WHERE signature=?", (key,)).fetchone()
+        if prior and prior["state"] == "ready" and prior["asset"]:
+            return None, dict(store.open(prior["asset"]), cached=True)
+        previous = previous or prior
+    if previous:
+        # A concurrent plan may be finishing the same picture. Wait for its
+        # receipt, never for a new dispatch. Recovery marks stale sends unknown.
+        if previous["state"] == "sent" and previous["job"] != job and stamp < previous["started"] + 300:
+            return None, {"code": "pending"}
+        return None, {"code": "uncertain" if previous["state"] in ("sent","unknown") else previous["state"]}
     db.execute("INSERT INTO art_calls(signature,actor,job,started,state) VALUES(?,?,?,?,'sent')",
                (signature, actor, job, stamp))
     return signature, None
@@ -426,6 +473,7 @@ class AlbumWorker:
                 answer = {"code": "network" if isinstance(exc, OSError) else "invalid_media"}
                 photos, strong = None, False
             if photos and (strong or not subject["art"] or not queue["illustrated"]):
+                item["rows"] = item["rows"] + subject.get("realOnly", [])
                 entries.append(dict(item, kind="photo", photos=photos))
                 if subject["art"] and strong:
                     queue["realCover"] = True
@@ -437,6 +485,8 @@ class AlbumWorker:
                 subject["code"] = "weak" if photos or subject["weak"] else answer.get("code", "missing")
                 if photos:
                     subject["photos"] = photos
+                    if subject.get("realOnly") and queue.get("complete"):
+                        entries.append(dict(item, rows=subject["realOnly"], kind="photo", photos=photos))
                 queue["missing"].append(subject)
             else:
                 entries.append(dict(item, kind="missing", code=answer.get("code", "missing")))
@@ -453,11 +503,17 @@ class AlbumWorker:
                 queue["missing"] = []
         else:
             purpose = "cover" if queue["slots"] == 0 and not queue["realCover"] else "stop"
-            queue["slots"] += 1
             asset = self.generate(r, subject, purpose)
+            if asset.get("code") == "pending":
+                with self.store.db(True) as db:
+                    self.check(db, r)
+                    db.execute("UPDATE albums SET state='queued',lease=NULL,due=? WHERE plan=?",
+                               (self.store.clock() + 5, r["plan"]))
+                return
             item.update(skipped(subject, "unavailable"), purpose=purpose, realStatus=subject["code"])
             item.update(asset)
             if item["kind"] == "illustration":
+                queue["slots"] += 1
                 item.pop("code", None)
             entries.append(item)
             if asset.get("code") == "disabled" or (not queue.get("complete") and
@@ -467,16 +523,18 @@ class AlbumWorker:
         more = bool(queue["todo"])
         with self.store.db(True) as db:
             self.check(db, r)
-            if queue.get("complete") and item.get("kind") == "illustration" and "content" in item:
-                db.execute("INSERT OR IGNORE INTO album_images VALUES(?,?,?)",
-                           (r["plan"], item["sha256"], self.store.seal(item.pop("content"))))
-                item["separate"] = True
+            if queue.get("complete"):
+                detach(self.store, db, r["plan"], item)
             if queue.get("refill"):
-                # Replace a row only once a new answer has actually arrived.
-                by_row = {}
-                for entry in entries:
-                    by_row[tuple(entry["rows"])] = entry
-                entries = list(by_row.values())
+                # A past version may have grouped operational and visit rows
+                # differently. Replace only the rows covered by newer answers.
+                seen, kept = set(), []
+                for entry in reversed(entries):
+                    rows = [rid for rid in entry["rows"] if rid not in seen]
+                    if rows:
+                        kept.append(dict(entry, rows=rows))
+                        seen.update(rows)
+                entries = kept[::-1]
             db.execute("""UPDATE albums SET state=?,serial=serial+1,queue=?,receipt=?,lease=NULL,due=?,
                        auth=CASE WHEN ? THEN auth ELSE NULL END WHERE plan=?""",
                        ("queued" if more else "done", self.store.seal(queue) if more else None,

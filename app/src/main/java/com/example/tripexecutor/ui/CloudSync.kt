@@ -166,22 +166,38 @@ internal class CloudSync(
     // It can neither replace the plan nor enqueue a model call.
     suspend fun fetchAlbum(job:CloudJob):CloudJob {
         require(job.albumReady && job.command==null)
-        val packet=transport.request(CloudRequest("GET",job.remotePath()+"/album"),access())
+        val cached=if(job.albumPending>0 && job.albumSaved==job.albumSerial)
+            withContext(Dispatchers.IO){vault.album(job)} else null
+        val packet=cached ?: transport.request(CloudRequest("GET",job.remotePath()+"/album"),access())
         val serial=packet.validateAlbum(job,job.albumSerial)
         val next=job.copy(albumSaved=serial,albumSerial=serial,albumState=packet.cloudString("state")!!,albumFailures=0)
+        var pending=0
         if(job.allowArt && !job.sensitive) {
             val proof=requireNotNull(job.brief).digest
             val requested=packet.cloudList("entries").filterIsInstance<JsonObject>()
                 .filter{it.cloudString("kind")=="illustration" && it.cloudBool("separate")==true}
                 .mapNotNull{it.cloudString("sha256")}.distinct()
+            // Artwork is optional. A broken image must not withhold the rest
+            // of the gallery. Retain verified bytes across retry and restart.
+            var offline=false
             for(hash in requested){
                 if(withContext(Dispatchers.IO){vault.imageBytes(job,hash)!=null})continue
-                val image=transport.request(CloudRequest("GET",job.remotePath()+"/album?image=$hash&digest=$proof"),access())
-                withContext(Dispatchers.IO){vault.keepImage(next,hash,image)}
+                if(offline){pending++;continue}
+                try {
+                    val image=transport.request(CloudRequest("GET",job.remotePath()+"/album?image=$hash&digest=$proof"),access())
+                    withContext(Dispatchers.IO){vault.keepImage(next,hash,image)}
+                } catch(e:CancellationException){throw e}
+                catch(e:CloudFailure){
+                    if(e.code in setOf(401,403,409))throw e
+                    pending++
+                    offline=e.code==429 || e.code==503
+                } catch(_:java.io.IOException){pending++;offline=true}
+                catch(_:IllegalArgumentException){pending++}
             }
         }
-        withContext(Dispatchers.IO){vault.keepAlbum(next,packet)}
-        return next
+        val saved=next.copy(albumPending=pending,albumFailures=if(pending>0)job.albumFailures+1 else 0)
+        withContext(Dispatchers.IO){vault.keepAlbum(saved,packet)}
+        return saved
     }
 
     /** Caller serializes by job key. A slow job cannot stall another job's

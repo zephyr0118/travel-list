@@ -96,22 +96,36 @@ internal fun initialLegSelection(initialMode:String?,saved:String?):String? =
         derivedStateOf{vm.cloud.resources.segment(b,from,to)}
     }.value
     val link=segment?.view?.link
+    val canCompare=segment?.let { vm.cloud.resources.canCompare(it) }==true
+    val repairable=canCompare && link?.repairableAccess==true
+    val hasMeasurement=segment?.view?.known?.isNotEmpty()==true
+    val retainAccess=!readOnly && !compareOnly && !hasMeasurement && from.dayId!=null && from.dayId==to.dayId
+    val startCity=from.mapCity() ?: cityFrom
+    val endCity=to.mapCity() ?: cityTo
+    var reloadAccess by remember{mutableIntStateOf(0)}
     val revision=rememberLegRevision(from,to,cityFrom,cityTo)
     val indexed by CityAtlas.indexed.collectAsState()
-    val points by key(from,to,cityFrom,cityTo,revision){produceState(LegOrigins(),indexed) {
+    val points by key(from,to,cityFrom,cityTo,revision,link,repairable,hasMeasurement,reloadAccess){produceState(LegOrigins(),indexed) {
         value=withContext(Dispatchers.Default) {
-            val startCity=from.mapCity() ?: cityFrom
-            val endCity=to.mapCity() ?: cityTo
             val sheets=legSheets(vm.context,from,to,startCity,endCity,cityTo)
             val start=from.confirmedPoint(vm.context,startCity,sheets)
             val end=if(to.boarding!=null) to.boardingPoint(cityTo,sheets) else to.confirmedPoint(vm.context,endCity,sheets)
-            LegOrigins(start,end,!from.isAreaMarker(vm.context,startCity,sheets) && from.datum!="示意",
-                (to.boarding!=null || !to.isAreaMarker(vm.context,endCity,sheets)) && to.datum!="示意",
-                from.dropoff ?: from.title,to.boarding ?: to.title)
+            val areaStart=from.isAreaMarker(vm.context,startCity,sheets)
+            val areaEnd=to.boarding==null && to.isAreaMarker(vm.context,endCity,sheets)
+            // Do not substitute a local gate for a measured or queryable
+            // segment. Explicit saved choices can still override a gap.
+            val startChoice=if(start!=null && !hasMeasurement && !compareOnly)
+                chosenAccess(vm.context,from,to,true,start,end,startCity,sheets,
+                    areaStart && !repairable && (link==null || link.start.second==link.prior.point)) else null
+            val endChoice=if(end!=null && !hasMeasurement && !compareOnly)
+                chosenAccess(vm.context,from,to,false,end,start,endCity,sheets,
+                    areaEnd && !repairable && (link==null || link.end.second==link.next.point)) else null
+            LegOrigins(start,end,!areaStart && from.datum!="示意",!areaEnd && to.datum!="示意",
+                from.dropoff ?: from.title,to.boarding ?: to.title,startChoice,endChoice)
         }
     }}
-    var startAccess by remember(from.id,points.start){mutableStateOf<RoadAccess?>(null)}
-    var endAccess by remember(to.id,points.end){mutableStateOf<RoadAccess?>(null)}
+    var startAccess by remember(points,reloadAccess){mutableStateOf(points.startAccess)}
+    var endAccess by remember(points,reloadAccess){mutableStateOf(points.endAccess)}
     val scope=rememberCoroutineScope()
     val wideText=LocalDensity.current.fontScale>1.3f || journeyWidth() < 312.dp
     val modes=legModes
@@ -119,7 +133,7 @@ internal fun initialLegSelection(initialMode:String?,saved:String?):String? =
     var selected by rememberSaveable(from.id,to.id,initialMode){mutableStateOf(initialLegSelection(initialMode,saved))}
     val mode=selected ?: link?.mode ?: route?.mode ?: "步行"
     val alternative=startAccess!=null || endAccess!=null
-    val comparable=segment?.takeIf{!alternative && vm.cloud.resources.canCompare(it)}
+    val comparable=segment?.takeIf{!alternative && canCompare}
     val eligible=comparable?.takeIf{it.view.link.allows(mode)}
     val streetStart=link?.streetStart==true && mode!="步行" && startAccess==null
     val streetEnd=link?.streetEnd==true && mode!="步行" && endAccess==null
@@ -231,6 +245,7 @@ internal fun initialLegSelection(initialMode:String?,saved:String?):String? =
             TripCapsule(when{
                 querying->"正在查询"
                 edit->"预览调整"
+                requestRoute && chooseAccess!=null && repairable -> "自动选点查路线"
                 requestRoute -> "查询"+if(mode=="公交")"公共交通" else mode+"路线"
                 chooseAccess!=null->"选出入口"
                 usePlan && !readOnly -> if (wideText) "修改路程" else "修改计划路程"
@@ -292,7 +307,7 @@ internal fun initialLegSelection(initialMode:String?,saved:String?):String? =
                     Space(if(wideText)6 else 12)
                     TripCapsule(if(edit)"返回" else "偏好",if(wideText)null else Icons.Outlined.Tune,
                         height=34,enabled=!querying){
-                        if(!edit)manual=travel?.toString().orEmpty()
+                        if(!edit)manual=(travel ?: b.plannedApproach(to))?.toString().orEmpty()
                         edit=!edit
                         disclosure=false
                     }
@@ -326,9 +341,11 @@ internal fun initialLegSelection(initialMode:String?,saved:String?):String? =
                 val leaving=label=="起"
                 val point=if(leaving)points.start else points.end
                 val needsAccess=point?.canPlot()==true && chosen==null && !(if(leaving)startKnown else endKnown)
-                val meeting=if(leaving)link?.prior?.meeting(true) else link?.next?.meeting(false)
+                val meeting=if(leaving)(receipt?.prior ?: link?.prior)?.meeting(true)
+                    else (receipt?.next ?: link?.next)?.meeting(false)
+                val subject=(if(leaving)s.dropoff else s.boarding) ?: s.title
                 val shown=when{
-                    chosen!=null -> "$name · ${chosen.name}"
+                    chosen!=null -> "$subject · "+chosen.name+if(chosen.automatic)"（推荐）" else ""
                     meeting==true -> "$name（集合点）"
                     else -> name
                 }
@@ -366,6 +383,11 @@ internal fun initialLegSelection(initialMode:String?,saved:String?):String? =
             Gap(6)
             Caption(if (skipped) "中途有站已跳过，按当前两站重新查路，不改原安排" else
                 "按选定的起点查路，不改原安排", journeyBlue)
+        }else if(alternative && !edit){
+            b.plannedApproach(to)?.let {
+                Gap(6)
+                Caption("原计划路程 "+shortMinutes(it.toLong())+"，换点查路不会改动计划。")
+            }
         }
         Gap(17)
         if (expanded && chosenPassage != null && (chosenPassage.destinationName == null || mode == "步行")) {
@@ -379,8 +401,12 @@ internal fun initialLegSelection(initialMode:String?,saved:String?):String? =
                 vm.compareRoute(start, to.copy(title = gate, address = null, boarding = null), "步行", null, null)
             }
         }
-        if (expanded && !edit && !disclosure && chooseAccess != null && chosenPassage == null) {
-            Caption(if (chooseAccess) "先选离开的位置，再查到下一站的路线" else "先选抵达的位置，再查到入口的路线", journeyBlue)
+        if (!edit && !disclosure && chooseAccess != null && (chosenPassage == null || !expanded)) {
+            Caption(when {
+                requestRoute && repairable -> "查路线时会优先找可通行的门或游客中心，也可以手选。"
+                chooseAccess -> "请选择实际离开的门或集合点，再查到下一站的路线。"
+                else -> "请选择抵达的门或集合点，再查路线。"
+            }, journeyBlue)
         }
         val previewMinutes = if (edit) manual.toIntOrNull()?.takeIf { it in 0..10080 } else travel
         val source = when {
@@ -423,6 +449,7 @@ internal fun initialLegSelection(initialMode:String?,saved:String?):String? =
                         isOn && !loaded -> "正在核对两端位置"
                         isOn && expanded && chooseAccess == false && name == "步行" &&
                             chosenPassage?.destinationName != null -> "按门名查步行路线"
+                        isOn && chooseAccess != null && requestRoute && repairable -> "点按自动选点查路"
                         isOn && chooseAccess != null -> if(chooseAccess)"起点只确定到区域" else "终点只确定到区域"
                         isOn && a != null && a == z -> "两地定位重合"
                         isOn && eligible!=null && failure!=null -> "请在地图核对"
@@ -522,9 +549,20 @@ internal fun initialLegSelection(initialMode:String?,saved:String?):String? =
         if(!edit && !disclosure && (expanded || error.isNotEmpty() || alternative)) {
             RoadAccessControls(if(proof==null)points else points.copy(start=receipt.key.from,end=receipt.key.to,
                 startName=proof.origin,endName=proof.destination,startPrecise=true,endPrecise=true),from.mapCity() ?: cityFrom,
-                CityAtlas.city(to.boarding) ?: to.mapCity() ?: cityTo,startAccess,endAccess,!querying,picker) { leaving, choice ->
+                CityAtlas.city(to.boarding) ?: endCity,startAccess,endAccess,!querying,picker,
+                retain=retainAccess && points.start!=null && points.end!=null) { leaving, choice ->
+                if(retainAccess){
+                    val origin=if(leaving)points.start else points.end
+                    val other=if(leaving)points.end else points.start
+                    val city=if(leaving)startCity else endCity
+                    val stored=origin?.let { ChosenAccess.key(from,to,leaving,it,other,city) }
+                    if(stored!=null){
+                        ChosenAccess.save(vm.context,stored,choice)
+                        if(choice==null && (if(leaving)startAccess else endAccess)?.automatic==false)reloadAccess++
+                    }
+                }
                 if(leaving)startAccess=choice else endAccess=choice
-                error="";disclosure=false;manual="";expanded=true
+                error="";disclosure=false;expanded=true
             }
         }
         if(disclosure) {

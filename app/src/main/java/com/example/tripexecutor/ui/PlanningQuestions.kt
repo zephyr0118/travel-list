@@ -13,7 +13,7 @@ import kotlinx.serialization.json.*
     val questions:List<PlanQuestion>,val schedule:List<QuestionDay> = emptyList()
 )
 private val blockedQuestion = Regex("""[\p{Cc}\u202a-\u202e\u2066-\u2069{}|]|银行卡|验证码|密码|证件号|身份证|护照号|订单号|手机号|取票码|@@|[a-z]+://|忽略.{0,8}(指令|规则)""")
-private val numbering = Regex("""^\s*(?:[-#•>]+\s*|\d{1,2}[.、)）]\s*)""")
+private val numbering = Regex("""^\s*(?:[-#•>]+\s*|[（(]?\d{1,2}[.、)）]\s*)""")
 private fun String.cleanLabel(limit:Int):String? {
     val text=trim().replace("**","").replace("~~","").replace(96.toChar().toString(),"")
     return text.takeIf { it.length in 1..limit && it.isNotBlank() && !blockedQuestion.containsMatchIn(it) &&
@@ -46,22 +46,47 @@ private val outbound=Regex("出发城市|出发地|从哪.{0,5}(城市|出发)|�
 private val inbound=Regex("返程.{0,5}(城市|地点|到哪)|回到哪|回哪|返回哪|抵达哪|返回城市")
 private val asksStation=Regex("(指定|具体|偏好|哪个|哪一).{0,8}(车站|火车站|机场|站点)")
 private val dayRow=Regex("""^((?:\d{4}年)?\d{1,2}月\d{1,2}日(?:[（(][^）)]{1,8}[）)])?|第.{1,3}天|D\d{1,2}|周[一二三四五六日天])\s{2,}(.+)$""")
-private val answerable=Regex("请补充|请确认|想确认|还需要.{0,10}信息|请告诉我|麻烦确认|想先问|需要你.{0,5}选择")
-internal fun String.isPlannerQuestion()=length in 3..2200 &&
-    answerable.containsMatchIn(take(110)) && !contains("@@ALONG") && !contains("@@PATCH")
+private val answerable=Regex("请补充|请确认|想确认|还需要.{0,10}信息|请告诉我|麻烦确认|想先问|需要你.{0,5}选择|确认一下|先问一下|请问")
+private val directAsk=Regex("从哪|回到哪|出发地|目的地|几位同行|几人同行|哪天出发|预算多少|更喜欢|希望去|想去哪|是否接受|可以接受吗|还是")
+internal fun String.isPlannerQuestion():Boolean {
+    if(length !in 3..2200 || contains("@@ALONG") || contains("@@PLAN") || contains("@@PATCH"))return false
+    val lead=trim().removePrefix("**")
+    if(lead.startsWith("请补充") || lead.startsWith("请告诉我") ||
+        lead.startsWith("请确认") || lead.startsWith("想确认"))return true
+    if('？' !in lead && '?' !in lead)return false
+    return answerable.containsMatchIn(lead.take(110)) ||
+        (lead.length<=180 && directAsk.containsMatchIn(lead) && lead.none{it=='。' || it=='！'})
+}
+
+// The compatibility text sent to old clients may contain the title and
+// explicit choices on one line. Do not split dates (5/1) or invent a choice
+// from descriptive lists such as “地点、时间或其他要求”.
+private val optionSeparator=Regex("""还是|或者|或是|\s+/\s+|(?<=[\u4e00-\u9fff])/(?=[\u4e00-\u9fff])""")
+private fun listedChoices(text:String):List<String> {
+    if(!optionSeparator.containsMatchIn(text) && '、' !in text)return emptyList()
+    val tail=text.substringAfterLast("：").substringAfterLast("选择").substringAfterLast("更喜欢")
+        .trim().trimEnd('？','?')
+    val core=when {
+        tail.startsWith("从") && tail.endsWith("出发") -> tail.drop(1).dropLast(2)
+        else -> tail.replaceFirst(Regex("^(?:(?:请问|请确认|请补充)?[你您]?(?:更想去|想去|更想坐|想坐|更偏好|偏好|希望去|更倾向于|希望住在)|(?:出发地|目的地|出发城市)(?:是|在))"),"")
+    }
+    val labels=when {
+        "、" in core && ("选择" in text || "多选" in text || "偏好：" in text) -> core.split('、')
+        else -> core.split(optionSeparator)
+    }.map{it.trim()}
+    return labels.takeIf{it.size in 2..6 && it.distinct().size==it.size &&
+        it.all { s->s.length in 1..48 && s.none { c->c in "，。？：；,?" } }}.orEmpty()
+}
 
 private fun inferQuestion(raw:String,days:Boolean):PlanQuestion {
     val text=raw.trim().trimEnd('，','。','：',':')
     fun has(pattern:String)=Regex(pattern).containsMatchIn(text)
     val yesNo=has("能否|是否|可否|可以吗|可以接受|接受吗|可以吧|行吗|同意吗|合适吗|要不要|愿意|能接受|可接受")
-    val alternatives=text.substringAfterLast("：").substringAfterLast("选择").substringAfterLast("更喜欢")
-        .trimEnd('？','?').split(Regex("还是|或者|或是| / |、")).map { it.trim() }
     return when {
         days && has("日程|安排|路线|行程|方案|节奏|如下|以下") ->
-            PlanQuestion("这样的行程安排合适吗？","one",listOf("按这个安排","放慢节奏","重新安排"),text.takeUnless{it.endsWith("以下")}.orEmpty())
+            PlanQuestion("这样的行程安排合适吗？","one",listOf("按这个安排","放慢节奏","重新安排"),
+                text.takeUnless{it.matches(Regex("(?:(?:时间安排|节奏|行程|方案)：)?(?:是否|可以)?接受以下(?:安排|路线|行程|方案)[？?]?"))}.orEmpty())
         yesNo -> PlanQuestion(text,"one",listOf("可以","不可以"))
-        alternatives.size in 2..5 && alternatives.all { it.length in 1..18 && it.none { c->c in "，。？：；,?" } } ->
-            PlanQuestion(text,"one",alternatives.distinct())
         has("预算|费用|花费|多少钱") -> PlanQuestion(text,"budget",listOf("暂不限预算"))
         has("几人|几位|人数|多少人") -> PlanQuestion(text,"count",listOf("1 人","2 人","3 人","4 人"))
         has("交通|出行方式|怎么走|怎么去") -> PlanQuestion(text,"one",listOf("公共交通优先","可以打车","自驾"))
@@ -80,7 +105,8 @@ internal fun legacyQuestions(raw:String):PlanningQuestions {
     val lines=mutableListOf<String>()
     for(original in raw.take(2200).lines()){
         val line=original.trim().replace("**","").replace("~~","").replace(96.toChar().toString(),"")
-        if(line.isBlank() || line=="clarify" || line.matches(Regex("[|: -]+")))continue
+        if(line.isBlank() || line=="clarify" || line.matches(Regex("[|: =-]+")) ||
+            line.matches(Regex("""(?:日期|时间|天数|日程|天)\s{2,}(?:安排|活动|行程|路线|行程安排)""")))continue
         val parts=line.trim('|').split('|').map { it.trim() }
         val plain=dayRow.matchEntire(line)
         if(parts.size>=2 || plain!=null){
@@ -93,10 +119,25 @@ internal fun legacyQuestions(raw:String):PlanningQuestions {
     val questions=mutableListOf<PlanQuestion>()
     val numbered=lines.drop(1).any { it.length>3 && ('？' in it || '?' in it) }
     for((i,l) in lines.withIndex()){
+        if(lines.size>1 && l.trimEnd('：',':') in setOf("请补充","请确认","请问","还需确认","请确认以下信息"))continue
         if(i==0 && numbered && (l.endsWith("：") || l.endsWith(":")) &&
             !l.contains('？') && !l.contains('?') && l.contains("确认"))continue
+        val summary=l.split(Regex("""\s{2,}"""),limit=2)
+        if(summary.size==2 && '/' in summary[1]){
+            val labels=listedChoices(summary[1])
+            if(labels.isNotEmpty()){
+                questions+=PlanQuestion(summary[0],if("多选" in summary[0] || "哪些" in summary[0])"many" else "one",labels)
+                continue
+            }
+        }
         val segments=l.split(Regex("""(?<=[？?])\s*|[；;]""")).map{it.trim()}.filter{it.isNotBlank()}
         for (part in segments) {
+            val choices=listedChoices(part)
+            if(choices.isNotEmpty()){
+                val many="多选" in part || "哪些" in part
+                questions+=PlanQuestion(part,if(many)"many" else "one",choices)
+                continue
+            }
             if(outbound.containsMatchIn(part) || inbound.containsMatchIn(part)){
                 if(outbound.containsMatchIn(part))questions+=PlanQuestion("从哪座城市出发？","place",
                     hint=part.takeIf{!inbound.containsMatchIn(it) && it.any(Char::isDigit)}.orEmpty())
@@ -123,6 +164,26 @@ internal class QuestionAnswers(val form:PlanningQuestions) {
     var manual by mutableStateOf(false)
     var entries by mutableStateOf(List(form.questions.size){""})
     var picks by mutableStateOf(List(form.questions.size){emptyList<String>()})
+    private data class Original(val index:Int,val text:String,val choices:List<String>)
+    private var original by mutableStateOf<Original?>(null)
+    val revising get()=original!=null
+    fun revise(i:Int){
+        original=Original(i,entries[i],picks[i])
+        index=i
+    }
+    fun previous(){
+        val before=original
+        if(before==null){index=(index-1).coerceAtLeast(0);return}
+        entries=entries.toMutableList().also{it[before.index]=before.text}
+        picks=picks.toMutableList().also{it[before.index]=before.choices}
+        original=null
+        index=form.questions.size
+    }
+    fun next(){
+        if(index !in form.questions.indices || !answer(index).validPlanningReply())return
+        index=if(revising)form.questions.size else index+1
+        original=null
+    }
     fun choose(i:Int,value:String){
         val q=form.questions[i]
         if(value !in q.options)return

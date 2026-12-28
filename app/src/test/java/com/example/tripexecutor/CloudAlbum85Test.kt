@@ -144,6 +144,99 @@ class CloudAlbum85Test {
         assertEquals(0L,next.albumSerial)
     }
 
+    @Test fun citiesAreNotStationExitsAndIndependentParkSightsKeepTheirOwnIdentity(){
+        val row=plan.cloudRows().first()
+        val point=row.getValue("point").jsonObject
+        val entry=packet().cloudList("entries").first().jsonObject
+        fun visit(city:String,name:String,parent:String?=null,role:String="SUBJECT",title:String=name)=
+            JsonObject(row+mapOf("title" to JsonPrimitive(title),"point" to buildJsonObject {
+                point.forEach{(k,v)->put(k,v)}
+                put("city",city);put("name",name);put("kind","attraction");put("role",role)
+                if(parent!=null)put("parentId",parent)
+            }))
+        assertTrue(entry.matchesArtwork(visit("海口","骑楼老街")))
+        assertTrue(entry.matchesArtwork(visit("南京市","美龄宫","park-123")))
+        assertFalse(entry.matchesArtwork(visit("南京市","美龄宫","park-123",title="钟山风景区")))
+        assertFalse(entry.matchesArtwork(visit("南京市","美龄宫",point.cloudString("id"))))
+        assertFalse(entry.matchesArtwork(visit("海口","演丰镇","park-123","GATE")))
+        assertFalse(entry.matchesArtwork(visit("海口","美兰机场出站口")))
+    }
+
+    @Test fun oldItinerariesOfferFillOnlyForMissingPublicSightsAndNeverResendUnknownCharges(){
+        val (job,result)=finalJob()
+        val old=job.copy(albumSerial=0,albumState="",adopted="trip",adoptedVersion=1)
+        val pending=result.albumContent(old,null).missing.single()
+        assertEquals("杜甫草堂",pending.title)
+        assertEquals(1,pending.stations.size)
+        assertEquals("fill",Json.parseToJsonElement(old.withAction("albumFill").command!!.body)
+            .jsonObject.cloudString("action"))
+        fun absent(art:Boolean):JsonObject {
+            val source=packet()
+            val first=source.cloudList("entries").first().jsonObject
+            val row=buildJsonObject {
+                put("rows",first.getValue("rows"));put("pointId",first.getValue("pointId"))
+                put("layout",first.getValue("layout"));put("kind","missing");put("code","uncertain")
+                if(art)put("purpose","stop")
+            }
+            return JsonObject(source+("entries" to JsonArray(listOf(row))))
+        }
+        val retry=result.albumContent(old,absent(false))
+        assertEquals(listOf(pending),retry.missing)
+        assertFalse(retry.unknown)
+        val withheld=result.albumContent(old,absent(true))
+        assertTrue(withheld.missing.isEmpty())
+        assertTrue(withheld.unknown)
+        assertEquals(pending.stations,withheld.blocked)
+        assertTrue(result.albumContent(old.copy(sensitive=true),null).missing.isEmpty())
+        assertTrue(result.albumContent(old,packet()){true}.missing.isEmpty())
+    }
+
+    @Test fun oneBrokenDownloadDoesNotHideOtherSightsAndRestartOnlyGetsMissingBytes()=runBlocking{
+        val (job,_)=finalJob()
+        val vault=disk()
+        vault.persistIdentity(vault.ensureIdentity().registered(buildJsonObject{
+            put("accountId","usr_"+"2".repeat(32));put("accessToken","4".repeat(64));put("retentionDays",7)
+        }))
+        vault.stageResult(job,testResult(plan))
+        val other=pixels.reversedArray()
+        val one=pixels.fingerprint()
+        val two=other.fingerprint()
+        val item=packet().cloudList("entries").single().jsonObject
+        val entries=listOf(one,two).map {hash->
+            JsonObject(item-"content"+mapOf("separate" to JsonPrimitive(true),"sha256" to JsonPrimitive(hash)))
+        }
+        val manifest=JsonObject(packet()+("entries" to JsonArray(entries)))
+        val requests=mutableListOf<String>()
+        val api=CloudTransport{req,_->
+            assertEquals("GET",req.method)
+            requests.add(req.path)
+            if(req.path.endsWith("/album"))manifest else {
+                val hash=req.path.substringAfter("image=").substringBefore("&")
+                assertTrue(req.path.endsWith("&digest="+digest))
+                if(hash==one && requests.size==2)throw cloudHttpError(404)
+                buildJsonObject {
+                    put("id",job.remote);put("version",1);put("digest",digest);put("sha256",hash)
+                    put("content",Base64.getEncoder().encodeToString(if(hash==one)pixels else other))
+                }
+            }
+        }
+        val partial=CloudSync(vault,api).fetchAlbum(job)
+        assertEquals(1,partial.albumPending)
+        assertTrue(partial.needsSync && !partial.canFillSights)
+        assertArrayEquals(other,disk().imageBytes(partial,two))
+        assertEquals(manifest,disk().album(partial))
+        val restored=disk().list().single()
+        val done=CloudSync(disk(),api).fetchAlbum(restored)
+        assertArrayEquals(pixels,disk().imageBytes(done,one))
+        assertEquals(4,requests.size)
+        assertEquals(requests[1],requests.last())
+        assertFalse(done.needsSync)
+        assertEquals(0,done.albumFailures)
+        assertTrue(runCatching{CloudRequest("DELETE",requests.last())}.isFailure)
+        disk().discard(done)
+        assertNull(disk().imageBytes(done,two))
+    }
+
     @Test fun noIllustratedDirectionsOrTicketStations(){
         val entry=packet().cloudList("entries").first().jsonObject
         val row=plan.cloudRows().first()

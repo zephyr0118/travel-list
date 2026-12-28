@@ -106,6 +106,31 @@ class Segment(unittest.TestCase):
             self.assertEqual([tuple(i) for i in bills],
                              [(self.store.scope("tool-job", owner, self.id), 1, "atlas", "route")])
 
+    def test_area_repair_keeps_the_original_plan_and_only_routes_the_bound_pair(self):
+        data = example()
+        day = data["days"][0]
+        prev, row = day["items"]
+        chosen = prev.pop("exitPoint")
+        prev.pop("exitName")
+        prev["access"] = [dict(chosen, parentId=prev["point"]["id"])]
+        row["route"] = itinerary.identify(data, day, prev, row, "walk",
+                                          {"status": "schematic", "code": "need_entry"})
+        self.make(data=data, key="entry-for-unmeasured-park")
+        for value in (False, {}, "true", 1):
+            self.assertEqual(self.query(dict(self.body,resolveAccess=value))[0],400)
+        self.assertFalse(self.roads.records)
+        request = dict(self.body,resolveAccess=True)
+        status, reply = self.query(request)
+        self.assertEqual(status, 200, reply)
+        route = reply["route"]
+        self.assertEqual(route["resolvedAccess"], {"origin": "园区"})
+        self.assertEqual(route["origin"]["id"], "南门")
+        self.assertEqual(route["destination"]["id"], "北门")
+        self.assertEqual(reply["routeDigest"],fingerprint(route))
+        self.assertEqual(self.query(request)[1],reply)
+        self.assertEqual(self.roads.records, [("南门","北门","walk",False)])
+        self.assertEqual(self.request("GET",self.path+"/result")[1],self.packet)
+
     def test_idempotency_repeated_taps_and_restarts(self):
         fresh = dict(self.body, refresh=True)
         first = self.query(fresh, "first-refresh")

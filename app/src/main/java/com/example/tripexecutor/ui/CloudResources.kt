@@ -515,16 +515,14 @@ internal class CloudResources(private val vm:MainViewModel,
         tasks[job.key]=vm.cloud.launchWork(onError={loading.remove(job.key)}){
             val vault=if(job.acceptsAlbum && job.albumSaved>0 &&
                 (retry || job.created>PublicData.mediaClearedAt(mediaContext)))vm.cloud.requireService().vault else null
-            val supplemental=if(vault!=null)withContext(Dispatchers.IO){
-                runCatching{result.albumContent(job,vault.album(job)){entry->
+            val supplemental=if(job.acceptsAlbum)withContext(Dispatchers.IO){
+                runCatching{result.albumContent(job,vault?.album(job)){entry->
                     entry.decodeArt(false,vault,job)?.let{it.recycle();true}==true
                 }}.getOrDefault(AlbumContent())
             }else AlbumContent()
             if(binding[job.key]!=owner || generation!=publicWrites.generation())return@launchWork
-            if(vault!=null){
-                JourneyArt.register(mediaContext,job,supplemental,vault)
-                supplements[job.key]=supplemental
-            }
+            if(vault!=null)JourneyArt.register(mediaContext,job,supplemental,vault)
+            if(job.acceptsAlbum)supplements[job.key]=supplemental
             val bundle=withContext(Dispatchers.Default){result.bundle(job,supplemental)}
             if(binding[job.key]!=owner)return@launchWork
             val restored=if(bundle.segments.isNotEmpty() && job.routes && job.search && !job.legacy && !job.localOnly){
@@ -615,7 +613,7 @@ internal class CloudResources(private val vm:MainViewModel,
 }
 
 private fun CloudJob.mediaOwner(generation:Long)=resultKey+"-"+resourceTrip+"-"+generation+"-"+editedVersion+
-    "-"+pictureScope+"-"+acceptsAlbum+"-"+allowArt+"-"+sensitive+":"+albumSaved
+    "-"+pictureScope+"-"+acceptsAlbum+"-"+allowArt+"-"+sensitive+":"+albumSaved+"/"+albumPending
 
 // Server discovery restores the original read scope, not permission to
 // modify a trip. Neither legacy jobs nor anonymous local records gain it.

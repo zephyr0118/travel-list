@@ -73,7 +73,8 @@ class Queue:
 
 
 def validate(body):
-    require(REQUIRED <= body.keys() <= REQUIRED | {"departureAt"})
+    require(REQUIRED <= body.keys() <= REQUIRED | {"departureAt", "resolveAccess"})
+    require("resolveAccess" not in body or body["resolveAccess"] is True)
     # Undo advances the revision even after the last permitted supplement.
     # Accept every representable Android revision, then compare to the exact
     # completed version inside the owner-scoped transaction below.
@@ -114,6 +115,39 @@ def pair(data, leg_id):
                         422, "check_endpoints")
             return day, prev, row, a, b
     require(False, 404, "not_found")
+
+
+def access_pair(tools, prev, row, mode, avoid):
+    """Reuse only the receipt's public places for a previously unmeasured leg.
+
+    Make working copies. In particular a train must still start at its arrival
+    station and an explicitly chosen gate must stay fixed. No coordinate or
+    gate name comes from the comparison request.
+    """
+    prev, row = dict(prev), dict(row)
+    a, b = itinerary.endpoints(prev, row)
+    bindings = {}
+    for stop, pin, other, side, field in ((prev, a, b, "exit", "origin"), (row, b, a, "entry", "destination")):
+        if (stop.get("point") != pin or pin == stop.get("arrivalPoint") or
+                stop.get(side+"Name") or stop.get(side+"Point") or
+                pin.get("role") not in ("AREA", "PEAK", "STREET", "SUBJECT") or
+                pin.get("precision") in ("building", "street_corner", "street_node", "station_meeting")):
+            continue
+        paired = stop.get("entryPoint" if side == "exit" else "exitPoint")
+        chosen = approaches.boundary(tools, pin, stop.get("access") or [], other, side == "exit",
+                                     mode, avoid, paired=paired)
+        if (not chosen or chosen.get("id") in (None, pin["id"], other["id"]) or
+                not public(chosen.get("name"), 120) or not chosen.get("source") or
+                not approaches.same_area(pin, chosen) or coords(pin) == coords(chosen) or
+                (mode != "walk" and chosen.get("pedestrianOnly"))):
+            continue
+        if (chosen.get("role") not in ("GATE", "EXIT" if side == "exit" else "ENTRANCE", "VISITOR")
+                and not (chosen.get("role") == "SUBJECT" and chosen.get("kind") == "attraction"
+                         and approaches._door_suffix(pin, chosen["name"]))):
+            continue
+        stop[side+"Point"], stop[side+"Name"], stop[side+"Reference"] = chosen, chosen["name"], True
+        bindings[field] = pin["id"]
+    return prev, row, bindings
 
 
 def permitted(tools, route, now):
@@ -222,11 +256,20 @@ def lookup(store, atlas, owner, pid, idem, body, *, replay_only=False):
         if reply:
             return reply
 
+    bindings = {}
+    if body.get("resolveAccess") and row["route"].get("status") != "routed":
+        prev, row, bindings = access_pair(tools, prev, row, mode, avoid)
+        a, b = itinerary.endpoints(prev, row)
     route = tools.route(a, b, mode, window=window, avoid_steps=avoid, fresh=body["refresh"])
+    if bindings and route.get("status") == "routed":
+        route = dict(route, resolvedAccess=bindings)
     if mode == "walk" and avoid:
         route["avoidSteps"] = True
     provider_hint = route.get("hint")
     itinerary.identify(data, day, prev, row, mode, route)
+    for field, endpoint in (("origin", a), ("destination", b)):
+        if field in bindings and endpoint.get("pedestrianOnly"):
+            route[field]["pedestrianOnly"] = True
     # During a DST fall-back, two instants can share the same local clock
     # and ZoneInfo. Wall-clock datetime equality ignores the fold flag.
     unchanged = departure is original or (

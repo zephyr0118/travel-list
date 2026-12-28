@@ -97,7 +97,18 @@ class Journey85DeviceTest {
         vault.stageResult(job,wire)
         if(album!=null){
             job=job.copy(albumSaved=serial)
-            vault.keepAlbum(job,JsonObject(album+("id" to JsonPrimitive(job.remote))))
+            // Replay the existing credited QA receipt via the separate image
+            // format used by full albums. Exercise real encrypted JPEG storage.
+            val packet=JsonObject(album+("id" to JsonPrimitive(job.remote)))
+            val entries=packet.cloudList("entries").map { raw->
+                val entry=raw.jsonObject
+                val hash=entry.cloudString("sha256")
+                if(hash==null || entry.cloudString("kind")!="illustration")entry else {
+                    vault.keepImage(job,hash,JsonObject(entry+packet.filterKeys{it in setOf("id","version","digest")}))
+                    JsonObject(entry-"content"+("separate" to JsonPrimitive(true)))
+                }
+            }
+            vault.keepAlbum(job,JsonObject(packet+("entries" to JsonArray(entries))))
         }
         load()
         rule.runOnIdle{
@@ -326,6 +337,16 @@ class Journey85DeviceTest {
             SystemClock.sleep(500)
             check(vm.focus==s.id)
             shot("visit-"+i)
+            if(i==0 && cohort=="N"){
+                // Select the labelled stop in the compact map before opening
+                // the same park's full walkthrough.
+                val pin=rule.onNodeWithTag("sight:pin-1",useUnmergedTree=true)
+                pin.performTouchInput{click()}
+                tag("visit:full").assertIsDisplayed()
+                tag("visit:point-1").assertIsSelected()
+                shot("visit-selected-gate")
+                back("visit:full")
+            }
             val link="visit:link-"+s.id
             if(known || exists(link)){
                 tag(link).performScrollTo().performClick()

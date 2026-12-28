@@ -141,6 +141,70 @@ class Album(unittest.TestCase):
         self.assertEqual(self.worker.real.call_count, 4)
         self.model.artwork.assert_not_called()
 
+    def test_haikou_and_named_child_sights_are_not_access_points(self):
+        city = sight(1, "骑楼老街")
+        city["point"]["city"] = "海口"
+        parent, child = sight(2, "钟山风景区"), sight(3, "美龄宫")
+        parent["point"].update(city="南京市", role="AREA")
+        child["point"].update(city="南京市", kind="attraction", parentId=parent["point"]["id"])
+        blocked = [dict(child, point=dict(child["point"], **case)) for case in (
+            dict(role="ENTRANCE"), dict(role="AREA"), dict(kind="shop"), dict(parentId="w3"),
+            dict(precision="building"), dict(confidence="low"), dict(lat=0, lon=0))]
+        blocked += [dict(child, title="其他景点"), dict(city, title="骑楼老街出口"),
+                    dict(city, point=dict(city["point"], city="私人住所"))]
+        todo, _ = candidates({"days": [{"items": blocked}]})
+        self.assertFalse(any(e["art"] for e in todo))
+        pid = self.create([city, parent, child], media="complete")
+        self.run_all()
+        entries = album(self.store, self.user, pid)["entries"]
+        self.assertEqual([e["pointId"] for e in entries], ["w1", "w2", "w3"])
+        self.assertEqual(self.model.artwork.call_count, 3)
+        prompts = [c.args[1]["prompt"] for c in self.model.artwork.call_args_list]
+        self.assertIn("海口 · 骑楼老街", prompts[0])
+        self.assertIn("南京市 · 美龄宫", prompts[2])
+        self.assertNotIn("钟山", prompts[2])
+        again = self.create([child], media="complete")
+        self.run_all()
+        self.assertTrue(album(self.store, self.user, again)["entries"][0]["cached"])
+        self.assertEqual(self.model.artwork.call_count, 3)
+
+    def test_shared_point_looks_up_once_but_never_paints_a_gate_row(self):
+        visit = sight(1)
+        gate = dict(visit, id="gate", title="公园检票口")
+        self.worker.real.return_value = {"photos": [{"width": 640, "height": 400}]}
+        for rows in ([gate, visit], [visit, gate]):
+            pid = self.create(rows, media="complete")
+            self.run_all()
+            entries = album(self.store, self.user, pid)["entries"]
+            self.assertEqual([(e["rows"], e["kind"]) for e in entries],
+                             [(["gate"], "photo"), (["1"], "illustration")])
+        self.worker.real.return_value = {"photos": [{"width": 960, "height": 640}]}
+        pid = self.create([gate, visit], media="complete")
+        self.run_all()
+        entry, = album(self.store, self.user, pid)["entries"]
+        self.assertEqual(entry["kind"], "photo")
+        self.assertCountEqual(entry["rows"], ["1", "gate"])
+        self.assertEqual(self.worker.real.call_count, 3)
+        self.model.artwork.assert_called_once()
+
+    def test_refill_distinguishes_unknown_photo_from_unknown_charge_and_keeps_weak_real(self):
+        weak = {"width": 700, "height": 400, "quality": 55}
+        pid = self.create([sight(1), sight(2)], media="real")
+        self.worker.real.side_effect = [{"photos": [weak]}, {"code": "uncertain"},
+                                        {"code": "no_evidence"}, {"code": "no_evidence"}]
+        self.run_all()
+        before = album(self.store, self.user, pid)
+        body = dict(action="fill", version=1, digest=before["digest"])
+        control(self.store, self.user, pid, "fill-once", body, "a")
+        self.model.artwork.side_effect = [TimeoutError(), (self.data, {})]
+        self.run_all()
+        first, second = album(self.store, self.user, pid)["entries"]
+        self.assertEqual((first["code"], first["photos"]), ("unknown", [weak]))
+        self.assertEqual((second["kind"], second["purpose"]), ("illustration", "cover"))
+        with self.assertRaisesRegex(Problem, "no_missing_sights"):
+            control(self.store, self.user, pid, "fill-again", body, "a")
+        self.assertEqual(self.model.artwork.call_count, 2)
+
     def test_weak_photo_kept_separate_from_cover_undo_never_requeues(self):
         pid = self.create()
         photo = {"width": 900, "height": 320, "quality": 64}
@@ -257,6 +321,47 @@ class Album(unittest.TestCase):
         self.run_all()
         self.assertEqual(self.model.artwork.call_count,8)
         self.assertTrue(album(self.store,self.user,other)["entries"][0]["cached"])
+
+    def test_refill_migrates_inline_images_without_rebuying_them(self):
+        from travel.album import artwork
+        pid = self.create([sight(i) for i in range(4)])
+        self.run_all()
+        before = album(self.store, self.user, pid)
+        prior = [e for e in before["entries"] if "content" in e]
+        self.assertEqual(len(prior), 3)
+        body = dict(action="fill", version=1, digest=before["digest"])
+        control(self.store, self.user, pid, "upgrade", body, "a")
+        self.run_all()
+        after = album(self.store, self.user, pid)
+        self.assertEqual(len(after["entries"]), 4)
+        self.assertTrue(all(e["separate"] and "content" not in e for e in after["entries"]))
+        part = artwork(self.store, self.user, pid, prior[0]["sha256"], after["digest"])
+        self.assertEqual(prior[0]["content"], part["content"])
+        self.assertEqual(self.model.artwork.call_count, 4)
+
+    def test_concurrent_plan_waits_for_inflight_image_instead_of_losing_it(self):
+        self.store.clock = lambda: 1700000000
+        self.create(media="complete")
+        self.worker.step()
+        second = self.create(media="complete")
+        self.worker.step()  # both real lookups complete before either dispatch
+        other = AlbumWorker(self.store, None, self.model)
+        other.policy, other.real = self.worker.policy, self.worker.real
+
+        def during_send(*args):
+            self.model.artwork.side_effect = None
+            other.step()  # matching pending charge
+            return self.data, {}
+
+        self.model.artwork.side_effect = during_send
+        self.worker.step()
+        self.assertEqual(album(self.store, self.user, second)["state"], "queued")
+        self.assertFalse(other.step())
+        self.store.clock = lambda: 1700000005
+        self.run_all()
+        entry, = album(self.store, self.user, second)["entries"]
+        self.assertTrue(entry["cached"])
+        self.model.artwork.assert_called_once()
 
     def test_already_delivered_real_only_album_can_be_filled_once(self):
         pid = self.create([sight(1),sight(2)],media="real")

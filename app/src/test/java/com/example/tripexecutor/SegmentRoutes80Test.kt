@@ -62,6 +62,32 @@ class SegmentRoutes80Test {
     }
     private fun JsonObject.patch(field:String,value:JsonElement)=JsonObject(this+(field to value))
 
+    @Test fun oldAreaKeepsItsPinWhileAnExplicitLookupMeasuresTheRealGate(){
+        val core=point("w88","第二站",39.911).patch("role",JsonPrimitive("AREA"))
+        val place=waypoint("second",core,"11:00")
+        val previous=JsonObject(road()-"toPointId"-"fromPointId"-"geometry")
+            .patch("destination",core).patch("status",JsonPrimitive("schematic"))
+        val area=requireNotNull(previous.segmentLink(prior,place,null))
+        val request=job.segmentRequest(view.copy(link=area),"步行",false)
+        assertTrue(area.repairableAccess)
+        assertTrue(Json.parseToJsonElement(request.body!!.decodeToString()).jsonObject.cloudBool("resolveAccess")==true)
+        val measured=road().patch("resolvedAccess",buildJsonObject { put("destination","w88") })
+        val answer=packet(measured)
+        val leg=requireNotNull(area.decode(job,answer,"步行",view.window))
+        assertEquals(z.pointGeo(),leg.key.to)
+        assertEquals(core.pointGeo(),leg.next.point)
+        assertEquals("第二站南门",leg.proof?.destination)
+        assertEquals(area.stamp,leg.proof?.anchor)
+        assertEquals(leg,decodeSegments(job,listOf(area),listOf(answer))[area.stamp]?.single())
+        assertFalse(requireNotNull(place.visit).containsKey("entryPoint"))
+        assertNull(area.decode(job,packet(road())))
+        assertNull(link.decode(job,answer))
+        for(bad in listOf(z.patch("name",JsonPrimitive("第二站大学东门")),
+            z.patch("role",JsonPrimitive("EXIT")),z.patch("city",JsonPrimitive("南京")),
+            z.patch("parentId",JsonPrimitive("some-other-park"))))
+            assertNull(area.decode(job,packet(measured.patch("destination",bad))))
+    }
+
     @Test fun nativeStreetWalkingNodeIsSeparateFromTheWayAndCannotBecomeACarStop(){
         fun JsonObject.attr(k:String,v:String)=patch(k,JsonPrimitive(v))
         val osm="© OpenStreetMap contributors · ODbL 1.0"

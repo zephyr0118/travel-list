@@ -1,19 +1,29 @@
 package com.example.tripexecutor.ui
 
 import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.*
 
 @Composable internal fun CloudQuestions(vm:MainViewModel,job:CloudJob,form:PlanningQuestions) {
@@ -23,8 +33,9 @@ import androidx.compose.ui.unit.*
     val held=job.heldSupplement
     val enabled=cloud.canSync && !cloud.working(job.key) && job.command==null
     QuestionPanel(state,raw,enabled,held,job.command!=null) { content ->
+        val draft=raw.value
         cloud.command(job.key,"supplement",content,replyTo=job) {
-            if(raw.value==content || state.manual)raw.value=""
+            if(raw.value==draft)raw.value=""
         }
     }
 }
@@ -39,7 +50,58 @@ private fun PlanQuestion.inputLabel()=when(kind){
     else->if(options.isEmpty())"填写你的回答" else "也可以自己填写"
 }
 
+@Composable private fun AnswerField(
+    value:String,label:String,enabled:Boolean,next:(()->Unit)?,change:(String)->Unit
+){
+    val focus=LocalFocusManager.current
+    val interaction=remember{MutableInteractionSource()}
+    val editing by interaction.collectIsFocusedAsState()
+    val shape=RoundedCornerShape(16.dp)
+    BasicTextField(value,change,Modifier.fillMaxWidth().testTag("cloud:supplement")
+        .semantics{contentDescription=label},enabled=enabled,interactionSource=interaction,
+        textStyle=LocalTextStyle.current.copy(fontSize=16.sp,lineHeight=23.sp,color=coal),
+        cursorBrush=SolidColor(cyanLine),maxLines=6,
+        keyboardOptions=KeyboardOptions(imeAction=if(next!=null)ImeAction.Next else ImeAction.Done),
+        keyboardActions=KeyboardActions(onNext={next?.invoke()},onDone={focus.clearFocus()}),
+        decorationBox={inner->
+            Box(Modifier.fillMaxWidth().clip(shape).background(chalk)
+                .then(if(editing)Modifier.border(1.dp,cyanLine,shape) else Modifier)
+                .heightIn(min=50.dp).padding(horizontal=15.dp,vertical=12.dp),
+                contentAlignment=Alignment.CenterStart){
+                if(value.isEmpty())Text(label,Modifier.clearAndSetSemantics{},fontSize=15.sp,
+                    lineHeight=22.sp,color=muted)
+                inner()
+            }
+        })
+}
+
 @OptIn(ExperimentalLayoutApi::class)
+@Composable private fun QuestionChoices(q:PlanQuestion,picks:List<String>,enabled:Boolean,choose:(String)->Unit){
+    val many=q.kind=="many"
+    if(many){Caption("可多选，也可以补充其他内容");Gap(6)}
+    // Keep every target's size unchanged when its check mark changes.
+    val rows=q.options.any{it.length>8} || LocalDensity.current.fontScale>1.35f
+    val shape=RoundedCornerShape(if(rows)16.dp else 23.dp)
+    FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(7.dp),
+        verticalArrangement=Arrangement.spacedBy(7.dp)){
+        q.options.forEachIndexed{j,value->
+            val on=value in picks
+            val action=if(many)Modifier.toggleable(on,enabled=enabled,role=Role.Checkbox){choose(value)}
+                else Modifier.selectable(on,enabled=enabled,role=Role.RadioButton){choose(value)}
+            Row(Modifier.testTag("questions:choice-$j").then(if(rows)Modifier.fillMaxWidth() else Modifier)
+                .clip(shape).background(if(on)journeyBlue.copy(alpha=.055f) else paper)
+                .border(1.dp,if(on)journeyBlue else hairline,shape).then(action)
+                .heightIn(min=46.dp).padding(horizontal=12.dp,vertical=9.dp),
+                verticalAlignment=Alignment.CenterVertically){
+                AiCheck(on)
+                Space(7)
+                Text(value,fontSize=15.sp,lineHeight=22.sp,color=coal,fontWeight=FontWeight.Medium)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable internal fun QuestionPanel(state:QuestionAnswers,raw:MutableState<String>,
     enabled:Boolean,held:String="",sending:Boolean=false,send:(String)->Unit) {
     val focus=LocalFocusManager.current
@@ -51,16 +113,28 @@ private fun PlanQuestion.inputLabel()=when(kind){
     val review=i==n && !state.manual
     val single=!multi && questions.first().options.isEmpty()
     val writing=state.manual || single
-    fun move(next:Int){focus.clearFocus();state.index=next}
+    val anchor=remember{BringIntoViewRequester()}
+    var reveal by remember(state){mutableStateOf(false)}
+    // A long question can leave the next title above the visible viewport.
+    // Only move after an explicit change, never on initial load or a cloud poll.
+    LaunchedEffect(i,writing){
+        if(reveal){reveal=false;anchor.bringIntoView()}
+    }
+    fun changePage(change:()->Unit){
+        if(state.index!=i || (state.manual || single)!=writing)return
+        focus.clearFocus()
+        reveal=true
+        change()
+    }
     AiFrame(Modifier.testTag("questions:panel")){
         if(multi){
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                Text(if(review)"核对回答" else if(writing)"一起回答" else "第 "+(i+1)+" 项  /  "+n,
-                    Modifier.weight(1f),fontSize=14.sp,lineHeight=19.sp,fontWeight=FontWeight.Medium,color=muted)
+            Row(Modifier.fillMaxWidth().bringIntoViewRequester(anchor),verticalAlignment=Alignment.CenterVertically){
+                Text(when{review->"核对回答";writing->"一起回答";state.revising->"修改第 "+(i+1)+" 项";else->"第 "+(i+1)+" 项  /  "+n},
+                    Modifier.weight(1f).semantics{liveRegion=LiveRegionMode.Polite},fontSize=14.sp,
+                    lineHeight=19.sp,fontWeight=FontWeight.Medium,color=muted)
                 Text(if(writing)"逐项回答" else "直接填写",Modifier.testTag("questions:manual")
                     .clip(CircleShape).clickable(enabled=!sending,role=Role.Button){
-                        focus.clearFocus()
-                        state.manual=!state.manual
+                        changePage{state.manual=!state.manual}
                     }.padding(horizontal=6.dp,vertical=10.dp),color=journeyBlue,fontSize=14.sp)
             }
             if(!writing){
@@ -76,14 +150,16 @@ private fun PlanQuestion.inputLabel()=when(kind){
         if(review || writing && multi){
             questions.forEachIndexed{index,q->
                 Row(Modifier.fillMaxWidth().clip(Curve).testTag("questions:revise-$index")
-                    .clickable(enabled=review && !sending,role=Role.Button){move(index)}
+                    .then(if(review)Modifier.clickable(enabled=!sending,role=Role.Button){
+                        changePage{state.revise(index)}
+                    } else Modifier)
                     .padding(vertical=9.dp),verticalAlignment=Alignment.CenterVertically){
                     Column(Modifier.weight(1f)){
                         Text(q.title,fontSize=15.sp,lineHeight=22.sp,color=if(review)muted else coal)
                         if(review)Text(state.answer(index),fontSize=16.sp,lineHeight=24.sp,color=coal,fontWeight=FontWeight.SemiBold)
                         if(writing && q.hint.isNotBlank())Caption(q.hint)
                     }
-                    if(review)Icon(Icons.Outlined.Edit,"修改第 "+(index+1)+" 项",Modifier.size(17.dp),tint=muted)
+                    if(review){Space(8);Icon(Icons.Outlined.Edit,"修改第 "+(index+1)+" 项",Modifier.size(17.dp),tint=muted)}
                 }
             }
         }else if(!review){
@@ -109,24 +185,9 @@ private fun PlanQuestion.inputLabel()=when(kind){
             val q=questions[i]
             if(q.options.isNotEmpty()){
                 Gap(12)
-                if(q.kind=="many"){Caption("可多选");Gap(4)}
-                FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(7.dp),
-                    verticalArrangement=Arrangement.spacedBy(7.dp)){
-                    q.options.forEachIndexed{j,value->
-                        val on=value in state.picks[i]
-                        val shape=RoundedCornerShape(20.dp)
-                        Row(Modifier.testTag("questions:choice-$j").clip(shape)
-                            .background(if(on)journeyBlue.copy(alpha=.085f) else paper)
-                            .border(if(on)1.2.dp else .8.dp,if(on)journeyBlue else C.outlineVariant,shape)
-                            .toggleable(on,enabled=!sending,role=if(q.kind=="many")Role.Checkbox else Role.RadioButton){
-                                focus.clearFocus();state.choose(i,value)
-                            }.heightIn(min=44.dp).padding(horizontal=13.dp,vertical=8.dp),
-                            verticalAlignment=Alignment.CenterVertically){
-                            if(on){Icon(Icons.Outlined.Check,null,Modifier.size(16.dp),tint=journeyBlue);Space(4)}
-                            Text(value,fontSize=15.sp,lineHeight=21.sp,color=if(on)journeyBlue else coal,
-                                fontWeight=if(on)FontWeight.SemiBold else FontWeight.Normal)
-                        }
-                    }
+                QuestionChoices(q,state.picks[i],!sending){value->
+                    focus.clearFocus()
+                    state.choose(i,value)
                 }
             }
         }
@@ -135,11 +196,16 @@ private fun PlanQuestion.inputLabel()=when(kind){
         }
         if(!review) {
             Gap(10)
+            if(state.manual && multi && state.summary().isNotEmpty()){
+                Caption("只提交下方填写的内容，切回逐项回答可继续修改。")
+                Gap(8)
+            }
             key(i,writing){
-                AiField(if(writing)raw.value else state.entries[i],
-                    if(state.manual)"一起写下你的回答" else questions[i].inputLabel(),
-                    Modifier.testTag("cloud:supplement"),lines=if(state.manual || single || questions[i].kind=="text")2 else 1,
-                    enabled=!sending) { v->if(writing)raw.value=v else state.write(i,v) }
+                AnswerField(if(writing)raw.value else state.entries[i],
+                    if(state.manual && multi)"一起写下你的回答" else questions[i].inputLabel(),!sending,
+                    next=if(!multi || writing)null else ({
+                        if(!sending && state.answer(i).validPlanningReply())changePage{state.next()}
+                    })) { v->if(writing)raw.value=v else state.write(i,v) }
             }
         }
         val answer=when{writing->raw.value.trim();review || !multi->state.message();else->state.answer(i)}
@@ -150,14 +216,16 @@ private fun PlanQuestion.inputLabel()=when(kind){
         }
         Gap(12)
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-            if(multi && !writing && i>0){
-                TripCapsule("上一步",null,height=44,enabled=!sending){move(i-1)}
+            if(multi && !writing && (i>0 || state.revising)){
+                TripCapsule(if(state.revising)"取消" else "上一步",null,height=44,enabled=!sending){
+                    changePage{state.previous()}
+                }
                 Space(8)
             }
-            val label=when{sending->"正在提交";single->"提交补充";submit->"提交并继续";i==n-1->"核对回答";else->"下一项"}
+            val label=when{sending->"正在提交";single->"提交补充";submit->"提交并继续";state.revising->"返回核对";i==n-1->"核对回答";else->"下一项"}
             TripCapsule(label,null,Modifier.weight(1f).testTag("questions:next"),black=true,height=44,
                 enabled=valid && !sending && (!submit || enabled && (writing || state.complete()))){
-                if(submit){focus.clearFocus();send(answer)} else move(i+1)
+                if(submit){focus.clearFocus();send(answer)} else changePage{state.next()}
             }
         }
     }

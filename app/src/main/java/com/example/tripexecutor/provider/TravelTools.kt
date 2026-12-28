@@ -241,13 +241,23 @@ internal class TravelTools(
         val label="$from → $to"
         if(start==null || end==null)return Observation("端点不齐，不按 0 计。可用交通入口研究核对。",
             "$label 尚缺可用站点",PlanningStage.ROUTE,false)
-        if(origin.isAreaMarker(ctx,townA) || b.isAreaMarker(ctx,townB))
-            return Observation("片区、长街或山峰坐标不能当入口。请用已确认的门、码头或车站核对转场，未核实时留余量。",
+        val first=origin.copy(id="from",tripId="preview")
+        val second=b.copy(id="to",tripId="preview")
+        val coarseStart=origin.isAreaMarker(ctx,townA)
+        val coarseEnd=b.isAreaMarker(ctx,townB)
+        val startGate=if(coarseStart)chosenAccess(ctx,first,second,true,start,end,townA,emptyList(),true) else null
+        val endGate=if(coarseEnd)chosenAccess(ctx,first,second,false,end,start,townB,emptyList(),true) else null
+        if(coarseStart && startGate==null || coarseEnd && endGate==null)
+            return Observation("尚未查到可通行的出入口。请改用有依据的正门、游客中心、码头或车站核对转场。",
                 "$label 需要核对实际出入口",PlanningStage.ROUTE,false)
+        val roadStart=startGate?.point ?: start
+        val roadEnd=endGate?.point ?: end
+        if(roadStart==roadEnd)return Observation("同一接驳点，请另留站内或园内移动时间。",
+            "$label 共用接驳点",PlanningStage.ROUTE,false)
         val pair=origin.eligibleForAutomaticRouting(townA) && b.eligibleForAutomaticRouting(townB) &&
             !sensitive(from) && !sensitive(to)
         val existing=try{
-            atlas.suggest(RoadKey(start,end,mode),pair,mayRoute && online() && ctx.autoRoutesEnabled())
+            atlas.suggest(RoadKey(roadStart,roadEnd,mode),pair,mayRoute && online() && ctx.autoRoutesEnabled())
         }catch(e:CancellationException){throw e}catch(_:Exception){null}
         val info=if(existing!=null && existing.usableRoad()) buildString {
             append("$label · $mode 路网估算 ${existing.distanceMeters} 米，约 ${existing.durationMinutes} 分钟")
@@ -256,8 +266,10 @@ internal class TravelTools(
             if(existing.slopes)append("，含坡道")
             if(existing.startOffset+existing.endOffset>0)
                 append("，起终点距道路约 ${existing.startOffset} 和 ${existing.endOffset} 米")
-            append("，地标非入口")
-        } else "$label · 地标直线约 ${start.metres(end).roundToInt()} 米，"+
+            if(startGate!=null || endGate!=null)
+                append("，按 "+(startGate?.name ?: from)+" → "+(endGate?.name ?: to)+" 计算，园内时间另计")
+            else append("，地标非入口")
+        } else "$label · 地标直线约 "+roadStart.metres(roadEnd).roundToInt()+" 米，"+
             (if(existing==null)"缺少实际路程" else "未匹配到可靠的两端路网")+"，不推测用时或填写路程分钟"
         return Observation(info,info,PlanningStage.ROUTE,block=info,artifact="leg:$label")
     }

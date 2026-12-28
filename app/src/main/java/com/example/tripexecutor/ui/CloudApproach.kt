@@ -150,7 +150,12 @@ internal fun JsonObject.approach(prior:CloudWaypoint,next:CloudWaypoint):CloudAp
         // Require an independent walking endpoint on its verified site.
         val anchor=station.source.anchorRole()!=null
         val fieldValue=get(field)
-        if(fieldValue==null || fieldValue is JsonNull)return station.point.takeUnless{anchor}
+        if(fieldValue==null || fieldValue is JsonNull){
+            if(anchor)return null
+            // Atlas may refine just one end of a walk. The other end is
+            // still the verified arrival gate, not the attraction's pin.
+            return if(containsKey("legId"))boundary(station,field=="fromPoint")?.second else station.point
+        }
         val extra=fieldValue as? JsonObject ?: return null
         if(extra.cloudString("precision").isNullOrBlank()){
             if(!anchor && extra.pointGeo()==station.point && extra.cloudString("id")==station.source.cloudString("id"))

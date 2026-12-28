@@ -5,6 +5,63 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlanningQuestionsTest {
+    @Test fun previousReceiptsKeepSelectionsWithoutAskingAboutHeadings(){
+        val form=legacyQuestions("""请补充
+从广州还是深圳出发？
+交通如何安排？  坐地铁 / 公交转地铁
+可以接受以下安排？
+日期  行程
+周六  登船
+周日  逛渔村""")
+        assertEquals(3,form.questions.size)
+        assertEquals(listOf("广州","深圳"),form.questions[0].options)
+        assertEquals(listOf("坐地铁","公交转地铁"),form.questions[1].options)
+        assertEquals("交通如何安排？",form.questions[1].title)
+        assertEquals(2,form.schedule.size)
+        assertTrue(form.questions.last().hint.isBlank())
+        assertEquals(listOf("5/1","5/2"),legacyQuestions("日期：5/1 还是 5/2？").questions.single().options)
+        assertEquals(listOf("高铁","飞机"),legacyQuestions("出行偏好：高铁/飞机？").questions.single().options)
+        assertEquals(listOf("海边","公园"),legacyQuestions("可多选：海边、公园").questions.single().options)
+        assertTrue("从哪座城市出发？".isPlannerQuestion())
+        assertFalse("出发前请确认售票时间。".isPlannerQuestion())
+        assertFalse("请确认出发地？@@PLAN".isPlannerQuestion())
+    }
+
+    @Test fun editingFromReviewReturnsDirectlyAndCancelRestoresBothKindsOfInput(){
+        val answers=QuestionAnswers(PlanningQuestions(listOf(
+            PlanQuestion("想看哪些？","many",listOf("海边","老街")),
+            PlanQuestion("从哪里出发？","place"),
+            PlanQuestion("还有要求吗？")
+        )))
+        answers.choose(0,"海边")
+        answers.write(0,"步道")
+        answers.next()
+        answers.write(1,"泉州")
+        answers.next()
+        answers.write(2,"尽量少换乘")
+        answers.next()
+        val original=answers.message()
+        answers.revise(0)
+        answers.choose(0,"老街")
+        answers.write(0,"小吃")
+        answers.previous()
+        assertEquals(original,answers.message())
+        assertEquals(3,answers.index)
+        answers.revise(0)
+        answers.choose(0,"老街")
+        answers.next()
+        assertEquals("海边、老街、步道",answers.answer(0))
+        assertEquals(3,answers.index)
+        assertFalse(answers.revising)
+        answers.revise(1)
+        answers.write(1,"13612345678")
+        answers.next()
+        assertEquals(1,answers.index)
+        answers.previous()
+        assertEquals("泉州",answers.answer(1))
+        assertEquals("尽量少换乘",answers.answer(2))
+    }
+
     @Test fun waitingQuestionsFromAnyDestinationHaveChoicesAndKeepTheirDayRows(){
         val old=legacyQuestions("""请补充 **出发城市和返程到达城市**，并确认下面的安排：
 1. **往返交通**：从哪个城市出发？要回到哪个城市？有指定车站吗？

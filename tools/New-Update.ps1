@@ -15,9 +15,9 @@ $channel=if($Fixture){'test'}else{'stable'}
 $signature=& "$android/apksigner.bat" verify --verbose --print-certs $apkPath
 if($LASTEXITCODE -ne 0){throw 'APK signature failure'}
 if($Fixture){
- if($app -ne 'com.example.tripexecutor.debug' -or $code -ne 25 -or $name -ne '8.5.3'){throw 'Not isolated fixture'}
+ if($app -ne 'com.example.tripexecutor.debug' -or $code -ne 27 -or $name -ne '8.5.5'){throw 'Not isolated fixture'}
 }else{
- if($app -ne 'com.example.tripexecutor' -or $code -ne 24 -or $name -ne '8.5.2' -or $info -match '^application-debuggable'){throw 'Not an 8.5.2 production build'}
+ if($app -ne 'com.example.tripexecutor' -or $code -ne 26 -or $name -ne '8.5.4' -or $info -match '^application-debuggable'){throw 'Not an 8.5.4 production build'}
  if(!($signature -match 'certificate SHA-256 digest: a20cd905212b8fdc82a1136d287edd3f9454712d2f525d440dfabac55ad6d9fc$')){throw 'Wrong production identity'}
  if((Split-Path -Leaf $apkPath) -ne "Along-$name.apk"){throw 'Incorrect artifact name'}
 }

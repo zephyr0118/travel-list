@@ -14,8 +14,10 @@ import com.example.tripexecutor.provider.*
 import kotlinx.coroutines.*
 
 internal data class ReviewedRoad(val affected:ChangedConnection,val mode:String,val reply:RouteResult,
-    val revision:LegRevision,val startTown:String?,val endTown:String?){
+    val revision:LegRevision,val startTown:String?,val endTown:String?,
+    val via:String="",val accessVersion:Long=ChosenAccess.changes.value){
     fun stillValid(vm:MainViewModel):Boolean=
+        accessVersion==ChosenAccess.changes.value &&
         revision.start==PublicData.choiceRevision(vm.context,affected.from,startTown) &&
         revision.end==PublicData.choiceRevision(vm.context,affected.to,endTown)
 
@@ -24,7 +26,7 @@ internal data class ReviewedRoad(val affected:ChangedConnection,val mode:String,
         val room=gap?.minus(affected.to.requiredTravel(reply.durationMinutes))
         return listOfNotNull("$mode · 约 "+reply.durationMinutes+" 分钟",
             if(room==null)"时间待定" else if(room<0)"缺 "+(-room)+" 分钟" else "余 $room 分钟",
-            reply.source).joinToString(" · ")
+            via.takeIf{it.isNotBlank()},reply.source).joinToString(" · ")
     }
 }
 
@@ -41,7 +43,8 @@ internal fun Review.withRoads(checked:List<ReviewedRoad>):Review{
         require(leg.to.status==ItemStatus.PLANNED && (!ai || !leg.to.cloudLocked()))
         require(road.mode in setOf("步行","骑行","驾车") && result.usableRoad())
         val source=leg.to.sourceType.orEmpty().substringBefore("｜抵达")+"｜抵达"+road.mode+
-            " "+result.source+" · "+result.distanceMeters+" 米，约 "+result.durationMinutes+" 分钟"
+            " "+result.source+" · "+result.distanceMeters+" 米，约 "+result.durationMinutes+" 分钟"+
+            (if(road.via.isBlank())"" else "（"+road.via+"）")
         Op("stop",leg.to.id,mapOf("sourceType" to source,"approach" to result.durationMinutes.toString()))
     }
     val merged=changes.associateBy{it.id}.toMutableMap()
@@ -64,15 +67,15 @@ private suspend fun ChangedConnection.checkRoad(vm:MainViewModel,book:Book,remot
     if(from.unconfirmedCloudPlace() || to.unconfirmedCloudPlace() || from.cloudApproximateAnchor() ||
         to.cloudApproximateAnchor() || from.datum=="示意" || to.datum=="示意" || to.arrivalRoad()==null)return null
     val sheets=legSheets(ctx,from,to,startTown,endTown,day.primaryCity)
-    if(from.isAreaMarker(ctx,startTown,sheets) || to.boarding==null && to.isAreaMarker(ctx,endTown,sheets))return null
-    val a=from.confirmedPoint(ctx,startTown,sheets) ?: return null
-    val b=if(to.boarding!=null)to.boardingPoint(day.primaryCity,sheets) else to.confirmedPoint(ctx,endTown,sheets)
-    val key=roadKey(from,to,a,b) ?: return null
-    val share=remote && from.canShareRoadPoint(ctx,startTown,start) && to.canShareRoadPoint(ctx,endTown,end)
+    val version=ChosenAccess.changes.value
+    val resolved=accessRoad(ctx,from,to,startTown,endTown,day.primaryCity,sheets) ?: return null
+    val key=resolved.key
+    val share=remote && resolved.start?.automatic!=false && resolved.end?.automatic!=false &&
+        from.canShareRoadPoint(ctx,startTown,start) && to.canShareRoadPoint(ctx,endTown,end)
     val result=vm.openAtlas.suggest(key,publicPair=share,allowRemote=share) ?: return null
-    if(!result.usableRoad() || start!=PublicData.choiceRevision(ctx,from,startTown) ||
+    if(!result.usableRoad() || version!=ChosenAccess.changes.value || start!=PublicData.choiceRevision(ctx,from,startTown) ||
         end!=PublicData.choiceRevision(ctx,to,endTown))return null
-    return ReviewedRoad(this,key.mode,result,LegRevision(start,end),startTown,endTown)
+    return ReviewedRoad(this,key.mode,result,LegRevision(start,end),startTown,endTown,resolved.via,version)
 }
 
 // Nothing is requested until the traveller explicitly checks these gaps.

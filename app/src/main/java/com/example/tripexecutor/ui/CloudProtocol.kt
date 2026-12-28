@@ -52,7 +52,7 @@ private val processEpoch=UUID.randomUUID().toString().take(8)
     val traces:List<CloudTrace> = emptyList(),val sessionTrip:String?=trip,
     val allowArt:Boolean=false,val albumState:String="",val albumSerial:Long=0,
     val albumSaved:Long=0,val albumFailures:Int=0,
-    val clarification:PlanningQuestions?=null
+    val clarification:PlanningQuestions?=null,val albumPending:Int=0
 ) {
     val accepted get()=remote!=null
     val pendingAppend get()=appendTo?.takeIf{imported && trip==null && adopted==null}
@@ -82,9 +82,10 @@ private val processEpoch=UUID.randomUUID().toString().take(8)
     val acceptsAlbum get()=confirmedFinal && pictureScope && routes && !localOnly && !userCopy &&
         editedVersion==null && decision!="已撤销"
     val albumRunning get()=albumState=="queued" || albumState=="working"
-    val canFillSights get()=acceptsAlbum && accepted && !sensitive && !albumRunning && albumState!="paused"
-    val albumReady get()=acceptsAlbum && albumSerial>albumSaved &&
-        (!albumRunning || albumSerial-albumSaved>=6)
+    val canFillSights get()=acceptsAlbum && accepted && !sensitive && !albumRunning && albumState!="paused" &&
+        albumSaved==albumSerial && albumPending==0
+    val albumReady get()=acceptsAlbum && (albumPending>0 ||
+        albumSerial>albumSaved && (!albumRunning || albumSerial-albumSaved>=6))
     val needsSync get()=!localOnly && !requiresAction && (active || needsResult || command!=null ||
         acceptsAlbum && albumFailures<3 && (albumRunning || albumReady))
     val resultKey get()="$key-v"+(resultVersion ?: 0)+if(resultStamp.isBlank())"" else "-"+resultStamp
@@ -224,6 +225,7 @@ internal fun CloudJob.advanceCloud(packet:JsonObject, eventPage:Boolean=false,
         albumState=album ?: if(keep)albumState else "",
         albumSerial=serial?.takeIf{album!=null} ?: if(keep)albumSerial else 0,
         albumSaved=if(keep)albumSaved else 0,albumFailures=if(keep)albumFailures else 0,
+        albumPending=if(keep)albumPending else 0,
         stage=packet.cloudString("stage").orEmpty().take(80),
         progress=packet.cloudString("progress")?.cloudMessage(if(nextStatus=="waiting")480 else 300).orEmpty(),
         clarification=if(nextStatus=="waiting")packet.readQuestions() else null,

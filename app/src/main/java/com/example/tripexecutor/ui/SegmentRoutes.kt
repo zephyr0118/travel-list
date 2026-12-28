@@ -3,6 +3,7 @@ package com.example.tripexecutor.ui
 import com.example.tripexecutor.data.*
 import com.example.tripexecutor.domain.*
 import com.example.tripexecutor.provider.GeoPoint
+import com.example.tripexecutor.provider.distanceTo
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -20,6 +21,7 @@ internal data class SegmentLink(
 ) {
     val streetStart=prior.streetNode(true)!=null
     val streetEnd=next.streetNode(false)!=null
+    val repairableAccess=original==null && (prior.mayResolveAccess(true) || next.mayResolveAccess(false))
     private val walkOnly = listOf(prior.visit?.get("exitPoint"),next.visit?.get("entryPoint"))
         .any{(it as? JsonObject)?.get("pedestrianOnly")==JsonPrimitive(true)}
     fun allows(mode:String)=mode=="步行" || !streetStart && !streetEnd && !walkOnly
@@ -92,11 +94,71 @@ internal data class SegmentLink(
         val raw=packet["route"] as? JsonObject ?: return null
         if(raw.cloudString("legId")!=id || raw.planDigest()!=packet.cloudString("routeDigest"))return null
         if(expectedMode!=null && raw.cloudString("mode")!=wireModes[expectedMode])return null
-        val route=raw.approach(prior,next) ?: return null
+        val access=raw["resolvedAccess"]
+        val route=if(access==null)raw.approach(prior,next) else {
+            if(!repairableAccess || access !is JsonObject || access.isEmpty() ||
+                access.keys.any{it!="origin" && it!="destination"})return null
+            val from=prior.resolveAccess(raw,access,true) ?: return null
+            val to=next.resolveAccess(raw,access,false) ?: return null
+            raw.approach(from,to)
+        } ?: return null
         val proof=route.proof ?: return null
         if(proof.id!=id || proof.zone!=zone || window!=null && proof.departure!=window.at)return null
         return route.copy(proof=proof.copy(anchor=stamp))
     }
+}
+
+private val gateSuffix=Regex("""(?:旅游区|风景区|景区)?(?:正大?门|主门|[东南西北]{1,2}大?门|[主东南西北]?(?:出入口|入口|出口))""")
+
+private fun CloudWaypoint.mayResolveAccess(leaving:Boolean):Boolean {
+    val record=visit ?: return false
+    val side=if(leaving)"exit" else "entry"
+    return record["point"]==source && record["arrivalPoint"]!=source && record[side+"Name"]==null &&
+        record[side+"Point"]==null && source.cloudString("role") in setOf("AREA","PEAK","STREET","SUBJECT") &&
+        source.anchorRole()==null && !source.stationMeeting() && source.cloudString("precision")!="street_node"
+}
+
+/** Bind only this comparison to a named public access point. The original
+ * stop, adjacency, digest, user pins and saved itinerary remain immutable.
+ * boundary() and verifiedLeg() still check the provider and the geometry. */
+private fun CloudWaypoint.resolveAccess(route:JsonObject,access:JsonObject,leaving:Boolean):CloudWaypoint? {
+    val field=if(leaving)"origin" else "destination"
+    if(field !in access)return this
+    val owner=source.cloudString("id") ?: return null
+    if(!mayResolveAccess(leaving) || access.cloudString(field)!=owner)return null
+    val pin=route[field] as? JsonObject ?: return null
+    val name=pin.cloudString("name")?.takeIf{it.isNotBlank()} ?: return null
+    val geo=pin.pointGeo() ?: return null
+    val role=pin.cloudString("role")
+    val site=source.cloudString("name")?.filterNot{it.isWhitespace()} ?: return null
+    val city=source.cloudString("city")?.removeSuffix("市") ?: return null
+    val clean=name.filterNot{it.isWhitespace() || it=='-' || it=='·'}
+    val suffix=listOf(site,city+site,city+"市"+site).firstNotNullOfOrNull{prefix->
+        clean.takeIf{it.startsWith(prefix)}?.drop(prefix.length)
+    }
+    val door=suffix!=null && gateSuffix.matches(suffix)
+    if((role !in setOf("GATE","VISITOR",if(leaving)"EXIT" else "ENTRANCE") &&
+        !(role=="SUBJECT" && pin.cloudString("kind")=="attraction" && door)) ||
+        pin.cloudString("id")==owner || geo==point || geo.distanceTo(point)>=4800 ||
+        pin.cloudString("city").isNullOrBlank() || pin.cloudString("source").isNullOrBlank() ||
+        pin.cloudString("kind") in setOf("hotel","parking","shop","restaurant","bus_stop","ticket") ||
+        role=="VISITOR" && pin.cloudString("precision") !in setOf("forecourt","visitor_centre") ||
+        pin.cloudBool("pedestrianOnly")==true && route.cloudString("mode")!="walk")return null
+    val row=visit ?: return null
+    val district=source.cloudString("district")?.removeSuffix("区")
+    val other=pin.cloudString("district")?.removeSuffix("区")
+    if(!district.isNullOrBlank() && !other.isNullOrBlank() && district!=other)return null
+    val listed=(row.cloudList("access")+listOfNotNull(row[if(leaving)"entryPoint" else "exitPoint"])).any{candidate->
+        candidate is JsonObject && candidate.cloudString("id")==pin.cloudString("id") &&
+            candidate.pointGeo()==geo && candidate.cloudString("provider")==pin.cloudString("provider") &&
+            candidate.cloudString("name")==name
+    }
+    if(!listed && pin.cloudString("parentId")!=owner && (site.length<2 ||
+        !door && !(role=="VISITOR" && suffix!=null && (pin.cloudString("precision")=="forecourt" ||
+            Regex("游客(服务|接待|咨询)?中心|游客服务站|访客中心|案内所|VisitorCent(er|re)",RegexOption.IGNORE_CASE).matches(suffix)))))return null
+    val side=if(leaving)"exit" else "entry"
+    return copy(visit=JsonObject(row+mapOf(side+"Point" to pin,side+"Name" to JsonPrimitive(name),
+        side+"Reference" to JsonPrimitive(true))))
 }
 
 private val wireModes=mapOf("步行" to "walk","骑行" to "bike","驾车" to "drive","打车" to "taxi","公交" to "transit")
@@ -120,6 +182,7 @@ internal fun CloudJob.segmentRequest(view:SegmentView,mode:String,refresh:Boolea
         put("version",version)
         put("digest",requireNotNull(brief).digest)
         put("legId",view.link.id)
+        if(view.link.repairableAccess)put("resolveAccess",true)
         put("mode",wireModes.getValue(mode))
         put("refresh",refresh)
         put("departureAt",view.window.at?.format(minuteClock))

@@ -23,6 +23,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
@@ -49,38 +50,45 @@ private fun String.mapName(): String {
     }
 }
 
-@Composable internal fun SightMap(data:GuideMap,selected:Int,tag:String,wide:Boolean,open:()->Unit) {
+@Composable internal fun SightMap(data:GuideMap,selected:Int,tag:String,wide:Boolean,open:(Int)->Unit) {
+    val density=LocalDensity.current.density
+    var footer by remember(data,density){mutableFloatStateOf(45f)}
     Box(Modifier.fillMaxSize().background(Tint)) {
         Box(Modifier.fillMaxSize().padding(bottom=if(wide)0.dp else 20.dp,end=if(wide)16.dp else 0.dp)
-            .testTag("$tag:map").clickable(role=Role.Button,onClickLabel="展开景点地图",onClick=open)
+            .testTag("$tag:map").clickable(role=Role.Button,onClickLabel="展开景点地图"){open(selected)}
             .semantics { contentDescription="景点地图，"+data.markers.joinToString("、"){it.name} }) {
-            VisitCanvas(data,selected,null,hero=true)
-            Row(Modifier.align(Alignment.BottomEnd).padding(end=12.dp,bottom=12.dp)
-                .background(paper,CircleShape).padding(horizontal=12.dp,vertical=9.dp),
-                verticalAlignment=Alignment.CenterVertically){
-                Icon(Icons.Outlined.OpenInFull,null,Modifier.size(17.dp),tint=coal)
+            VisitCanvas(data,selected,null,open,footer)
+            Row(Modifier.align(Alignment.BottomStart).fillMaxWidth().onSizeChanged{footer=it.height/density}
+                .padding(start=7.dp,end=12.dp,bottom=6.dp),verticalAlignment=Alignment.Bottom){
+                Box(Modifier.weight(1f).padding(end=9.dp)){
+                    Text(data.credit,Modifier.background(paper.copy(.80f),RoundedCornerShape(4.dp))
+                        .padding(horizontal=4.dp,vertical=1.dp),fontSize=10.sp,lineHeight=13.sp,color=muted)
+                }
+                Icon(Icons.Outlined.OpenInFull,null,Modifier.padding(bottom=5.dp)
+                    .background(paper,CircleShape).padding(horizontal=12.dp,vertical=9.dp).size(17.dp),tint=coal)
             }
-            Text(data.credit,Modifier.align(Alignment.BottomStart).padding(start=7.dp,end=62.dp,bottom=4.dp)
-                .background(paper.copy(.80f),RoundedCornerShape(4.dp)).padding(horizontal=4.dp,vertical=1.dp),
-                fontSize=10.sp,lineHeight=13.sp,color=muted)
         }
     }
 }
 
-@Composable private fun VisitPlot(data: GuideMap, selected: Int, choose: ((Int) -> Unit)? = null) {
+@Composable private fun VisitPlot(data: GuideMap, selected: Int, choose: ((Int) -> Unit)? = null,
+    focusRequest:Int=0) {
     // Attribution participates in measurement, including on a narrow screen
     // with large text. It never covers the route or intercepts taps on pins.
     Column(Modifier.fillMaxWidth().background(Tint)) {
         val size=if (choose==null) Modifier.height(166.dp) else Modifier.weight(1f)
-        Box(Modifier.fillMaxWidth().then(size).clipToBounds()) { VisitCanvas(data,selected,choose) }
+        Box(Modifier.fillMaxWidth().then(size).clipToBounds()) {
+            VisitCanvas(data,selected,choose,focusRequest=focusRequest)
+        }
         Text(data.credit,Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=4.dp),
             fontSize=10.sp,lineHeight=14.sp,color=Ink)
     }
 }
 
-@Composable private fun VisitCanvas(data: GuideMap, selected: Int, choose: ((Int) -> Unit)?,hero:Boolean=false) {
+@Composable private fun VisitCanvas(data: GuideMap, selected: Int, choose: ((Int) -> Unit)?,
+    expand:((Int)->Unit)?=null,footer:Float=0f,focusRequest:Int=0) {
     val night = paper.luminance()<.5f
-    val full = choose!=null || hero
+    val full = choose!=null || expand!=null
     val ink = if (night) Color(0xffe3ecf4) else Color(0xff222222)
     val halo = if (night) Color(0xff1b2634) else Color.White
     val blue = if(night)Color(0xff007fa9) else Color(0xff19bafb)
@@ -107,33 +115,41 @@ private fun String.mapName(): String {
     BoxWithConstraints(Modifier.fillMaxSize().background(if (night) Color(0xff202c37) else Color(0xfff5f5f7))) {
         val w=maxWidth.value
         val h=maxHeight.value
-        val fit=remember(data,w,h,full) { data.initialView(w,h,full).camera }
+        val initial=remember(data,w,h,full,footer) { data.initialView(w,h,full,footer.coerceAtMost(h*.5f)) }
+        val fit=initial.camera
         var manual by remember(data,fit) { mutableStateOf<MapCamera?>(null) }
-        val view=MapViewport(manual ?: fit,w,h,h)
+        val view=initial.copy(camera=manual ?: fit)
         val active=selected.coerceIn(0,data.markers.lastIndex)
         val pins=remember(data,view,active,full) { data.arrangePins(view,active,full) }
         val positions=remember(data,view,active,metrics,height,full) {
             data.labelPositions(view,active,metrics,height,full,pins)
         }
         val onSelect by rememberUpdatedState(choose)
+        val onExpand by rememberUpdatedState(expand)
+        val focused by rememberUpdatedState(active)
         val display by rememberUpdatedState(pins)
-        val gestures=if (choose==null) Modifier else Modifier.pointerInput(fit) {
+        val names by rememberUpdatedState(positions)
+        val transform=if (choose==null) Modifier else Modifier.pointerInput(data,fit,w,h) {
             detectTransformGestures { at,pan,zoom,_ ->
                 val current=manual ?: fit
                 val moved=current.move(pan.x/density.density.toDouble(),pan.y/density.density.toDouble(),
                     at.x/density.density.toDouble()-w/2,at.y/density.density.toDouble()-h/2,zoom)
                 if (moved.zoom >= fit.zoom-.5f) manual=moved
             }
-        }.pointerInput(data) {
+        }
+        val gestures=if(!full) Modifier else transform.pointerInput(data,density) {
             detectTapGestures { at ->
-                val index=display.nearest(at/density.density)
-                if (index!=null) onSelect?.invoke(index)
+                val point=at/density.density
+                val index=names.entries.firstOrNull { point in it.value }?.key ?: display.nearest(point)
+                if(onExpand!=null) onExpand?.invoke(index ?: focused)
+                else if(index!=null) onSelect?.invoke(index)
             }
         }
-        LaunchedEffect(active,fit) {
+        LaunchedEffect(active,fit,focusRequest) {
             val pin=data.positions[active]
             val at=view.projected(pin)
-            if (full && manual!=null && (at.x !in 30f..w-30 || at.y !in 35f..h-40))
+            if (full && manual!=null && (at.x !in 30f..w-30 || at.y !in 35f..h-40 ||
+                    at.x>w-70 && at.y<71))
                 manual=MapCamera(pin.first,pin.second,view.camera.zoom)
         }
         Box(Modifier.fillMaxSize().then(gestures)) {
@@ -183,17 +199,17 @@ private fun String.mapName(): String {
                     }
                 }
             }
-            if (choose!=null) {
+            if (choose!=null || expand!=null) {
                 val visible=remember(view,data,active) { data.touchable(view,active,pins) }
                 for (i in visible) {
                     val pt=pins.badges.getValue(i)
                     val name=data.markers[i].name
                     Box(Modifier.absoluteOffset((pt.x-24).dp,(pt.y-24).dp).size(48.dp).clip(CircleShape)
-                        .testTag("visit:pin-$i").semantics {
+                        .testTag(if(expand==null)"visit:pin-$i" else "sight:pin-$i").semantics {
                             contentDescription="定位到$name"
                             role=Role.Button
                             this.selected=i==active
-                            onClick { choose(i); true }
+                            onClick { (expand ?: choose)?.invoke(i); true }
                         })
                 }
             }
@@ -205,10 +221,20 @@ private fun String.mapName(): String {
     }
 }
 
+@Composable private fun MapReference(label:String,url:String) {
+    val context=LocalContext.current
+    Row(Modifier.clip(CircleShape).clickable(role=Role.Button) { context.openSource(url) }
+        .heightIn(min=46.dp).padding(horizontal=5.dp),verticalAlignment=Alignment.CenterVertically) {
+        Text(label,fontSize=13.sp,lineHeight=20.sp,color=muted)
+        Space(3)
+        Icon(Icons.Outlined.OpenInNew,null,Modifier.size(14.dp),tint=muted)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable private fun VisitSelection(data: GuideMap, selected: Int, choose: (Int) -> Unit, modifier: Modifier) {
     val rail=rememberLazyListState()
     val pin=data.markers[selected]
-    val context=LocalContext.current
     LaunchedEffect(rail,selected) {
         if (rail.layoutInfo.visibleItemsInfo.none { it.index==selected && it.offset>=0 &&
                 it.offset+it.size <= rail.layoutInfo.viewportEndOffset }) rail.scrollToItem(selected)
@@ -223,10 +249,10 @@ private fun String.mapName(): String {
                 }.heightIn(min=48.dp).padding(horizontal=9.dp),verticalArrangement=Arrangement.Center,
                     horizontalAlignment=Alignment.CenterHorizontally) {
                     Text((p.number?.let { "$it  " } ?: "")+p.name,
-                        color=if (on) journeyBlue else muted,fontSize=15.sp,lineHeight=21.sp,
+                        color=if (on) coal else muted,fontSize=15.sp,lineHeight=21.sp,
                         maxLines=2,overflow=TextOverflow.Ellipsis,fontWeight=if (on) FontWeight.Bold else FontWeight.Medium)
                     Gap(4)
-                    Box(Modifier.size(20.dp,2.dp).background(if (on) journeyBlue else Color.Transparent,CircleShape))
+                    Box(Modifier.size(22.dp,3.dp).background(if (on) cyanLine else Color.Transparent,CircleShape))
                 }
             }
         }
@@ -240,19 +266,28 @@ private fun String.mapName(): String {
                 data.venueOnly -> "仅标出行程位置"
                 else -> "位置参考 · 请按现场标识通行"
             }
-            if (pin.detail.isNotBlank() && pin.name!=pin.detail) {
-                Text(pin.detail,fontSize=15.sp,lineHeight=23.sp,color=coal)
-                Gap(5)
+            Gap(6)
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Top) {
+                SightMark(pin.name)
+                Space(10)
+                Column(Modifier.weight(1f)){
+                    if (pin.name.length>11 || pin.detail.isBlank() || pin.detail==pin.name) {
+                        Text(pin.name,fontSize=16.sp,lineHeight=23.sp,color=coal,fontWeight=FontWeight.Medium)
+                        Gap(3)
+                    }
+                    if (pin.detail.isNotBlank() && pin.name!=pin.detail) {
+                        Text(pin.detail,fontSize=14.sp,lineHeight=23.sp,color=Ink)
+                        Gap(5)
+                    }
+                    Caption(note)
+                }
             }
-            Caption(note)
-            if (pin.url!=null) {
-                Text("查看点位来源",Modifier.heightIn(min=44.dp).clickable(role=Role.Button) {
-                    context.openSource(pin.url)
-                }.padding(vertical=10.dp),fontSize=13.sp,lineHeight=20.sp,color=journeyBlue)
+            Gap(10)
+            HorizontalDivider(color=hairline.copy(alpha=.65f),thickness=.7.dp)
+            FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+                if(pin.url!=null)MapReference("查看点位来源",pin.url)
+                MapReference("地图数据与许可","https://www.openstreetmap.org/copyright")
             }
-            Text("地图数据与许可",Modifier.clickable(role=Role.Button) {
-                context.openSource("https://www.openstreetmap.org/copyright")
-            }.heightIn(min=44.dp).padding(vertical=10.dp),fontSize=13.sp,lineHeight=20.sp,color=journeyBlue)
         }
     }
 }
@@ -271,18 +306,22 @@ private fun String.mapName(): String {
             }
             BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
                 val active=selected.coerceIn(0,data.markers.lastIndex)
+                var focusRequest by remember(data){mutableIntStateOf(0)}
+                val selectTab:(Int)->Unit={ i->choose(i);focusRequest++ }
                 val paneWidth=(maxWidth*.4f).coerceIn(235.dp,400.dp)
-                val paneHeight=maxHeight*.42f
+                // A stable map height keeps the user's manual zoom when the
+                // next point has a longer description or additional credit.
+                val paneHeight=(223.dp*LocalDensity.current.fontScale.coerceIn(1f,1.4f)).coerceAtMost(maxHeight*.44f)
                 if (maxWidth>560.dp && maxWidth>maxHeight*1.6f) Row(Modifier.fillMaxSize()) {
                     Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(16.dp))) {
-                        VisitPlot(data,active,choose)
+                        VisitPlot(data,active,choose,focusRequest)
                     }
-                    VisitSelection(data,active,choose,Modifier.fillMaxHeight().width(paneWidth))
+                    VisitSelection(data,active,selectTab,Modifier.fillMaxHeight().width(paneWidth))
                 } else Column(Modifier.fillMaxSize()) {
                     Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(16.dp))) {
-                        VisitPlot(data,active,choose)
+                        VisitPlot(data,active,choose,focusRequest)
                     }
-                    VisitSelection(data,active,choose,Modifier.heightIn(max=paneHeight))
+                    VisitSelection(data,active,selectTab,Modifier.height(paneHeight))
                 }
             }
         }

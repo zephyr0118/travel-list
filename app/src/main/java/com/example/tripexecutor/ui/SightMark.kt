@@ -44,13 +44,17 @@ import androidx.compose.ui.unit.*
 // Decorative category marks. No photograph, inferred position or access
 // information is associated with them. The descriptive text is the label.
 private enum class Mark(val words:String) {
-    GATE("门坊阙关扉"), PAGODA("塔阁寺庙祠楼殿宫亭院堂"), BRIDGE("桥堤"),
+    ARCH("坊阙"), GATE("门关扉"), HALL("殿宫堂祠"), PAVILION("亭榭"), PAGODA("塔阁寺庙楼院"), BRIDGE("桥堤"),
     WATER("海滩溪湖泉河池湾岸岛水江港滨潭"), TREE("园花林树竹苑梅松樱草"),
     MUSEUM("馆展厅舍址祭陵碑史博宅"), VIEW("峰山岭崖岩台坡顶洞谷石"), WALK("")
 }
 
 @Composable internal fun SightMark(name:String) {
-    val type=remember(name){Mark.entries.firstOrNull{m->name.any{it in m.words}} ?: Mark.WALK}
+    val type=remember(name){
+        val label=name.substringAfterLast(" · ")
+        label.lastOrNull()?.let{last->Mark.entries.firstOrNull{last in it.words}}
+            ?: Mark.entries.firstOrNull{m->label.any{it in m.words}} ?: Mark.WALK
+    }
     Canvas(Modifier.size(42.dp).padding(1.dp)) {
         scale(size.minDimension/48f,pivot=Offset.Zero) {
             val navy=Color(0xff364e64)
@@ -89,7 +93,7 @@ private enum class Mark(val words:String) {
             fun sun(){dot(34,12,7,gold);dot(32,10,3,sand)}
             drawOval(Color(0x18085277),Offset(5f,39f),Size(38f,5f))
             when(type){
-                Mark.GATE -> {
+                Mark.ARCH -> {
                     bar(6,19,36,4,coral)
                     for(x in listOf(9,17,31,39)){
                         bar(x-2,20,4,19,coral);bar(x-2,23,4,3,wine)
@@ -100,6 +104,33 @@ private enum class Mark(val words:String) {
                     roof(18,22,forest)
                     roof(12,14,jade)
                     bar(20,17,8,3,sand)
+                }
+                Mark.GATE -> {
+                    bar(6,20,36,20,Color(0xffefd1a6))
+                    bar(5,22,38,3,Color(0xffd99d68))
+                    dot(24,32,7,navy);bar(17,32,14,8,navy)
+                    for (x in listOf(9,35))bar(x,25,4,14,Color(0xffffe7c0))
+                    bar(6,38,10,3,blue);bar(32,38,10,3,blue)
+                    roof(18,22,blue)
+                    shape(ice,9,15,20,8,28,8,39,15,27,12,21,12)
+                    bar(19,17,10,4,navy);bar(21,18,6,2,sand)
+                }
+                Mark.PAVILION -> {
+                    sun();tree(11,29,jade)
+                    bar(14,21,4,17,wine);bar(32,21,4,17,wine)
+                    bar(18,24,2,13,coral);bar(30,24,2,13,coral)
+                    bar(13,22,24,4,coral);bar(12,37,26,3,navy)
+                    bar(9,40,32,2,forest)
+                    shape(forest,5,19,13,18,24,6,35,18,43,19,39,23,9,23)
+                    shape(jade,14,19,24,6,28,19);dot(24,6,2,gold)
+                }
+                Mark.HALL -> {
+                    bar(7,20,34,18,coral);bar(10,21,28,14,sand)
+                    for(x in listOf(9,16,32,39))bar(x-1,20,3,18,wine)
+                    bar(20,24,8,13,navy);bar(23,27,2,10,gold)
+                    bar(4,37,40,3,navy);bar(15,40,18,2,blue)
+                    roof(18,22,Color(0xff3285bc));roof(13,15,water)
+                    bar(18,18,12,5,navy);bar(20,19,8,2,sand)
                 }
                 Mark.PAGODA -> {
                     bar(23,2,2,12,navy);dot(24,4,2,gold)

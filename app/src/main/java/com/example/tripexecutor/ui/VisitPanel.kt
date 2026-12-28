@@ -253,14 +253,22 @@ private enum class Layer(val title: String) { PLAN("看点"), PATH("步道"), SE
     val maps=listOfNotNull(plan?.let { Layer.PLAN to it },path?.let { Layer.PATH to it },
         services?.let { Layer.SERVICE to it })
     var layer by rememberSaveable { mutableStateOf(Layer.PLAN) }
-    var chosen by rememberSaveable { mutableIntStateOf(v.focus.coerceAtLeast(0)) }
+    val parentFocus=LocalSightFocus.current
+    var chosen by rememberSaveable {
+        mutableIntStateOf(plan?.indexOfPoint(parentFocus?.marker) ?: v.focus.coerceAtLeast(0))
+    }
+    var planChoice by rememberSaveable { mutableIntStateOf(chosen) }
     var full by rememberSaveable { mutableStateOf(false) }
     val current=maps.firstOrNull { it.first==layer } ?: maps.firstOrNull()
     val data=current?.second
     val showingPlan=current==null || current.first==Layer.PLAN || plan==null
     val scroll=rememberScrollState()
-    if (data!=null && full) FullVisitMap(page.title,data,chosen,{chosen=it}) { full=false }
-    SightDrawer(page.title,close,data,chosen,"visit",open={full=true}) {
+    if (data!=null && full) FullVisitMap(page.title,data,chosen,{chosen=it}) {
+        if(current.first==Layer.PLAN && parentFocus!=null)
+            data.markers.getOrNull(chosen)?.let(parentFocus.select)
+        full=false
+    }
+    SightDrawer(page.title,close,data,chosen,"visit",open={chosen=it;full=true}) {
     Column(Modifier.fillMaxSize().padding(horizontal=22.dp)){
         tabs()
         Column(Modifier.fillMaxWidth().weight(1f).testTag("visit:body").verticalScroll(scroll)
@@ -274,8 +282,11 @@ private enum class Layer(val title: String) { PLAN("看点"), PATH("步道"), SE
                 horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                 for ((mode,_) in maps) {
                     AiTab(mode.title,current.first==mode,Modifier.testTag("visit:layer-"+mode.name)) {
-                        layer=mode
-                        chosen=0
+                        if (mode!=current.first) {
+                            if(current.first==Layer.PLAN)planChoice=chosen
+                            layer=mode
+                            chosen=if(mode==Layer.PLAN)planChoice else 0
+                        }
                     }
                 }
             }
@@ -289,7 +300,7 @@ private enum class Layer(val title: String) { PLAN("看点"), PATH("步道"), SE
                 VisitStep(VisitRead(pin.name,pin.detail),i,{
                     chosen=i
                     full=true
-                },"node",numbered=pin.number!=null)
+                },"node",numbered=pin.number!=null,active=i==chosen)
             }
             }
         }
@@ -301,7 +312,12 @@ private enum class Layer(val title: String) { PLAN("看点"), PATH("步道"), SE
                 if (optional) {
                     Space(6)
                     Text(if (brief) "全部看点" else "只看重点",Modifier.testTag("visit:short")
-                        .clickable(role=Role.Button) { shorter=!shorter; layer=Layer.PLAN; chosen=0 }
+                        .clickable(role=Role.Button) {
+                            val point=plan?.markers?.getOrNull(chosen)
+                            shorter=!shorter
+                            layer=Layer.PLAN
+                            chosen=v.locationMap(shorter)?.indexOfPoint(point) ?: 0
+                        }
                         .heightIn(min=48.dp).padding(vertical=13.dp),color=journeyBlue,fontSize=14.sp,lineHeight=21.sp)
                 }
             }
@@ -403,6 +419,7 @@ private enum class Layer(val title: String) { PLAN("看点"), PATH("步道"), SE
     val link=if (open==null) Modifier else Modifier.clickable(role=Role.Button,
         onClickLabel="在地图上查看"+step.name,onClick=open)
     Row(Modifier.fillMaxWidth().testTag("visit:$tag-$index").clip(Curve).then(link)
+        .semantics{if (active)stateDescription="地图当前看点"}
         .heightIn(min=48.dp).padding(top=13.dp,bottom=if(last)5.dp else 11.dp)) {
         SightMark(step.name)
         Space(12)

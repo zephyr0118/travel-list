@@ -18,19 +18,26 @@ internal data class GuideMap(
     val asset: String? = null, val measured: Boolean = false, val facilities: Boolean = false,
     val venueOnly: Boolean = false,
 ) {
+    // Filtering the optional stops can change marker numbers. Match the
+    // same landmark in both sheets without guessing by name or index alone.
+    fun indexOfPoint(target:GuideMarker?):Int? = target?.let { pin ->
+        markers.indexOfFirst { it.name==pin.name && it.geo==pin.geo }.takeIf { it>=0 }
+    }
     val positions by lazy { markers.map { it.geo.project() } }
     val roads by lazy { lines.map { it?.points.orEmpty().map(GeoPoint::project) } }
     private val extent by lazy { positions+roads.flatten() }
     /** Keep the largest possible view. Only move the plot if a marker would
      * sit behind the expand/reset button. Horizontal trails can move down,
      * while tall walks are better aligned a little to the left. */
-    fun initialView(w:Float,h:Float,interactive:Boolean): MapViewport {
-        val upper=if(interactive) 29.0 else 15.0
-        val lower=if(interactive) 29.0 else 15.0
+    fun initialView(w:Float,h:Float,interactive:Boolean,footer:Float=0f): MapViewport {
+        // On the drawer the expand control and attribution sit *below* the
+        // pins. Keep the background edge-to-edge but fit pins above them.
+        val upper=if(footer>0) 18.0 else if(interactive) 29.0 else 15.0
+        val lower=upper+footer
         fun fit(width:Double,top:Double)=fitCamera(extent,null,width,h.toDouble(),top,lower,
             maxZoom=if(extent.size==1)16.9f else MAX_MAP_ZOOM,fraction=if(interactive) .83 else .81)
-        val first=MapViewport(fit(w.toDouble(),upper),w,h,h)
-        if (positions.none { first.x(it)>w-68 && first.y(it)<68 }) return first
+        val first=MapViewport(fit(w.toDouble(),upper),w,h,h-footer)
+        if (footer>0 || positions.none { first.x(it)>w-68 && first.y(it)<68 }) return first
         val below=fit(w.toDouble(),68.0)
         val side=fit(w-68.0,upper)
         val camera=if (below.zoom>=side.zoom) below else
@@ -133,6 +140,7 @@ internal fun SiteReading.locationMap(short: Boolean = false): GuideMap? {
 
 internal data class GuideLabel(val x: Float, val y: Float, val width: Float, val height: Float) {
     fun overlaps(b: GuideLabel) = x < b.x+b.width && b.x < x+width && y < b.y+b.height && b.y < y+height
+    operator fun contains(at:Offset) = at.x in x..x+width && at.y in y..y+height
 }
 
 /** The dot remains at the surveyed location. Offset only its numbered label
@@ -152,8 +160,8 @@ internal fun GuideMap.arrangePins(view:MapViewport,selected:Int,interactive:Bool
     val dots=positions.map(view::projected)
     val badges=linkedMapOf<Int,Offset>()
     val pad=if(interactive) 16f else 13f
-    fun usable(c:Offset):Boolean = c.x in pad..view.width-pad && c.y in pad..view.height-pad &&
-        (c.x<view.width-49-pad || c.y>49+pad)
+    fun usable(c:Offset):Boolean = c.x in pad..view.width-pad && c.y in pad..view.visible-pad &&
+        (view.visible<view.height || c.x<view.width-49-pad || c.y>49+pad)
     fun radius(i:Int)=if (markers[i].number==null) { if(i==selected) 9f else 6f }
         else if (interactive) { if(i==selected) 15f else 12f } else if(i==selected) 12f else 10f
     fun clear(i:Int,p:Offset)=badges.none { (j,b) ->
@@ -191,7 +199,8 @@ internal fun GuideMap.labelPositions(
     view: MapViewport, selected: Int, widths: List<Float>, height: Float, interactive: Boolean,
     pins: VisitPins = arrangePins(view,selected,interactive),
 ): Map<Int,GuideLabel> {
-    val forbidden = mutableListOf(GuideLabel(view.width-53,0f,53f,53f))
+    val forbidden = mutableListOf<GuideLabel>()
+    if(view.visible==view.height) forbidden += GuideLabel(view.width-53,0f,53f,53f)
     pins.dots.forEach { p -> forbidden += GuideLabel(p.x-4f,p.y-4f,8f,8f) }
     for ((i,p) in pins.badges) {
         val size=if(i==selected)16f else 12f
@@ -208,10 +217,10 @@ internal fun GuideMap.labelPositions(
         val x1 = p.x+space
         val x2 = p.x-space-w
         val y = p.y-height/2
-        val options = listOf((if (dx==1) x1 else x2) to y, (if (dx==1) x2 else x1) to y,
-            p.x-w/2 to p.y-space-height,p.x-w/2 to p.y+space)
+        val options = listOf(p.x-w/2 to p.y+space,(if (dx==1) x1 else x2) to y,
+            (if (dx==1) x2 else x1) to y,p.x-w/2 to p.y-space-height)
         for ((left,top) in options) {
-            if (left < 3 || top < 3 || left+w > view.width-3 || top+height > view.height-3) continue
+            if (left < 3 || top < 3 || left+w > view.width-3 || top+height > view.visible-3) continue
             val rect = GuideLabel(left,top,w,height)
             if (forbidden.none { it.overlaps(rect) }) {
                 result[i] = rect

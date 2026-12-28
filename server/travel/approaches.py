@@ -1,14 +1,19 @@
 """Select physical access points before dispatching a routing request."""
 import re
+import sqlite3
 import struct
 import time
+from pathlib import Path
 
-from atlas.common import coords, key, locality, metres, reference
+from atlas.common import coords, key, locality, metres, readonly, reference
 from .localities import public
 
 BOUNDARY = {"GATE", "ENTRANCE", "EXIT"}
 LARGE = {"AREA", "PEAK", "STREET"}
 SERVICE = re.compile(r"(?:游客(?:服务|接待|咨询)?中心|游客服务站|访客中心|案内所|Visitor ?Cent(?:er|re))$",re.I)
+PRIMARY = re.compile(r"(?:正大?门|主门|主出入口|主入口|主出口|main ?(?:gate|entrance|exit))$",re.I)
+DOOR = re.compile(r"(?:旅游区|风景区|景区)?(?:正大?门|主门|[东南西北]{1,2}大?门|[主东南西北]?(?:出入口|入口|出口))$")
+VISIT_STREET = re.compile(r"(?:步行街|文化街|商业街|老街|古街|街区|夜市)$")
 
 
 def requires_entry(point):
@@ -30,6 +35,8 @@ def same_area(core, other):
 def visitor_point(core, candidate):
     if not candidate or candidate.get("role") not in ("VISITOR","SUBJECT") or not same_area(core,candidate):
         return
+    if candidate.get("kind") in ("parking","station","bus_stop","hotel","restaurant","shop","ticket"):
+        return
     label=candidate.get("name","")
     if not public(label) or not SERVICE.search(label):
         return
@@ -46,7 +53,7 @@ def forecourt(core, label, candidate):
     """A named public square may be a meeting point, never an inferred gate."""
     if not candidate or candidate.get("role") not in ("SUBJECT","VISITOR") or not same_area(core,candidate):
         return
-    if (core.get("role") not in ("SUBJECT","STATION","AREA") or core.get("confidence")!="high" or
+    if (core.get("role") not in ("SUBJECT","STATION","AREA","STREET") or core.get("confidence")!="high" or
             candidate.get("kind") in ("hotel","parking","bus_stop","station","restaurant","shop","ticket") or
             metres(coords(core),coords(candidate))>900 or
             core["city"].removesuffix("市")!=candidate["city"].removesuffix("市")):
@@ -61,8 +68,74 @@ def forecourt(core, label, candidate):
     return dict(candidate, role="VISITOR", kind="visitor", precision="forecourt")
 
 
-def boundary(tools, point, access, other, departure, mode, avoid):
-    if not point or not coords(other):
+def _door_suffix(core, name):
+    """Require a complete owner name followed only by a gate designation.
+    西湖大学北门 is not an entrance to 西湖, irrespective of distance.
+    """
+    label = key(name)
+    site = key(core["name"])
+    town = locality(core["city"])
+    for prefix in (site, town+site, town+"市"+site):
+        if label.startswith(prefix) and DOOR.fullmatch(label[len(prefix):]):
+            return True
+    return False
+
+
+def _indexed_access(tools, core):
+    """A public gate can be independently indexed, without a parent ID.
+    A prefix is for discovery only. Confirm the individual named node by
+    exact catalogue lookup before considering it for a route.
+    """
+    from atlas import places
+    from .discovery import scoped_waypoint
+    database = getattr(getattr(tools, "atlas", None), "db_file", None)
+    if not isinstance(database,Path) or not core.get("district") or not callable(getattr(tools,"local",None)):
+        return []
+
+    def read(seconds):
+        deadline = time.monotonic() + min(1., seconds)
+        hits = {}
+        try:
+            with readonly(database) as db:
+                site = key(core["name"])
+                town = locality(core["city"])
+                for prefix in dict.fromkeys((site, town+site)):
+                    for row in places._query(db, prefix, True):
+                        if time.monotonic() > deadline:
+                            return dict(status="missing")
+                        if (row["id"] in hits or row["kind"] not in ("entrance","gate","exit","attraction","visitor")
+                                or not row["id"].startswith("n") or not row["name"]
+                                or locality(row["city"])!=town or row["district"]!=core["district"]):
+                            continue
+                        pin = places.point(row)
+                        label = pin["name"]
+                        if (not public(label) or not (_door_suffix(core,label) or
+                                SERVICE.search(label) and key(SERVICE.sub("",label))==site)):
+                            continue
+                        hits[pin["id"]] = label
+                        if len(hits)>6:
+                            return dict(status="ambiguous")
+                selected = []
+                for ref,label in hits.items():
+                    if time.monotonic() > deadline:
+                        break
+                    answer = places.lookup(db,label,core["city"],district=core["district"])
+                    pin = answer.get("point")
+                    if (answer["status"]=="matched" and pin and pin["id"]==ref and pin["name"]==label
+                            and same_area(core,pin) and metres(coords(core),coords(pin))<=900):
+                        selected.append(pin)
+                return dict(status="matched" if selected else "missing", access=selected)
+        except (sqlite3.Error, OSError, ValueError, KeyError):
+            return dict(status="missing")
+
+    params = dict(accessNames=1, site=scoped_waypoint(core), name=core["name"],
+                  city=core["city"], district=core["district"], snapshot=core.get("snapshotAt"))
+    return tools.local("place",params,read).get("access",[])
+
+
+def boundary(tools, point, access, other, departure, mode, avoid, *, paired=None):
+    if (not point or not coords(other) or coords(point) in (None,(0,0)) or not point.get("id")
+            or point.get("confidence")!="high"):
         return
     role=point.get("role")
     if role in BOUNDARY or role in {"PICKUP","VISITOR","STREET_POINT"}:
@@ -70,32 +143,73 @@ def boundary(tools, point, access, other, departure, mode, avoid):
     if mode=="transit" and role=="STATION":
         return
     allowed = {"GATE","EXIT" if departure else "ENTRANCE"}
-    car=mode in ("drive","taxi")
-    doors=[p for p in access if p.get("role") in allowed and same_area(point,p)
-           and not (avoid and p.get("wheelchair")=="no" or mode!="walk" and p.get("pedestrianOnly"))]
-    if doors:
-        return min(doors, key=lambda p:(avoid and p.get("wheelchair")!="yes",metres(coords(p),coords(other))))
+    def usable(p):
+        if (not p or not p.get("source") or not p.get("id") or p["id"]==point["id"]
+                or not p.get("name") or not same_area(point,p) or coords(p) in ((0,0),coords(point))
+                or avoid and p.get("wheelchair")=="no" or mode!="walk" and p.get("pedestrianOnly")
+                or p.get("country") and point.get("country") and p["country"]!=point["country"]):
+            return False
+        name = p["name"].replace("出入口","")
+        if "出口" in name and not departure or "入口" in name and departure:
+            return False
+        return not re.search(r"员工|职工|内部专用|禁止通行|仅供车辆|施工|封闭|应急|消防|后勤|停车场|staff only", name, re.I)
+
+    def prefer(p):
+        return (avoid and p.get("wheelchair")!="yes", not PRIMARY.search(p["name"]),
+                metres(coords(p),coords(other)), p["id"])
+
+    def pick(options, *, indexed=False):
+        valid = [p for p in options if usable(p)]
+        doors = [p for p in valid if p.get("role") in allowed or
+                 indexed and p.get("role")=="SUBJECT" and p.get("kind")=="attraction"
+                 and _door_suffix(point,p["name"]) and metres(coords(point),coords(p))<=900]
+        if doors:
+            return min(doors,key=prefer)
+        if requires_entry(point):
+            for candidates in ([v for p in valid if (v:=visitor_point(point,p))],
+                               [v for p in valid if (v:=forecourt(point,p["name"],p))]):
+                if candidates:
+                    return min(candidates,key=prefer)
+
+    # Reuse an already bound bidirectional approach. One-way entrances,
+    # walking-only points and inaccessible gates are checked again for this leg.
+    existing = None
+    if requires_entry(point) and paired:
+        existing = pick([paired],indexed=True)
+        if existing and (not avoid or existing.get("wheelchair")=="yes"):
+            return existing
+    selected = pick(access)
+    if selected:
+        return selected
+    if existing:
+        return existing
     if departure and mode=="walk" and role=="AREA":
         # The inventory still calls these entrances. The reviewed outside
         # approach is independent of which exit the venue will allow today.
         sides = [p for p in access if p.get("precision")=="gate_side" and p.get("pedestrianOnly")
-                 and p.get("role")=="ENTRANCE" and p.get("reason") and same_area(point,p)
+                 and p.get("role")=="ENTRANCE" and p.get("reason") and usable(p)
                  and not (avoid and p.get("wheelchair")!="yes")]
         if len(sides)==1:
             return dict(sides[0], role="GATE", name=sides[0]["name"]+"外")
-    if not requires_entry(point) or role!="AREA":
-        return
-    possible = [v for p in access if (v:=visitor_point(point,p))]
-    if len(possible)==1:
-        return possible[0]
-    if possible or not tools.enhanced or not (public(point.get("city")) and public(point.get("name"))):
+    if (not requires_entry(point) or not getattr(tools,"enhanced",False)
+            or not (public(point.get("city")) and public(point.get("name")))
+            or role=="STREET" and not VISIT_STREET.search(point["name"])):
         return
     if tools.area(point["city"]).market!="CN":
         return
-    label=point["name"]+"游客服务中心"
+    local = pick(_indexed_access(tools,point),indexed=True)
+    if local:
+        return local
+    # Native street geometry has a dedicated pedestrian resolver. Never
+    # expand an unverified street marker into a remote point search.
+    if role=="STREET" and point.get("precision")=="street":
+        return
+    # One qualified public search, never city-wide aliases or guesses at a
+    # compass direction. Leave an unresolved point to the explicit selector.
+    label=point["name"]+("游客中心" if role=="PEAK" else "游客服务中心")
     placed=tools.place(label,point["city"],near=point)
-    if placed.get("status")=="matched":
-        return visitor_point(point,placed.get("point"))
+    if placed.get("status")=="matched" and usable(placed.get("point")):
+        return visitor_point(point,placed["point"])
 
 
 def bind(tools, previous, row, mode, avoid):
@@ -124,14 +238,15 @@ def bind(tools, previous, row, mode, avoid):
     for leave,stop,core,other,direction in ((True,previous,a,b,"exit"),(False,row,b,a,"entry")):
         if leave and arrived or stop.get(direction+"Name"):
             continue
-        selected = boundary(tools,core,stop.get("access",[]),other,leave,mode,avoid)
+        paired=stop.get("entryPoint" if leave else "exitPoint")
+        selected = boundary(tools,core,stop.get("access",[]),other,leave,mode,avoid,paired=paired)
         if not selected:
             continue
         stop[direction+"Name"]=selected["name"]
         stop[direction+"Point"]=selected
         stop[direction+"Reference"]=True
-        if selected.get("precision")=="visitor_centre":
-            meeting_note(stop)
+        if selected.get("precision") in ("visitor_centre","forecourt"):
+            meeting_note(stop,selected)
         if selected.get("precision")=="gate_side" and selected.get("reason"):
             note=selected["reason"]
             if note not in stop.get("locationNote",""):

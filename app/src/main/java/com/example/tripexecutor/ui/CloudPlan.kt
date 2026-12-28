@@ -394,7 +394,8 @@ internal class CloudPlan(val vm:MainViewModel) {
                     if(prior!=null){
                         if(!prior.localOnly && !prior.requiresAction && prior.command==null &&
                             (prior.status!=packet.cloudString("status") || prior.version.toLong()!=packet.cloudLong("version") ||
-                                prior.updated<(packet.cloudDouble("updated_at")?.toLong() ?: 0)))
+                                prior.updated<(packet.cloudDouble("updated_at")?.toLong() ?: 0) ||
+                                prior.acceptsAlbum && prior.albumSerial<(packet.cloudLong("albumSerial") ?: 0)))
                             refresh(prior.key)
                     }else{
                         // A lost creation reply must first use its original
@@ -463,7 +464,7 @@ internal class CloudPlan(val vm:MainViewModel) {
                 else launchWork{
                     val view=client.read(saved)
                     if(get(key)?.let{it.sameReceipt(saved) && it.resourceTrip==saved.resourceTrip &&
-                        it.albumSaved==saved.albumSaved}==true)resources.accept(saved,view)
+                        it.albumSaved==saved.albumSaved && it.albumPending==saved.albumPending}==true)resources.accept(saved,view)
                 }
             }
         }

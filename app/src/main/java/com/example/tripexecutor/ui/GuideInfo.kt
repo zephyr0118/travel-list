@@ -53,13 +53,21 @@ import kotlinx.coroutines.*
     Gap(8)
 }
 
-@Composable internal fun ArticleParagraph(body: String, key: String, lines: Int = 5) {
+@Composable internal fun ArticleParagraph(body: String, key: String, lines: Int = 5, annotation:String?=null) {
     if (body.isBlank()) return
     var expanded by rememberSaveable(key, body) { mutableStateOf(false) }
     var clipped by remember(body) { mutableStateOf(false) }
-    Text(body, Modifier.fillMaxWidth(), color = if (paper == Color.White) Color(0xff333333) else Ink,
+    val secondary = muted
+    val paragraph = remember(body,annotation,secondary) {
+        buildAnnotatedString {
+            append(body)
+            if(annotation!=null) withStyle(SpanStyle(color=secondary,fontSize=11.sp)) { append("  "+annotation) }
+        }
+    }
+    Text(paragraph, Modifier.fillMaxWidth(), color = if (paper == Color.White) Color(0xff333333) else Ink,
         fontSize = 14.sp, lineHeight = 22.sp, maxLines = if (expanded) Int.MAX_VALUE else lines,
         overflow = TextOverflow.Ellipsis, onTextLayout = { if (!expanded) clipped = it.hasVisualOverflow })
+    if (annotation!=null && clipped && !expanded) Caption(annotation)
     if (clipped || expanded) {
         TextButton(onClick = { expanded = !expanded },
             contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp)) {
@@ -104,14 +112,17 @@ import kotlinx.coroutines.*
     if(LocalSightDrawer.current && !ticket) {
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            SightPill(listOfNotNull(city?.removeSuffix("市")?.takeIf{it.isNotBlank()},model.category)
-                .joinToString(" · "),true)
-            if(time!=null)SightPill(time)
+            Box(Modifier.clickable(role=Role.Button,onClickLabel="在地图查看此站",onClick=showMap)) {
+                SightPill(listOfNotNull(city?.removeSuffix("市")?.takeIf{it.isNotBlank()},model.category)
+                    .joinToString(" · "),true)
+            }
+            val schedule=listOfNotNull(day?.tabName(),time).joinToString("  ")
+            if(schedule.isNotBlank())SightPill(schedule)
             if(duration!=null)SightPill(duration)
             if(model.status!=null)SightPill(model.status)
-            if(s.isAiSuggestion())SightPill("AI 建议")
+            if(s.isAiSuggestion() && lead.isNullOrBlank())SightPill("AI 建议")
         }
-        val secondary=listOfNotNull(day?.tabName(),location?.takeIf{city.isNullOrBlank()},zone).joinToString(" · ")
+        val secondary=listOfNotNull(location?.takeIf{city.isNullOrBlank()},zone).joinToString(" · ")
         if(secondary.isNotBlank()){
             Gap(4)
             Text(secondary,Modifier.clickable(role=Role.Button,onClickLabel="在地图查看此站",onClick=showMap),
@@ -172,7 +183,8 @@ import kotlinx.coroutines.*
     }
     if (!lead.isNullOrBlank()) {
         Gap(3)
-        ArticleParagraph(lead, "lead-" + s.id, 3)
+        ArticleParagraph(lead, "lead-" + s.id, 3,
+            annotation=if(LocalSightDrawer.current && !ticket && s.isAiSuggestion()) "AI 建议" else null)
     }
     val start = b.at(s)
     if (start != null && s.durationMinutes != null && s.status !in setOf(ItemStatus.SKIPPED, ItemStatus.COMPLETED)) {

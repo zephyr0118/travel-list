@@ -25,6 +25,7 @@ internal data class LegOrigins(
     val start: GeoPoint? = null, val end: GeoPoint? = null,
     val startPrecise: Boolean = false, val endPrecise: Boolean = false,
     val startName: String? = null, val endName: String? = null,
+    val startAccess: RoadAccess? = null, val endAccess: RoadAccess? = null,
 )
 
 @Composable
@@ -32,6 +33,7 @@ internal fun RoadAccessControls(
     origins: LegOrigins, fromCity: String?, toCity: String?,
     from: RoadAccess?, to: RoadAccess?, enabled: Boolean,
     picker: MutableState<Boolean?> = remember(origins) { mutableStateOf(null) },
+    retain: Boolean = false,
     select: (leaving: Boolean, access: RoadAccess?) -> Unit,
 ) {
     if (origins.start == null && origins.end == null) return
@@ -57,7 +59,14 @@ internal fun RoadAccessControls(
     }
     if (from != null || to != null) {
         Gap(5)
-        Caption("所选地点仅用于本段查路。路程不含往返行程地点的接驳时间。")
+        val automatic = from?.automatic==true || to?.automatic==true
+        val manual = from?.automatic==false || to?.automatic==false
+        val scope = when {
+            retain && manual -> "已记住这段路的选择，原行程地点不变。"
+            automatic -> "已按离线地图选取本站关联点，可点上方更换。"
+            else -> "所选地点仅用于本次查路。"
+        }
+        Caption(scope+"进出景区和步行接驳时间另计。")
     }
     val leaving = picking ?: return
     val origin = (if (leaving) origins.start else origins.end) ?: return
@@ -86,7 +95,7 @@ internal fun RoadAccessControls(
             Caption("2.5 公里内的直线距离。附近地点不一定是本站的门，请核对开放和上下车条件。")
             Gap(8)
             Field(query, "搜索附近的门、车站或停车场") { query = it }
-            if (chosen != null) Menu("恢复行程地点", "当前 · ${chosen.name}") {
+            if (chosen != null) Menu(if(retain && !chosen.automatic)"恢复自动选择" else "恢复行程地点", "当前 · ${chosen.name}") {
                 select(leaving, null)
                 picking = null
             }

@@ -195,7 +195,7 @@ class Session:
 
     def connect(self):
         init = self.request("initialize", dict(protocolVersion="2025-11-25", capabilities={},
-            clientInfo=dict(name="along-travel", version="8.5.2")))
+            clientInfo=dict(name="along-travel", version="8.5.4")))
         info = init.get("serverInfo")
         check(isinstance(info, dict) and (info.get("name"), info.get("version")) == EXPECTED[self.provider])
         check(isinstance(init.get("protocolVersion"),str) and init["protocolVersion"] in PROTOCOLS and

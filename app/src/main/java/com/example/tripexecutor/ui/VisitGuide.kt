@@ -198,7 +198,6 @@ private fun SiteGuide.reads() = steps.map { step ->
     val mode = when (step.mode) {
         "shuttle" -> "景区车"
         "walk" -> "步行换乘"
-        "optional" -> "时间够再去"
         else -> null
     }
     VisitRead(step.name,listOfNotNull(mode,step.note.ifBlank { null }).joinToString(" · "),step.mode=="optional")

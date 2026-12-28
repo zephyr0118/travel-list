@@ -15,6 +15,8 @@ internal data class RoadAccess(
     val distanceMetres: Int,
     val group: Int,
     val linked: Boolean = false,
+    val kind: String = "",
+    val automatic: Boolean = false,
 )
 
 private val accessKinds = mapOf(
@@ -51,7 +53,7 @@ internal fun accessPoints(
             group == 0 -> 1
             else -> group + 1
         }
-        RoadAccess(site.id, site.point, site.name, label, metres.roundToInt(), priority, linked)
+        RoadAccess(site.id, site.point, site.name, label, metres.roundToInt(), priority, linked, site.kind)
     }.distinctBy { it.ref }.sortedWith(compareBy({ it.group }, { it.distanceMetres }, { it.name }))
     val result = mutableListOf<RoadAccess>()
     val buckets = mutableMapOf<Pair<String, String>, MutableList<GeoPoint>>()

@@ -216,6 +216,31 @@ internal fun rememberMapRoads(
 
 private data class LegQuery(val road: RoadKey, val origin: String?, val destination: String?)
 
+/** Resolve only public, associated access points or the traveller's saved
+ * selection. This function does no network work. A region itself is never a
+ * road endpoint. A ticket uses the arrival station and the next boarding pin. */
+internal data class AccessRoad(val key:RoadKey,val start:RoadAccess?,val end:RoadAccess?) {
+    val via get()=listOfNotNull(start?.let{"从"+it.name+"出发"},end?.let{"到"+it.name}).joinToString("，")
+}
+
+internal suspend fun accessRoad(
+    ctx:Context,from:ItemEntity,to:ItemEntity,cityA:String?,cityB:String?,ticketCity:String?,
+    sheets:List<CitySheet>,auto:Boolean=true
+):AccessRoad? {
+    val a=from.confirmedPoint(ctx,cityA,sheets) ?: return null
+    val b=(if(to.boarding!=null)to.boardingPoint(ticketCity,sheets) else to.confirmedPoint(ctx,cityB,sheets))
+        ?: return null
+    val areaA=from.isAreaMarker(ctx,cityA,sheets)
+    val areaB=to.boarding==null && to.isAreaMarker(ctx,cityB,sheets)
+    // An explicit entrance also overrides a precise POI for this pair only.
+    // Only area markers may acquire an automatic entrance.
+    val start=chosenAccess(ctx,from,to,true,a,b,cityA,sheets,auto && areaA)
+    val end=chosenAccess(ctx,from,to,false,b,a,cityB,sheets,auto && areaB)
+    if ((areaA && start==null) || (areaB && end==null)) return null
+    val road=roadKey(from,to,start?.point ?: a,end?.point ?: b) ?: return null
+    return AccessRoad(road,start,end)
+}
+
 /** A per-trip selection may be a perfectly valid public gate, but the
  * traveller chose it privately. It can still use local evidence and the
  * explicit route dialog. Reject stale keys even if a choice was undone. */
@@ -272,22 +297,18 @@ internal fun rememberLeg(
     if (from.needsRoadHint(cityFrom) && !hasRoadHint(ctx, from, cityFrom, indexed)) return null
     if (to.needsRoadHint(cityTo) && !hasRoadHint(ctx, to, cityTo, indexed)) return null
     val rev = rememberLegRevision(from, to, cityFrom, cityTo)
+    val accessVersion by ChosenAccess.changes.collectAsState()
 
     // New city aliases can change the resolved endpoints even if no
     // per-place revision changed. Dispose the earlier query immediately.
-    val query by key(from, to, cityFrom, cityTo, rev, indexed) {
+    val query by key(from, to, cityFrom, cityTo, rev, indexed,accessVersion) {
         produceState<LegQuery?>(null) {
             value = withContext(Dispatchers.Default) {
                 val cityA = from.mapCity() ?: cityFrom
                 val cityB = to.mapCity() ?: cityTo
                 val sheets = legSheets(ctx,from,to,cityA,cityB,cityTo)
-                val a = from.confirmedPoint(ctx, cityA, sheets)
-                val b = if (to.boarding != null) to.boardingPoint(cityTo, sheets) else to.confirmedPoint(ctx, cityB, sheets)
-                val road = roadKey(from, to, a, b) ?: return@withContext null
-                val area = from.isAreaMarker(ctx, cityA, sheets) ||
-                    (to.boarding == null && to.isAreaMarker(ctx, cityB, sheets))
-                if (area) return@withContext null
-                LegQuery(road, cityA, cityB)
+                val resolved=accessRoad(ctx,from,to,cityA,cityB,cityTo,sheets) ?: return@withContext null
+                LegQuery(resolved.key, cityA, cityB)
             }
         }
     }

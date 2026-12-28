@@ -35,16 +35,32 @@ internal fun JsonObject.validateAlbum(job:CloudJob,minimum:Long):Long {
 
 // Use the immutable row and point receipts, never a display title or a visual
 // resemblance, to decide whether a sidecar belongs to this plan.
-private val noArtwork=Regex("入口|出口|换乘|接驳|票|导航|机场|航站|车站|出站|进站|站口|停车|码头|无障碍|路线|站牌|通道|寄存|安检|登机|导览|[东西南北正侧大城]门|[駅站口門]$|entrance|exit|airport|terminal|parking|platform|station|ticket|gate\\b",RegexOption.IGNORE_CASE)
-internal fun JsonObject.matchesArtwork(row:JsonObject):Boolean {
-    val p=row["point"] as? JsonObject ?: return false
-    if(p.pointGeo()==null || p.cloudString("role") !in setOf("SUBJECT","AREA","STREET") ||
-        p.cloudString("parentId")?.isNotBlank()==true ||
+private val noArtwork=Regex("""入口|出口|进出|通道|票|安检|出站|进站|出入|寄存|取件|取回?行李|停车|接驳|候车|换乘|航站|车站|站牌|机场|码头|无障碍|地图|导览|路线|导航|站口|公交|登机|集合点|[东西南北正侧大城]门|[駅站口門]$|entrance|exit|terminal|parking|platform|airport|station|ticket|gate\b""",RegexOption.IGNORE_CASE)
+private val privateArtLabel=Regex("""私人|小区|我家|住所|公寓|住宅|房间|订单|电话|\d{6}""")
+
+// The city is a locality, not a navigation instruction. A suffix like the 口
+// in 海口 must not turn every landmark there into a station entrance.
+internal fun JsonObject.artSubject():JsonObject? {
+    val p=get("point") as? JsonObject ?: return null
+    val name=p.cloudString("name") ?: return null
+    val title=cloudString("title") ?: return null
+    val city=p.cloudString("city") ?: return null
+    val parent=p.cloudString("parentId")
+    val id=p.cloudString("id")?.takeIf{it.isNotBlank()} ?: return null
+    if(cloudBool("alternative")==true || p.pointGeo()==null ||
+        p.cloudString("role") !in setOf("SUBJECT","AREA","STREET") ||
         p.cloudString("precision") in setOf("building","street_corner","station_meeting","street_node","visitor_centre","forecourt") ||
-        row.cloudString("type") !in setOf("SIGHTSEEING","ACTIVITY") ||
-        listOf(p.cloudString("name"),row.cloudString("title"),p.cloudString("city")).any{
-            it.isNullOrBlank() || noArtwork.containsMatchIn(it)
-        })return false
+        cloudString("type") !in setOf("SIGHTSEEING","ACTIVITY") ||
+        !com.example.tripexecutor.provider.publicName(city) || privateArtLabel.containsMatchIn(city) ||
+        listOf(name,title).any{it.isBlank() || noArtwork.containsMatchIn(it) || privateArtLabel.containsMatchIn(it)})
+        return null
+    if(!parent.isNullOrBlank() && (p.cloudString("role")!="SUBJECT" || p.cloudString("kind")!="attraction" ||
+            id==parent || name.trim()!=title.trim()))return null
+    return p
+}
+
+internal fun JsonObject.matchesArtwork(row:JsonObject):Boolean {
+    val p=row.artSubject() ?: return false
     return cloudString("pointId")==p.cloudString("id") && cloudString("label")=="AI 示意" &&
         cloudString("purpose") in setOf("cover","stop") && cloudString("mime")=="image/jpeg" &&
         cloudLong("width") in 840L..1440L && cloudLong("height") in 560L..960L &&
@@ -75,17 +91,25 @@ internal fun JsonObject.decodeArt(large:Boolean,vault:CloudVault?=null,job:Cloud
 
 internal data class AlbumArt(val photo:Photo,val keys:Set<String>,val cover:Boolean,val digest:String,
     val previews:Set<String> = emptySet())
+internal data class MissingSight(val title:String,val stations:Set<String>)
 internal data class AlbumContent(
     val pictures:Map<String,List<JsonObject>> = emptyMap(),val art:List<AlbumArt> = emptyList(),
     val generated:Int=0,val reused:Int=0,val unknown:Boolean=false,val limited:Boolean=false,
-    val gaps:Int=0
+    val missing:List<MissingSight> = emptyList(),val stations:Set<String> = emptySet(),
+    val blocked:Set<String> = emptySet()
 )
+
+private fun JsonObject.hasUsablePhoto()=cloudList("photos").filterIsInstance<JsonObject>().any{
+    (it.cloudLong("width") ?: 0)>=800 && (it.cloudLong("height") ?: 0)>=450 &&
+        (it.cloudDouble("quality") ?: 65.0)>=60
+}
 
 internal fun CloudResult.albumContent(job:CloudJob,packet:JsonObject?,decode:(JsonObject)->Boolean={
     it.decodeArt(false)?.let{bitmap->bitmap.recycle();true}==true
 }):AlbumContent {
-    if(packet==null || !job.acceptsAlbum || job.brief?.digest!=brief.digest || draft==null)return AlbumContent()
-    packet.validateAlbum(job,job.albumSaved)
+    if(!job.acceptsAlbum || job.brief?.digest!=brief.digest || draft==null ||
+        packet==null && job.albumSaved>0)return AlbumContent()
+    packet?.validateAlbum(job,job.albumSaved)
     val rows=plan.cloudRows().groupBy{it.cloudString("id")}.mapValues{it.value.singleOrNull()}
     val stations=mutableMapOf<String,String>()
     val previews=mutableMapOf<String,String>()
@@ -112,7 +136,9 @@ internal fun CloudResult.albumContent(job:CloudJob,packet:JsonObject?,decode:(Js
     var reused=0
     var unknown=false
     var limited=false
-    for(entry in packet.cloudList("entries").filterIsInstance<JsonObject>()){
+    val handled=mutableSetOf<String>()
+    val blocked=mutableSetOf<String>()
+    for(entry in packet?.cloudList("entries").orEmpty().filterIsInstance<JsonObject>()){
         if(entry.cloudString("layout")!="landscape-3x2-1")continue
         val point=entry.cloudString("pointId")?.takeIf{it.isNotBlank()} ?: continue
         val ids=entry.cloudList("rows").mapNotNull{(it as? JsonPrimitive)?.contentOrNull}.distinct()
@@ -124,6 +150,12 @@ internal fun CloudResult.albumContent(job:CloudJob,packet:JsonObject?,decode:(Js
         if(ids.isEmpty())continue
         val supplemental=entry.cloudList("photos").filterIsInstance<JsonObject>().take(3)
         if(supplemental.isNotEmpty())ids.forEach{extra[it]=supplemental}
+        val drawing=entry.cloudString("purpose") in setOf("cover","stop")
+        if(entry.hasUsablePhoto() || entry.cloudString("kind")=="illustration")handled.addAll(ids)
+        if(drawing && entry.cloudString("code") in setOf("unknown","uncertain","rejected","removed")){
+            handled.addAll(ids)
+            ids.mapNotNullTo(blocked){stations[it]}
+        }
         when(entry.cloudString("kind")){
             "illustration"->{
                 if(!job.allowArt || job.sensitive || ids.any{!entry.matchesArtwork(rows[it]!!)} || !decode(entry))continue
@@ -139,13 +171,23 @@ internal fun CloudResult.albumContent(job:CloudJob,packet:JsonObject?,decode:(Js
                 if(entry.cloudBool("cached")==true)reused++ else generated++
             }
             "missing"->when(entry.cloudString("code")){
-                "unknown","uncertain"->unknown=true
+                "unknown","uncertain"->if(drawing)unknown=true
                 "budget","disabled"->limited=true
             }
         }
     }
-    val gaps=packet.cloudList("entries").filterIsInstance<JsonObject>().count{it.cloudString("kind")=="missing"}
-    return AlbumContent(extra,art.distinctBy{it.digest},generated,reused,unknown,limited,gaps)
+    // Older plans can have a weak photo or no album at all. Count eligible
+    // places, not every absent image, repeated visit or operational stop.
+    val missing=if(job.sensitive)emptyList() else rows.mapNotNull{(id,row)->
+        if(row==null || id==null || id !in previews || id in handled || row.hasUsablePhoto())return@mapNotNull null
+        val p=row.artSubject() ?: return@mapNotNull null
+        listOf("id","city","parentId","role").map{p.cloudString(it)} to id
+    }.groupBy({it.first},{it.second}).values.mapNotNull{ids->
+        val title=rows[ids.first()]?.cloudString("title")?.cloudMessage(60) ?: return@mapNotNull null
+        MissingSight(title,ids.mapNotNull{stations[it]}.toSet())
+    }
+    return AlbumContent(extra,art.distinctBy{it.digest},generated,reused,unknown,limited,
+        missing,stations.values.toSet(),blocked)
 }
 
 private val generatedAttachment=Regex("ai-[a-f0-9-]{36}[.]png")
@@ -199,6 +241,7 @@ internal object JourneyArt {
         changes.update{it+1}
     }
     @Synchronized fun visible(uri:String)=records[uri]?.hidden==false
+    @Synchronized fun hiddenAt(key:String)=records.values.any{it.hidden && key in it.art.keys}
     @Synchronized fun at(key:String,cover:Boolean=false):Photo?=records.values.lastOrNull{
         !it.hidden && key in it.art.keys && (!cover || it.art.cover)
     }?.art?.photo
@@ -235,37 +278,87 @@ internal object PhotoFraming {
     @Synchronized fun alignment(uri:String?):Alignment=uri?.let{frames[it]} ?: Alignment.Center
 }
 
-@Composable internal fun FillPictures(vm:MainViewModel,job:CloudJob) {
-    if(!job.canFillSights)return
-    var review by remember(job.resultKey){mutableStateOf(false)}
+@Composable internal fun FillPictures(vm:MainViewModel,job:CloudJob,content:AlbumContent) {
+    val candidates=content.missing
+    if(!job.canFillSights || candidates.isEmpty())return
+    var review by remember(job.resultKey,job.albumSerial,candidates){mutableStateOf(false)}
     val enabled=vm.cloud.canSync && vm.cloud.connected && job.command==null && !vm.cloud.working(job.key)
     Action("补齐缺图景点",enabled=enabled){review=true}
     if(review)AiSheet(onDismissRequest={review=false},title={Head("为这份行程补图")},text={
-        Text("先找实景。仍缺图的景点会用公开地名和季节绘制 AI 示意，不限张数，可能按张计费。不会重排行程，也不发送个人照片。",color=coal,lineHeight=23.sp)
+        Column {
+            Text("待查找 "+candidates.size+" 处",color=coal,fontSize=16.sp)
+            Gap(6)
+            Text(candidates.take(5).joinToString("、"){it.title}+
+                if(candidates.size>5)"等" else "",color=muted,fontSize=14.sp,lineHeight=21.sp)
+            Gap(13)
+            Text("先找实景、复用已有图片。仍缺图的景点逐个绘制 AI 示意，不限张数，新绘图片可能按张计费。",
+                color=coal,lineHeight=23.sp)
+            Gap(8)
+            Caption("只使用公开地名和季节，不发送个人照片，也不会改变行程。")
+        }
     },confirmButton={Action("开始补图",filled=true,enabled=enabled){
         review=false
         vm.cloud.command(job.key,"albumFill",replyTo=job)
     }},dismissButton={Action("取消"){review=false}})
 }
 
+@Composable internal fun SightPhotoStatus(vm:MainViewModel,trip:TripEntity,stop:ItemEntity,city:String?) {
+    val key=stop.stationAlbumKey(trip,city) ?: return
+    val cloud=vm.cloud
+    val (job,content)=cloud.history.firstNotNullOfOrNull { job ->
+        if(job.resourceTrip==trip.id && job.acceptsAlbum)
+            cloud.resources.supplements[job.key]?.takeIf {key in it.stations}?.let {job to it}
+        else null
+    } ?: return
+    val revision by JourneyArt.changes.collectAsState()
+    val hidden=remember(key,revision){JourneyArt.hiddenAt(key)}
+    val missing=content.missing.any {key in it.stations}
+    val text=when{
+        hidden -> "当前只看实景，已绘制的示意图仍可恢复"
+        key in content.blocked -> "本站未取得可用示意图，已停止重复绘制"
+        job.albumFailures>=3 -> "配图尚未同步，重试只取回已有图片"
+        job.albumPending>0 && !missing -> "正在同步已生成的图片"
+        job.albumRunning && job.allowArt && missing -> "正在找实景，找不到时将绘制 AI 示意"
+        job.albumRunning -> "正在云端查找实景"
+        job.albumState=="paused" -> "这份行程已暂停补图"
+        job.albumState=="cancelled" -> "这份行程已停止补图"
+        job.albumReady -> "正在取回配图"
+        missing && !cloud.connected -> "联网后可为这份行程补图"
+        missing -> "本站还没有合适的图片"
+        job.sensitive -> "此行程仅使用可核实的实景"
+        else -> "本站暂无可用实景"
+    }
+    Gap(9)
+    Caption(text)
+    when {
+        hidden -> Action("恢复 AI 示意"){JourneyArt.hide(vm.context,job.key,false)}
+        job.albumFailures>=3 -> Action("重新同步",enabled=cloud.canSync && !cloud.working(job.key)){cloud.refresh(job.key)}
+        job.albumState=="paused" -> Action("继续补图",enabled=cloud.canSync && !cloud.working(job.key)){
+            cloud.command(job.key,"albumResume")
+        }
+        missing -> FillPictures(vm,job,content)
+    }
+}
+
 @Composable internal fun AlbumStatus(vm:MainViewModel,job:CloudJob,content:AlbumContent?) {
     val cloud=vm.cloud
     if(!job.acceptsAlbum)return
-    val fill=job.canFillSights && (job.albumState.isEmpty() || job.albumState in setOf("cancelled","failed") ||
-        (content?.gaps ?: 0)>0)
+    val missing=content?.missing?.size ?: 0
     val text=when{
-        job.albumFailures>=3->"补图暂未同步，攻略已保存"
+        job.albumFailures>=3->"部分配图尚未同步，重试只取回已有图片"
+        job.albumPending>0->"还有 "+job.albumPending+" 张配图待同步，已取回的可以先看"
         job.albumRunning->if(job.allowArt)"云端正在找实景、补绘缺图，离开后仍会继续" else "云端正在精选实景，离开后仍会继续"
         job.albumState=="paused"->"已暂停补图"
         job.albumState=="cancelled"->"已停止补图，已取回的图片保留"
         job.albumState=="failed"->"部分图片未能取回"
         content?.unknown==true->"绘图结果未确认，已停止自动重试"
         content?.limited==true->"这次未能补绘，可用实景已保留"
-        (content?.gaps ?: 0)>0->"配图已结束，仍有 "+content?.gaps+" 处未取得合格图片"
+        job.albumReady->"正在取回配图"
+        missing>0->"还有 "+missing+" 处景点没有合适的图片"
         else->null
     }
     if(text!=null){Gap(8);Caption(text)}
-    if(fill)FillPictures(vm,job)
+    if(content!=null && job.albumFailures<3)FillPictures(vm,job,content)
     val working=cloud.working(job.key) || job.command!=null
     if(job.albumRunning || job.albumState=="paused" || job.albumFailures>=3){
         Strip{

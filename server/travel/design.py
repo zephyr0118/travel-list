@@ -57,7 +57,7 @@ FUNCTIONS = [
            dict(city="string", name="string", minutes="integer")),
 ]
 ENHANCED = """\n按真实接驳做取舍。查影响行程的路线时，origin 用实际出口，destination 用下一站入口的完整公开名称，公交或地铁用 transit。普通公交换乘放在下一站的 approachMode 和简洁提示中，保留站间时间，避免再拆成多条重复的候车项目。如果当天从地铁站出发，第一站用同名 BUFFER，startTime 为出发时刻，durationMinutes 为 0，把地铁接驳作为下一站 approachMode=transit。公交结果是查询时参考，未保证将来有车。总耗时已包含走到站和换乘，不叠加分段。transitFare 为整段参考票价，CNY 的 minor 是分。不要补写未经验证的米数、票价、班次、开放时间和出口。
-景区、车站、航站楼用地图可查的正式全名。游览时 title 写景区主体，实际进出点分别用 entryName 和 exitName，别用游客中心或单个门代替整片景区。内部时间含入园到出口。站内寄存、取件或用餐用车站作定位，柜台原名和找法写 notes，给站内移动留足时间。明确在住店楼内用餐也用住宿全名定位，餐厅名和楼层写 notes。独立门店一律单独定位。"""
+景区、车站、航站楼用地图可查的正式全名。景区、海湾、古城和长街用 title 保留游览主体，entryName 和 exitName 分别写实际到达和离开的具体点。尊重用户指定，未指定时复用地图已确认的正门、常用出入口、游客中心或具名广场，符合通行方向和无障碍需求；无依据就留空，禁止编门名、用区域中心或要求用户挑门。内部时间含入园到出口。站内寄存、取件或用餐用车站作定位，柜台原名和找法写 notes，给站内移动留足时间。明确在住店楼内用餐也用住宿全名定位，餐厅名和楼层写 notes。独立门店一律单独定位。"""
 
 EXPANDED_ROUTE = schema("route", "查公开门点、车站或地点间路网。city 填起点城市，destinationCity 填终点城市。mode 选 walk、drive、bike、transit、taxi。打车优先独立出租车估计，缺失时按驾车估计且等车另计。公交仅供参考，已知出发日期和时刻时 departure 填起点当地 YYYY-MM-DD HH:mm，否则空串。",
                         dict(city="string", origin="string",destinationCity="string",destination="string",

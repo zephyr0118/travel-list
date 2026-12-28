@@ -32,6 +32,8 @@ import kotlinx.coroutines.launch
 // Only the standalone sightseeing page owns a new header. The itinerary's
 // existing drawer continues to own its map, handle, selection and actions.
 internal val LocalSightDrawer = staticCompositionLocalOf { false }
+internal data class SightFocus(val marker:GuideMarker?,val select:(GuideMarker)->Unit)
+internal val LocalSightFocus=compositionLocalOf<SightFocus?> { null }
 
 @Composable internal fun SightDetail(vm: MainViewModel, b: Book, stop: ItemEntity) {
     val reading=currentVisit(vm,b,stop,dayPanel=true)
@@ -41,12 +43,17 @@ internal val LocalSightDrawer = staticCompositionLocalOf { false }
     val pin=active.takeIf{it>=0} ?: reading?.focus ?: 0
     if (map!=null && full) FullVisitMap(stop.title,map,pin,{active=it}) { full=false }
     SightDrawer(title=stop.title, close=vm::back, map=map, selected=pin,
-        tag="sight", open={full=true}, action={
-            TripCapsule("问 AI",JourneyIcons.assistant,black=true,height=34) {
+        tag="sight", open={active=it;full=true}, action={
+            TripCapsule("问 AI",if (LocalDensity.current.fontScale>1.25f) null else JourneyIcons.assistant,height=32) {
                 vm.openAssistant(stop.id,"此项")
             }
         }) {
-        CompositionLocalProvider(LocalSightDrawer provides true) { Guide(vm,b) }
+        val focus=remember(map,pin) { map?.let { data->
+            SightFocus(data.markers.getOrNull(pin)) { target->
+                data.indexOfPoint(target)?.let{active=it}
+            }
+        } }
+        CompositionLocalProvider(LocalSightDrawer provides true, LocalSightFocus provides focus) { Guide(vm,b) }
     }
 }
 
@@ -54,7 +61,7 @@ internal val LocalSightDrawer = staticCompositionLocalOf { false }
  * Downward swipes return to the map only once the article is at the top. */
 @Composable internal fun SightDrawer(
     title:String,close:()->Unit,map:GuideMap?,selected:Int,tag:String,
-    open:()->Unit,action:(@Composable ()->Unit)?=null,content:@Composable ()->Unit,
+    open:(Int)->Unit,action:(@Composable ()->Unit)?=null,content:@Composable ()->Unit,
 ) {
     val density=LocalDensity.current
     val scope=rememberCoroutineScope()
@@ -117,6 +124,7 @@ internal val LocalSightDrawer = staticCompositionLocalOf { false }
                 .background(paper).nestedScroll(nested)) {
                 if(enabled) Box(Modifier.fillMaxWidth().height(23.dp).then(handle)
                     .testTag("$tag:handle").semantics{
+                        contentDescription="景点详情抽屉"
                         stateDescription=if(fraction<.5f)"已展开" else "半展开"
                     }.clickable(role=Role.Button,onClickLabel=if(fraction<.5f)"查看地图" else "展开详情"){
                         settle(target=if(fraction<.5f)1f else 0f)
@@ -126,11 +134,11 @@ internal val LocalSightDrawer = staticCompositionLocalOf { false }
                 Row(Modifier.fillMaxWidth().then(handle).padding(start=23.dp,end=9.dp),
                     verticalAlignment=Alignment.CenterVertically){
                     Text(title,Modifier.weight(1f).padding(end=5.dp,top=3.dp,bottom=6.dp).semantics{heading()},
-                        fontSize=if(enabled && fraction>.5f)24.sp else 20.sp,lineHeight=29.sp,
-                        color=coal,fontWeight=FontWeight.Medium,maxLines=if(compact)1 else 2,
+                        fontSize=if(enabled)(20f+3f*fraction).sp else 20.sp,lineHeight=29.sp,
+                        color=coal,fontWeight=FontWeight.Normal,maxLines=if(compact)1 else 2,
                         overflow=TextOverflow.Ellipsis)
                     if(action!=null)action()
-                    if(map!=null && !show)IconButton(open,Modifier.testTag("$tag:map")){
+                    if(map!=null && !show)IconButton({open(selected)},Modifier.testTag("$tag:map")){
                         Icon(Icons.Outlined.Map,"查看景点地图",Modifier.size(21.dp),tint=coal)
                     }
                     IconButton(onClick=close,modifier=Modifier.testTag("$tag:close")){

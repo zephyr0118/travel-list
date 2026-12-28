@@ -71,11 +71,13 @@ def gate_point(tools, label, core, city, direction, access):
     # A number, direction or letter alone is not a unique public name.
     # Never ask a citywide index for "2号口" or "南门" and take its first hit.
     bare = key(label)
-    abbreviated = bool(re.fullmatch(r"(?:[a-z]\d?(?:[东西南北]{1,2})?口|\d{1,2}号?口|[东西南北]{1,2}门|正门)",bare))
+    station_exit = bool(re.fullmatch(r"(?:[a-z]\d?(?:[东西南北]{1,2})?口|\d{1,2}号?口)",bare))
+    abbreviated = station_exit or bool(re.fullmatch(
+        r"(?:[东西南北]{1,2}大?门|正大?门|主门|主?(?:出入口|入口|出口)|游客(?:服务|咨询|接待)?中心|游客服务站|访客中心)",bare))
     if abbreviated:
         name = core.get("name","")
         if (not public(name) or core.get("confidence") != "high" or
-                bare.endswith("口") and core.get("role")!="STATION"):
+                station_exit and core.get("role")!="STATION"):
             return None
         label = key(name) + label.strip()
     if not public(label):
@@ -102,9 +104,10 @@ def gate_point(tools, label, core, city, direction, access):
         if p.get("role") in ("TICKET","PARKING","BRANCH","STATION","STREET","AREA") or p.get("kind") in (
                 "restaurant","parking","station","bus_stop","platform","hotel","shop"):
             return False
-        if direction == "entry" and p.get("role") == "EXIT":
+        name = p.get("name","").replace("出入口","")
+        if direction == "entry" and (p.get("role") == "EXIT" or "出口" in name):
             return False
-        if direction == "exit" and p.get("role") == "ENTRANCE" and "入口" in p["name"] and "出入口" not in p["name"]:
+        if direction == "exit" and "入口" in name:
             return False
         if not (p.get("role") in ("ENTRANCE", "EXIT", "GATE") or GATE.search(p.get("name", ""))):
             return False

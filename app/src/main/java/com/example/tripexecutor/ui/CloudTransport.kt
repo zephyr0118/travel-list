@@ -20,6 +20,7 @@ internal class CloudRequest(
         // The server never chooses a URL. No other host can receive any of
         // the three credentials, even if a valid source URL redirects.
         require((if(legacy)legacyPath else pathPattern).matches(path))
+        if("/album?" in path)require(method=="GET" && idem==null && session==null)
         if(path.endsWith("/album"))require(!legacy && (method=="GET" ||
             method=="POST" && idem!=null && body!=null && body.size<=256))
         if(path=="/places")require(method=="POST" && !legacy && body!=null && body.size<=1024)

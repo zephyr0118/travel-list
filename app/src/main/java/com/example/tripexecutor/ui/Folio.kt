@@ -284,19 +284,7 @@ internal fun ItemEntity.galleryRevision(trip: TripEntity, cityHint: String?, pen
  if (!warning) PalaceBooking(vm, sourceGuide, s, b.day(s.dayId))
  if (site!=null) VisitEntrance(s,site,pictures=photos.ifEmpty { listOfNotNull(illustration) })
  if (resolved!=null && photos.isEmpty() && illustration==null && s.visitable()) {
-    val linked=vm.cloud.history.firstOrNull { it.resourceTrip==b.trip.id && it.acceptsAlbum }
-    if(linked!=null){
-        Gap(9)
-        Caption(when {
-            linked.albumRunning -> "这份行程正在云端补图"
-            linked.albumState=="paused" -> "这份行程已暂停补图"
-            linked.albumFailures>0 -> "配图尚未同步"
-            linked.albumState=="cancelled" -> "这份行程已停止补图"
-            linked.sensitive -> "此行程只使用可核实的实景"
-            else -> "本站暂无可用图片"
-        })
-        if(linked.canFillSights)FillPictures(vm,linked)
-    }
+    SightPhotoStatus(vm,b.trip,s,city)
  }
  if (why != null && !introduction.contains(why)) GuideAside(why, s.id)
  if (local != null && sourceGuide == null) {
