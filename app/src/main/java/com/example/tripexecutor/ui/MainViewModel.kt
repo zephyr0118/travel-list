@@ -564,11 +564,19 @@ class MainViewModel @Inject constructor(
             }
             val savedDays=db.dao().getDays(id).sortedBy { it.dayIndex }
             val destination=if(existing) savedDays.takeLast(if(picking)selected.map{it.first}.distinct().size else value.days.size).firstOrNull() else savedDays.getOrNull(previewDay)
-            if(cloudJob!=null)cloud.finishAdoption(cloudJob,id) else studio.adopted(id)
+            if(cloudJob==null)studio.adopted(id)
             choose(id)
             select(destination?.id)
-            anchor++
-            studio.activeProposal=null;draft=null;wish="";answer="";guideInput=false;appendTo=null;go("日程",true)
+            // The reader and the draft must observe a single hand-off. In
+            // particular an album delivery must never find an open draft UI
+            // whose contents were cleared by adoption a frame earlier.
+            androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                go("日程",true)
+                anchor++
+                if(cloudJob!=null)cloud.clearDraft()
+                studio.activeProposal=null;draft=null;wish="";answer="";guideInput=false;appendTo=null
+            }
+            if(cloudJob!=null)cloud.finishAdoption(cloudJob,id)
         } finally { saving=false }
     }
     fun previewAdjustment(b:Book,proposal:Suggestions)=runAction{

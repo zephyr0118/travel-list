@@ -37,6 +37,9 @@ internal class CloudPlan(val vm:MainViewModel) {
     var draftJob by mutableStateOf<CloudJob?>(null)
     private val supplements=mutableMapOf<String,MutableState<String>>()
     fun pendingSupplement(job:CloudJob)=supplements.getOrPut(job.key){mutableStateOf("")}
+    private val answers=mutableMapOf<String,QuestionAnswers>()
+    fun answers(job:CloudJob,form:PlanningQuestions):QuestionAnswers =
+        answers[job.key]?.takeIf{it.form==form} ?: QuestionAnswers(form).also{answers[job.key]=it}
     private val readers=linkedMapOf<String,CloudReadingState>()
     fun reading(key:String):CloudReadingState {
         val value=readers.remove(key) ?: CloudReadingState()
@@ -118,6 +121,7 @@ internal class CloudPlan(val vm:MainViewModel) {
         history=if(keepLegacy)history.filter{it.legacy} else emptyList()
         selected=null;detail=null;loadingDetail=null;resources.reset();readers.clear()
         supplements.clear()
+        answers.clear()
         if(!keepLegacy || draftJob?.legacy!=true)clearDraft()
         if(reviewJob!=null){vm.review=null;reviewJob=null}
         preparing=null;submitting=""
@@ -198,6 +202,7 @@ internal class CloudPlan(val vm:MainViewModel) {
     fun publish(key:String,job:CloudJob?){
         val existed=get(key)
         if(job==existed)return
+        if(job?.status!="waiting" || existed?.version!=job.version)answers.remove(key)
         CloudAlerts.update(vm.context,options.alertEpoch,existed,job)
         history=when{
             job==null->history.filterNot{it.key==key}
@@ -472,7 +477,7 @@ internal class CloudPlan(val vm:MainViewModel) {
         }
     }
 
-    fun command(key:String,name:String,text:String="",interrupt:Boolean=false,accepted:()->Unit={}){
+    fun command(key:String,name:String,text:String="",interrupt:Boolean=false,replyTo:CloudJob?=null,accepted:()->Unit={}){
         if(!canSync || key in controls)return
         if(name=="supplement" && (text.personalTravelData() || forbiddenCredential.containsMatchIn(text))){
             vm.report("请移除补充中的联系方式、订单号或登录凭据。本次未发送。")
@@ -491,6 +496,11 @@ internal class CloudPlan(val vm:MainViewModel) {
                 lock(key).withLock{
                     val current=get(key) ?: return@withLock
                     if(!canSync || current.command!=null)return@withLock
+                    if(replyTo!=null && (current.version!=replyTo.version || current.status!="waiting" ||
+                        current.progress!=replyTo.progress || current.clarification!=replyTo.clarification)){
+                        vm.report("问题已更新，请核对后再提交")
+                        return@withLock
+                    }
                     val action=runCatching{current.withAction(name,text,interrupt)}.getOrNull()
                     if(action==null){vm.report("任务状态已改变，请核对最新进度与补充内容");return@withLock}
                     persist(action)

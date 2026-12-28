@@ -100,7 +100,8 @@ import kotlinx.serialization.json.*
                             Gap(3)
                             Text(job.displayTitle(vm,job.question),maxLines=2,overflow=TextOverflow.Ellipsis,
                                 color=coal,fontWeight=FontWeight.SemiBold,fontSize=16.sp,lineHeight=22.sp)
-                            val detail=job.failure.ifBlank{job.brief?.overview()?.takeIf{it.isNotBlank()} ?: job.progress}
+                            val detail=job.failure.ifBlank{if(job.status=="waiting")"补充信息后继续规划"
+                                else job.brief?.overview()?.takeIf{it.isNotBlank()} ?: job.progress}
                             if(detail.isNotBlank() && detail!=job.label){
                                 Gap(5)
                                 Text(detail,color=Sub,fontSize=13.sp,lineHeight=19.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
@@ -172,19 +173,18 @@ internal fun StructuredItinerary.cloudMap(source:String):Book{
 @Composable internal fun CloudOverview(vm:MainViewModel,job:CloudJob,result:CloudResult,reading:CloudReadingState){
     val draft=result.draft ?: return
     val book=remember(draft,job.sensitive){draft.cloudMap(if(job.sensitive)"导入｜ALONG" else "ALONG")}
-    var day by rememberSaveable(job.resultKey){mutableIntStateOf(reading.day.coerceIn(0,book.days.size))}
-    SideEffect{reading.day=day}
+    val day=reading.day.coerceIn(0,book.days.size)
     val rows=if(day==0)book.route else book.on("day-"+day)
     val current=book.days.firstOrNull{it.dayIndex==day}
     val numbers=remember(rows){rows.stationNumbers()}
     var selected by rememberSaveable(job.resultKey){mutableStateOf<String?>(null)}
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup(),
         horizontalArrangement=Arrangement.spacedBy(7.dp)){
-        AiTab("全程",day==0){day=0;selected=null}
+        AiTab("全程",day==0){reading.day=0;selected=null}
         book.days.forEach{d->
             AiTab("D"+d.dayIndex+" "+d.primaryCity.orEmpty(),day==d.dayIndex,
                 Modifier.testTag("cloud:map-day-"+d.dayIndex)){
-                day=d.dayIndex;selected=null
+                reading.day=d.dayIndex;selected=null
             }
         }
     }
@@ -193,7 +193,7 @@ internal fun StructuredItinerary.cloudMap(source:String):Book{
         Box(Modifier.fillMaxWidth().height(245.dp).clip(RoundedCornerShape(22.dp)).testTag("cloud:route-map")){
             World(vm,book,rows,245,"draft/cloud/"+job.resultKey+"/"+day){stop->
                 selected=stop.id
-                day=book.day(stop.dayId)?.dayIndex ?: day
+                reading.day=book.day(stop.dayId)?.dayIndex ?: day
             }
         }
         Gap(9)
@@ -335,7 +335,7 @@ internal fun StructuredItinerary.cloudMap(source:String):Book{
             Gap(7)
             CloudControls(vm,job,showPrimary=result==null)
         }
-        if(job.canAdd)item{
+        if(job.canAdd && job.status!="waiting")item{
             val enabled=cloud.canSync && !cloud.working(job.key) && job.command==null
             if(job.heldSupplement.isNotBlank() && supplement.isBlank())
                 Action("取回未确认的补充"){supplement=job.heldSupplement}
@@ -381,7 +381,7 @@ internal fun StructuredItinerary.cloudMap(source:String):Book{
                     Text(cloudTime(event.ts).takeLast(5),color=muted,fontSize=13.sp,lineHeight=21.sp,
                         modifier=Modifier.widthIn(min=54.dp).padding(end=8.dp))
                     val prefix=if(event.version>0 && event.version!=job.version)"第 "+event.version+" 版 · " else ""
-                    Text(prefix+event.message,fontSize=14.sp,lineHeight=21.sp,color=if(i==0)Ink else Sub)
+                    Text(prefix+if(event.type=="waiting")"待补充行程要求" else event.message,fontSize=14.sp,lineHeight=21.sp,color=if(i==0)Ink else Sub)
                 }
             }
         }

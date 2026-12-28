@@ -265,6 +265,8 @@ def correction_notes(data):
 def inherit_details(old, new):
     """Preserve unmodified information omitted from a partial timing patch."""
     source = {r["id"]:r for r in plan.readings(old)}
+    before_cities = {r["id"]: d.get("city") for d in old["days"] for r in d["items"]}
+    after_cities = {r["id"]: d.get("city") for d in new["days"] for r in d["items"]}
     for row in plan.readings(new):
         before = source.get(row["id"])
         if not before or (row["title"],row["type"]) != (before["title"],before["type"]):
@@ -273,6 +275,7 @@ def inherit_details(old, new):
                   "entranceNote","notes","lastEntry","closingTime","sources"):
             if k in before:
                 row.setdefault(k,before[k])
+        plan.keep_visit_steps(row, before, after_cities.get(row["id"]), before_cities.get(row["id"]))
 
 
 def correct_interchange(data, raw, changes):

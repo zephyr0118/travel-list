@@ -78,12 +78,13 @@ internal data class StationSources(
     val connectionClock:ConnectionClock?=null,
     val reviewedOrigin:String?=null,
     val displayName:StationLabel?=null,
-    val departureShift:DepartureShift?=null
+    val departureShift:DepartureShift?=null,
+    val onSite:VisitNotes?=null
 ) {
     fun stored():String=Json.encodeToString(this)
 
     fun withoutLeg():String?=if(entries.isEmpty() && areaPoint==null && pendingName.isNullOrBlank() &&
-        departure==null && guide==null && cloudVisit==null && displayName==null)null
+        departure==null && guide==null && cloudVisit==null && displayName==null && onSite==null)null
         else copy(incomingReceipt=null,connectionClock=null,reviewedOrigin=null,departureShift=null).stored()
 
     companion object {
@@ -94,7 +95,8 @@ internal data class StationSources(
             val result=Json.decodeFromString<StationSources>(value)
             require(result.version==1 && result.entries.all{it.valid()} &&
                 (result.entries.isNotEmpty() || result.areaPoint!=null || !result.pendingName.isNullOrBlank() ||
-                    result.departure!=null || result.guide!=null || result.cloudVisit!=null || result.reviewedOrigin!=null || result.displayName!=null || result.departureShift!=null) &&
+                    result.departure!=null || result.guide!=null || result.cloudVisit!=null || result.reviewedOrigin!=null || result.displayName!=null || result.departureShift!=null || result.onSite!=null) &&
+                result.onSite?.valid()!=false &&
                 result.departureShift?.let{hash.matches(it.origin) && it.minutes in 1..1440}!=false &&
                 result.displayName?.valid()!=false &&
                 result.reviewedOrigin?.matches(hash)!=false && result.guide?.valid()!=false &&
@@ -119,15 +121,18 @@ internal data class StationSources(
             val departure=item.departurePoint?.takeIf{it.matches(item.type,item.title,item.city ?: city,
                 item.boarding,item.dropoff,arrival?.latitude,arrival?.longitude)}
             val guide=item.siteGuide?.takeIf{name==null && it.matches(item.title,item.city ?: city)}
+            val visitNotes=item.onSite?.takeIf{name==null && !item.alternative && !item.pendingPlace &&
+                it.matches(item.title,item.city ?: city,item.address,item.type)}
             val visit=item.cloudVisit?.takeIf{it.matches(hash) && (arrival!=null || departure!=null)}
             val leg=item.incomingReceipt?.takeIf{visit!=null && it.matches(hash)}
-            if(entries.isEmpty() && area==null && name==null && departure==null && guide==null && visit==null)return null
+            if(entries.isEmpty() && area==null && name==null && departure==null && guide==null && visit==null &&
+                visitNotes==null)return null
             val linked=item.type!=ItemType.TRANSIT && item.type!=ItemType.TRANSPORT && entries.any{it.fromPlace!=null}
             val origin=previous?.takeIf{linked}
             val encoded=StationSources(entries,origin?.title?.trim(),origin?.let{it.city ?: city},
                 restored=source!=ParserType.ALONG.name,areaPoint=area,pendingName=name,
                 pendingCity=(item.city ?: city).takeIf{name!=null},departure=departure,guide=guide,
-                cloudVisit=visit,incomingReceipt=leg,
+                cloudVisit=visit,incomingReceipt=leg,onSite=visitNotes,
                 connectionClock=item.connectionClock?.takeIf{leg!=null && it.valid()}).stored()
             require(encoded.encodeToByteArray().size<=MAX_BYTES){"此站资料过大，请分开保存"}
             return encoded

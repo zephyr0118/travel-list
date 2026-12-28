@@ -118,6 +118,46 @@ def currency(value):
     return value if isinstance(value, str) and re.fullmatch(r"[A-Z]{3}", value) else None
 
 
+def visit_steps(raw):
+    """Small, text-only on-site suggestions. They cannot generate pins, walking
+    times, citations, reservations or additional stops in the day schedule.
+
+    Reject the whole sequence on a malformed middle step. Joining the sides of
+    a missing transfer can be more misleading than having no sequence at all.
+    """
+    if not isinstance(raw, list) or not 2 <= len(raw) <= 8:
+        return None
+    result = []
+    for step in raw:
+        if not isinstance(step, list) or len(step) != 2:
+            return None
+        pair = []
+        for s, limit in zip(step, (48, 120)):
+            if (not isinstance(s, str) or not s.strip() or len(s) > limit or
+                    clean(s, limit) != s.strip() or re.search(
+                        r"[\r\n\t\x7f-\x9f\u202a-\u202e\u2066-\u2069]|\d{1,2}[:：]\d{2}|"
+                        r"-?\d{1,3}\.\d{4,}\s*[,，/ ]\s*-?\d{1,3}\.\d{4,}", s)):
+                return None
+            pair.append(s.strip())
+        if pair[0] == pair[1] or (result and pair[0] == result[-1][0]):
+            return None
+        result.append(pair)
+    return result
+
+
+def keep_visit_steps(row, prior, town, old_town):
+    """A compact timing correction omits long text. Preserve only suggestions
+    from the same visit with the same gates and stay. Never copy a location."""
+    if (prior and "visitSteps" not in row and prior.get("visitSteps")
+            and row["type"] in ("SIGHTSEEING", "ACTIVITY")
+            and (prior.get("city") or old_town) == (row.get("city") or town)
+            and all(prior.get(k) == row.get(k) for k in (
+                "title", "type", "address", "entryName", "exitName", "durationMinutes", "notes"))):
+        steps = visit_steps(prior["visitSteps"])
+        if steps:
+            row["visitSteps"] = steps
+
+
 def item(raw, day, position):
     title = clean(raw.get("title") or raw.get("name"), 180)
     if not title:
@@ -146,6 +186,10 @@ def item(raw, day, position):
         r["currency"] = raw["currency"]
     if raw.get("approachMode") in ("walk", "drive", "bike", "transit", "taxi"):
         r["approachMode"] = raw["approachMode"]
+    if kind in ("SIGHTSEEING", "ACTIVITY"):
+        steps = visit_steps(raw.get("visitSteps"))
+        if steps:
+            r["visitSteps"] = steps
     return r
 
 
@@ -201,6 +245,7 @@ def protect(plan, base, messages, changes, protect_hotels=True):
         original = {i["id"]: i for i in old.get(idx, {}).get("items", []) if i.get("id")}
         for r in d["items"]:
             before = original.pop(r["id"], None)
+            keep_visit_steps(r, before, d.get("city"), old.get(idx, {}).get("city"))
             if not before:
                 changes.append(f"第{idx}天新增{r['title']}")
             elif r["title"] != before["title"] or r.get("startTime") != before.get("startTime"):

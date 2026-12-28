@@ -322,6 +322,7 @@ internal fun StructuredItinerary.selectCloudPlace(day:Int,slot:Int,choice:CloudP
         arrivalHint=null,approach=null,entranceNote=if(choice.access)choice.name else null,
         guidance=if(choice.access)row.guidance else emptyList(),
         siteGuide=if(choice.access)row.siteGuide else null,
+        onSite=null,
         evidence=(listOfNotNull(choice.evidence)+evidence).distinct())
     val next=(slot+1..items.lastIndex).firstOrNull{!items[it].alternative}
     if(next!=null && !row.alternative){
@@ -397,7 +398,8 @@ internal fun CloudResult.restoreEdited(edits:String?):CloudResult {
                     route.planDigest()==it
             }
             if(!item.alternative)previousId=sourceId.takeIf{visit!=null}
-            item.copy(atlasPoint=attached,departurePoint=departure,siteGuide=guide,pendingPlace=attached==null &&
+            val notes=prior?.onSite?.takeIf{sameVisit && it.matches(item.title,item.city ?: day.city,item.address,item.type)}
+            item.copy(atlasPoint=attached,departurePoint=departure,siteGuide=guide,onSite=notes,pendingPlace=attached==null &&
                 prior?.pendingPlace==true && prior.title==item.title,cloudVisit=visit,incomingReceipt=incoming,
                 connectionClock=prior?.connectionClock?.takeIf{incoming!=null},
                 confirmedTicket=sameVisit && sameClock && item.locked && prior?.locked==true && prior.confirmedTicket)

@@ -137,6 +137,26 @@ private fun JsonObject.beats(row:ParsedItem):List<Beat> {
     }
 }
 
+/** Suggestions are read independently of map receipts. Neither a coordinate
+ * in model output nor a name in this list can create a navigation target. */
+internal fun JsonObject.onSiteNotes(row:ParsedItem,town:String?):VisitNotes? {
+    if(row.alternative || row.type !in setOf(ItemType.SIGHTSEEING,ItemType.ACTIVITY))return null
+    fun plain(value:JsonElement?,limit:Int)=(value as? JsonPrimitive)?.takeIf{it.isString}
+        ?.content?.takeIf{it.isVisitText(limit)}
+    fun steps():List<VisitTip>{
+        val raw=this["visitSteps"] as? JsonArray ?: return emptyList()
+        if(raw.size !in 2..8)return emptyList()
+        return raw.map{part->
+            val pair=(part as? JsonArray)?.takeIf{it.size==2} ?: return emptyList()
+            VisitTip(plain(pair[0],48) ?: return emptyList(),plain(pair[1],120) ?: return emptyList())
+                .takeIf{it.valid()} ?: return emptyList()
+        }.takeUnless{it.zipWithNext().any{(a,b)->a.name==b.name}}.orEmpty()
+    }
+    return VisitNotes(row.title,row.city ?: town,row.address,plain(get("entryName"),120),
+        plain(get("exitName"),120),steps(),get("entryReference")==JsonPrimitive(true),
+        get("exitReference")==JsonPrimitive(true)).takeIf{it.valid()}
+}
+
 /** Ticket rows name the origin city. A train's displayed pin and outgoing
  * leg need its arrival receipt, never a fallback to the departure city. */
 private fun JsonObject.ticketPoints(row:ParsedItem,town:String?):Pair<AtlasPoint?,DeparturePoint?>{
@@ -224,10 +244,11 @@ private fun JsonObject.checkedDraft(travelV1:Boolean):StructuredItinerary{
                 if(anchor==null)null else if(point==null)"参考位置待核对" else anchor.anchorNote(),
                 source.cloudString("locationNote")?.cloudMessage(180)?.ifBlank{null}, item.entranceNote)
                 .distinct().joinToString("。").take(360).ifBlank{null}
-            val inside=(source["inside"] as? JsonObject)?.takeUnless{anchor!=null || stationMeeting || unresolved && point==null}
+            val canVisit=anchor==null && !stationMeeting && (!unresolved || point!=null)
+            val inside=(source["inside"] as? JsonObject)?.takeIf{canVisit}
             val guide=if(travelV1)inside?.operatorGuide(item,day.city) else null
             item.copy(atlasPoint=point,departurePoint=departure,pendingPlace=point==null && (unresolved || vehicle || anchor!=null),
-                entranceNote=note,siteGuide=guide,
+                entranceNote=note,siteGuide=guide,onSite=if(travelV1 && canVisit)source.onSiteNotes(item,day.city) else null,
                 cloudVisit=if(travelV1)source.visitStamp() else null,
                 incomingReceipt=route?.planDigest(),
                 connectionClock=clock,

@@ -61,6 +61,12 @@
 - `usage.dispatch` 是发布该稿时本版本的工具统计快照。`attempts[]` 按 `provider`、`endpoint`、`kind`、`outcome` 汇总 `attempts` 和 `units`。`decisions[]` 按供应商、端点与结果汇总次数 `n`，包括缓存和未发出的决策。`externalBalance=null` 表示无法从本服务推断账号余额。手动补查不会改写已发布的统计。
 - 可选 `usage.dispatch.edges[]` 以 `legId` 与 `mode` 关联最终站间查询。`tool` 记录是否进入工具，`memoized` 记录是否沿用任务内已有结果。仅在能准确归属时附带该段的 `attempts` 与 `decisions`。缺字段或缺记录表示未知，空数组表示该次观察没有相应记录。`edgesIncomplete=true` 提示明细被截断。尝试次数、资料服务有效返回、行程绑定和 Android 显示应分别判断。
 
+### 8.5.1 规划追问和景区游览
+
+- 等待补充的任务可以携带 `clarification`。其中 `questions` 有 1 至 6 个问题，包含 `title`、`kind`、`hint` 和至多 6 个 `options`。类型有 place、date、time、count、budget、one、many 和 text。可选的 `schedule` 是日期和安排组成的二元数组列表。旧任务仍能以文本补充。
+- 通过原补充接口一次提交 `text`，可同时发送整数 `answerTo` 指向所见版本。状态或版本已改变时返回 409 和 `question_changed`。仅在用户提交后继续规划。
+- 项目可附带 `visitSteps`，用于记录景区内按顺序游览的点位名称和看点。它们不创建新的日程站点，模型输出不能用作地图坐标、路网或实测耗时。
+
 ### 8.5 异步配图
 
 `POST /plans` 在 `search`、`routes` 同时为真时接受可选字段 `media`。省略时沿用旧版流程。`real` 只选实景，`illustrated` 在支持自动插画的部署上允许补充示意图。只有经用户授权、无私人资料的新计划才可申请后者。已有行程、基础版本、附件、笔记、修订与预览请求按 `real` 处理。已在成稿中的实景继续保存在对应条目，后续补图不改动正文、版本或地图摘要。

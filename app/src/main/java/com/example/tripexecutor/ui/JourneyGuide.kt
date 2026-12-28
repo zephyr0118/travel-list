@@ -102,7 +102,7 @@ internal fun VisitSource.dayHighlight(minutes: Int?): String = when (this) {
     else -> why
 }
 
-private fun VisitSource.landmarkFor(action: String): String? {
+internal fun VisitSource.landmarkFor(action: String): String? {
     val position = when (action) {
         first -> 0
         main -> 1

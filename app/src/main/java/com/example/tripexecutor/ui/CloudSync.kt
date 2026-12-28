@@ -15,7 +15,7 @@ internal fun CloudJob.withAction(name:String,text:String="",interrupt:Boolean=fa
         "undo"->canUndo
         "pause"->status=="queued" || !legacy && (status=="running" || interrupt && status=="pause_requested")
         "cancel"->(active || status=="partial") && status!="stopping"
-        "resume"->status=="paused" || !legacy && status in setOf("partial","waiting")
+        "resume"->status=="paused" || !legacy && status=="partial"
         "albumPause"->acceptsAlbum && albumRunning
         "albumResume"->acceptsAlbum && albumState=="paused"
         "albumCancel"->acceptsAlbum && (albumRunning || albumState=="paused")
@@ -25,6 +25,7 @@ internal fun CloudJob.withAction(name:String,text:String="",interrupt:Boolean=fa
     require(valid)
     val body=buildJsonObject{
         if(name=="supplement")put("text",text.trim())
+        if(name=="supplement" && status=="waiting" && clarification!=null)put("answerTo",version)
         if(name=="pause" && interrupt)put("interrupt",true)
         if(name in albumActions){
             put("version",version);put("digest",requireNotNull(brief).digest)

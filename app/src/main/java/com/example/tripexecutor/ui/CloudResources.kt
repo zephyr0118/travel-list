@@ -124,38 +124,45 @@ private suspend fun publicBytes(photo:OpenPhoto):ByteArray{
 
 internal data class CloudPhoto(val photo:OpenPhoto,val publicKeys:List<String>,
                               val stationKeys:List<String>,val title:String,val previews:List<String> = emptyList())
-internal data class SiteKey(val trip:String,val title:String,val lat:Double,val lon:Double)
+internal data class SiteKey(val trip:String,val title:String,val lat:Double,val lon:Double,val visit:String?=null)
 internal const val STEPS_HIGHLIGHT="避开已标出台阶，通行条件还需确认。"
 internal data class CloudWalk(val names:List<String>,val nodes:List<GeoPoint>,
     val legs:List<RouteResult?>,val reason:String,val source:String,
     val references:List<CloudSource> = emptyList(),val mobility:List<String?> = emptyList(),
-    val avoidsSteps:Boolean=false)
+    val avoidsSteps:Boolean=false,val roles:List<String> = emptyList(),
+    val access:List<VisitPin> = emptyList(),val amenities:List<VisitPin> = emptyList()){
+    val measured get()=legs.isNotEmpty() && legs.size==nodes.size-1 && legs.all{it!=null}
+    val circuit get()=measured && nodes.first()==nodes.last()
+}
 internal data class CloudStation(val name:String,val role:String,val link:String?,val source:String,
     val citations:List<CloudSource>,val route:CloudApproach?,val walk:CloudWalk?,
     val choices:List<CloudPlaceChoice>,val note:String,val kind:String?=null,val mobility:String?=null,
-    val departureAccess:List<CloudPlaceChoice> = emptyList())
+    val departureAccess:List<CloudPlaceChoice> = emptyList(),val visit:String?=null)
 internal data class ResourceBundle(val photos:List<CloudPhoto>,val lines:List<Pair<RoadKey,RouteResult>>,
     val walks:Map<SiteKey,CloudWalk>,val stations:Map<Pair<Int,Int>,CloudStation>,
     val segments:Map<String,SegmentLink> = emptyMap())
 
 internal fun JsonObject.insideWalk():CloudWalk? {
-    val sourced=cloudList("nodes").filterIsInstance<JsonObject>()
-    if(sourced.size !in 2..48)return null
+    val raw=cloudList("nodes")
+    if(raw.size !in 1..48 || cloudString("status") !in setOf("routed","suggested"))return null
+    val sourced=raw.map{it as? JsonObject ?: return null}
     val nodes=sourced.map{it.pointGeo() ?: return null}
     val names=sourced.map{it.cloudString("name")?.cloudMessage(65)?.ifBlank{null} ?: return null}
     val parts=cloudList("legs")
     val legs=nodes.zipWithNext().mapIndexed{i,(a,b)->
-        (parts.getOrNull(i) as? JsonObject)?.takeIf{it.cloudString("mode")=="walk"}
+        (parts.getOrNull(i) as? JsonObject)?.takeIf{cloudString("status")=="routed" &&
+            parts.size==nodes.size-1 && it.cloudString("mode")=="walk"}
             ?.routed(a,b)?.second
     }
     // A single missing link, schematic segment or contradictory step
     // marker invalidates an accessibility statement for the entire path.
-    val avoids=cloudString("status")=="routed" && legs.size==parts.size && legs.all{it!=null && !it.stairs} &&
+    val avoids=cloudString("status")=="routed" && legs.isNotEmpty() && legs.size==parts.size && legs.all{it!=null && !it.stairs} &&
         parts.all{part-> ((part as? JsonObject)?.get("avoidSteps") ?: get("avoidSteps"))==JsonPrimitive(true)} &&
         (!containsKey("avoidSteps") || get("avoidSteps")==JsonPrimitive(true))
     return CloudWalk(names,nodes,legs,cloudString("reason")?.cloudMessage(300).orEmpty(),
         sourced.firstOrNull()?.cloudString("source")?.cloudMessage().orEmpty(),
-        tourReferences(),sourced.map{it.wheelchairLabel()},avoids)
+        tourReferences(),sourced.map{it.wheelchairLabel()},avoids,
+        roles=sourced.map{it.cloudString("role").orEmpty()})
 }
 
 internal fun CloudResult.bundle(job:CloudJob,album:AlbumContent=AlbumContent()):ResourceBundle {
@@ -254,11 +261,11 @@ internal fun CloudResult.bundle(job:CloudJob,album:AlbumContent=AlbumContent()):
             }
             road?.takeUnless{it.approximate || it.proof!=null}?.let{lines.add(it.key to it.line)}
             val inside=row["inside"] as? JsonObject
-            val route=inside?.insideWalk()?.takeIf{walk->parsed.siteGuide==null ||
-                inside.cloudString("status")=="routed" && walk.legs.all{it!=null}}
-            if(route!=null && route.nodes.all{it.distanceTo(geo)<50_000}){
+            val route=if(parsed.type in setOf(ItemType.SIGHTSEEING,ItemType.ACTIVITY) && same)
+                destination.visitWalk(inside,parsed.siteGuide!=null) else null
+            if(route!=null){
                 job.resourceTrip?.let{trip->
-                    walks[SiteKey(trip,parsed.title,receipt.latitude,receipt.longitude)]=route
+                    walks[SiteKey(trip,parsed.title,receipt.latitude,receipt.longitude,parsed.cloudVisit)]=route
                 }
             }
             stations[checked.dayIndex to i]=initial.copy(role=point.cloudString("role").orEmpty(),
@@ -266,7 +273,7 @@ internal fun CloudResult.bundle(job:CloudJob,album:AlbumContent=AlbumContent()):
                 mobility=point.wheelchairLabel(),
                 link=point.cloudString("url")?.takeIf{publicSourceHost(it)!=null},
                 source=point.cloudString("source")?.cloudMessage().orEmpty(),route=road,
-                walk=route?.takeIf{it.nodes.all{node->node.distanceTo(geo)<50_000}})
+                walk=route,visit=parsed.cloudVisit)
             val city=(parsed.city ?: checked.city)?.trim()?.removeSuffix("市").orEmpty()
             val name=parsed.title.trim()
             val lookup=if(!job.sensitive && isPublicPlace(city,name) && parsed.type==ItemType.SIGHTSEEING)
@@ -360,15 +367,20 @@ internal class CloudResources(private val vm:MainViewModel,
         albums.remove(key)?.let(PublicData::closeStationAlbum)
     }
     fun site(trip:String,s:ItemEntity):CloudWalk?{
-        val key=SiteKey(trip,s.routeTitle(),s.latitude ?: return null,s.longitude ?: return null)
-        return vm.cloud.history.asSequence().filter{it.resourceTrip==trip}.sortedByDescending{it.updated}
+        if(s.type !in setOf(ItemType.SIGHTSEEING,ItemType.ACTIVITY) || s.datum!="WGS84")return null
+        val key=SiteKey(trip,s.routeTitle(),s.latitude ?: return null,s.longitude ?: return null,
+            s.stationSources()?.cloudVisit)
+        return vm.cloud.history.asSequence().filter{it.resourceTrip==trip &&
+            binding[it.key]?.startsWith(it.resultKey+"-")==true}.sortedByDescending{it.updated}
             .firstNotNullOfOrNull{walks[it.key]?.get(key)}
     }
     fun station(job:CloudJob,book:Book,row:ItemEntity):CloudStation?{
         if(binding[job.key]?.startsWith(job.resultKey+"-")!=true)return null
         val day=book.day(row.dayId)?.dayIndex ?: return null
         val index=row.id.substringAfterLast('-').toIntOrNull() ?: return null
-        return stations[job.key]?.get(day to index)?.takeIf{it.name==row.title}
+        val station=stations[job.key]?.get(day to index)?.takeIf{it.name==row.title} ?: return null
+        return if(station.walk!=null && station.visit!=row.stationSources()?.cloudVisit)
+            station.copy(walk=null) else station
     }
     // Only an exact adjacent visit pair can consume a receipt. Map gestures,
     // opening details and returning to the app perform no network lookups.
@@ -641,7 +653,7 @@ internal val CloudJob.pictureScope get()=search && !legacy && (approved || accep
     if(current>=0)PhotoViewer(photos,current){selected=null}
 }
 
-@Composable internal fun CloudSiteWalk(vm:MainViewModel,b:Book,s:ItemEntity,previewing:Boolean=false){
+@Composable internal fun CloudSiteWalk(vm:MainViewModel,b:Book,s:ItemEntity,previewing:Boolean=false,hasPanel:Boolean=false){
     val walk=vm.cloud.resources.site(b.trip.id,s)
     val guide=remember(s.travelEvidence,s.title,s.city,s.type){s.operatorGuide()}
     val leg=vm.cloud.resources.adoptedApproach(b,s)
@@ -665,8 +677,8 @@ internal val CloudJob.pictureScope get()=search && !legacy && (approved || accep
         Menu("从上一站抵达","查看站间交通"){transport=true}
     }
     if(transport && from!=null && segment!=null)LegPanel(vm,b,from,s){transport=false}
-    if(walk!=null)CloudPathCard(walk,previewing,guide?.url)
-    if(guide!=null)OperatorSequence(vm,guide,walk)
+    if(walk!=null && (!hasPanel || previewing))CloudPathCard(walk,previewing,guide?.url)
+    if(guide!=null && !hasPanel)OperatorSequence(vm,guide,walk)
 }
 
 @Composable private fun OperatorSequence(vm:MainViewModel,guide:SiteGuide,walk:CloudWalk?){
@@ -707,6 +719,10 @@ internal val CloudJob.pictureScope get()=search && !legacy && (approved || accep
 }
 
 @Composable internal fun CloudStationDetails(vm:MainViewModel,job:CloudJob,book:Book,row:ItemEntity){
+    currentVisit(vm,book,row,job)?.let { site ->
+        VisitEntrance(row,site,compact=true,pictures=listOfNotNull(
+            vm.cloud.resources.preview(job,row,row.city ?: book.day(row.dayId)?.primaryCity)))
+    }
     val receipt=vm.cloud.resources.station(job,book,row)
     val evidence=remember(row.travelEvidence){row.stationSources()?.entries.orEmpty()}
     val guide=remember(row.travelEvidence,row.title,row.city,row.type){row.operatorGuide()}
@@ -749,7 +765,7 @@ internal val CloudJob.pictureScope get()=search && !legacy && (approved || accep
         platforms.size.takeIf{it>0}?.let{it.toString()+" 处上车站台待核对"},
         if(transfers.isNotEmpty())"站内换乘" else null,
         mobility ?: if(access.isNotEmpty())"上车点入口说明" else null,
-        walk?.let{"园内 "+it.names.size+" 站"},
+        walk?.let{if(it.measured)"园内 "+it.names.size+" 站" else it.names.size.toString()+" 个位置"},
         guide?.let{"导览 "+it.steps.size+" 站"},
         if(links.isNotEmpty())links.size.toString()+" 条资料" else null,
         routes?.let{if(expanded)"站间接驳" else if(expired)"路程已过期" else null},
@@ -892,14 +908,16 @@ internal val CloudJob.pictureScope get()=search && !legacy && (approved || accep
 }
 
 @Composable private fun CloudPathCard(walk:CloudWalk,previewing:Boolean=false,sequenceUrl:String?=null){
+    if(walk.nodes.isEmpty())return // Verified facilities may exist independently of a walking route.
     var selected by rememberSaveable(walk){mutableIntStateOf(0)}
     val context=LocalContext.current
     val onTrail=walk.names.any{"绿道" in it}
-    val loop=walk.nodes.firstOrNull()==walk.nodes.lastOrNull()
-    val measured=walk.legs.all{it!=null}
+    val loop=walk.circuit
+    val measured=walk.measured
     Column(Modifier.fillMaxWidth().testTag("cloud:inside")){
         Head(when{
             previewing->"园内全景参考 · 原计划"
+            !measured->"景点位置"
             onTrail->"绿道步行路线"
             loop->"往返步行路线"
             else->"园内怎么走"
@@ -911,9 +929,12 @@ internal val CloudJob.pictureScope get()=search && !legacy && (approved || accep
             Caption(path+" · "+walk.legs.sumOf{it?.distanceMeters ?: 0}+" 米，步行约 "+
                 walk.legs.sumOf{it?.durationMinutes ?: 0}+" 分钟")
             if(walk.avoidsSteps)Caption(STEPS_HIGHLIGHT,Blue)
-        }else Caption("实线是已连通步道，虚线仅示意方向")
+        }else Caption("仅标出已核实的位置，实际走法请看现场指引。")
         Gap(10)
-        CloudPathSketch(walk,selected)
+        val map=remember(walk){walk.routeMap()}
+        var open by rememberSaveable(walk) { mutableStateOf(false) }
+        VisitMapPreview(map,selected){open=true}
+        if(open)FullVisitMap(if(measured)"园内怎么走" else "景点位置",map,selected,{selected=it}){open=false}
         Strip {
             walk.names.forEachIndexed{i,name->Action((i+1).toString()+" "+name,filled=selected==i){selected=i}}
         }
@@ -922,7 +943,7 @@ internal val CloudJob.pictureScope get()=search && !legacy && (approved || accep
         if(next!=null && walk.legs.size>1){
             Caption("下一段 · 约 "+next.distanceMeters+" 米，步行约 "+next.durationMinutes+" 分钟"+
                 if(next.stairs)"，有台阶" else "")
-        }else if(next==null && selected<walk.legs.size)Caption("下一段未核实步道，请按景区指示通行。")
+        }else if(next==null && selected<walk.legs.size && walk.legs.any{it!=null})Caption("下一段未核实步道，请按景区指示通行。")
         else if(next?.stairs==true)Caption("这段步道有台阶。")
         if(walk.source.isNotBlank())Caption(walk.source)
         walk.references.filter{it.url!=sequenceUrl}.forEach{ref->

@@ -57,6 +57,7 @@ data class ParsedItem(
     @kotlinx.serialization.Transient val pendingPlace:Boolean = false,
     @kotlinx.serialization.Transient internal val departurePoint:DeparturePoint? = null,
     @kotlinx.serialization.Transient internal val siteGuide:SiteGuide? = null,
+    @kotlinx.serialization.Transient internal val onSite:VisitNotes? = null,
     // Opaque visit and route receipts come only from the checked cloud response.
     // They cannot grant access to another trip or supply coordinates themselves.
     @kotlinx.serialization.Transient internal val cloudVisit:String? = null,

@@ -51,7 +51,8 @@ private val processEpoch=UUID.randomUUID().toString().take(8)
     val userCopy:Boolean=false,val autoChecked:String?=null,val heldSupplement:String="",
     val traces:List<CloudTrace> = emptyList(),val sessionTrip:String?=trip,
     val allowArt:Boolean=false,val albumState:String="",val albumSerial:Long=0,
-    val albumSaved:Long=0,val albumFailures:Int=0
+    val albumSaved:Long=0,val albumFailures:Int=0,
+    val clarification:PlanningQuestions?=null
 ) {
     val accepted get()=remote!=null
     val pendingAppend get()=appendTo?.takeIf{imported && trip==null && adopted==null}
@@ -202,7 +203,7 @@ internal fun CloudJob.advanceCloud(packet:JsonObject, eventPage:Boolean=false,
         val seq=row.cloudLong("seq")?.takeIf{it>cursor} ?: return@mapNotNull null
         val type=row.cloudString("type").orEmpty()
         if("reasoning" in type || type=="text_delta")return@mapNotNull null
-        val label=row.cloudString("message")?.cloudMessage().orEmpty().ifBlank {
+        val label=(if(type=="waiting")"待补充行程要求" else row.cloudString("message")?.cloudMessage()).orEmpty().ifBlank {
             if(legacy && "web_search" in type)"正在核对公开资料" else ""
         }
         if(label.isBlank())return@mapNotNull null
@@ -222,8 +223,9 @@ internal fun CloudJob.advanceCloud(packet:JsonObject, eventPage:Boolean=false,
         albumSerial=serial?.takeIf{album!=null} ?: if(keep)albumSerial else 0,
         albumSaved=if(keep)albumSaved else 0,albumFailures=if(keep)albumFailures else 0,
         stage=packet.cloudString("stage").orEmpty().take(80),
-        progress=packet.cloudString("progress")?.cloudMessage().orEmpty(),
-        error=packet.cloudString("error")?.cloudMessage().orEmpty(),
+        progress=packet.cloudString("progress")?.cloudMessage(if(nextStatus=="waiting")480 else 300).orEmpty(),
+        clarification=if(nextStatus=="waiting")packet.readQuestions() else null,
+        error=packet.cloudString("error")?.takeUnless{it=="clarify"}?.cloudMessage().orEmpty(),
         inFlight=packet.cloudBool("inflight") ?: false,hasResult=result,
         partialStamp=packet.cloudString("resultDigest")?.takeIf{it.matches(Regex("[a-f0-9]{64}"))}?.take(16).orEmpty(),
         unread=unread || unreadEvent,failures=0,retryAt=0L,failure="",requiresAction=false)

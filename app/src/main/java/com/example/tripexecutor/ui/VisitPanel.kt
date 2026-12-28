@@ -1,0 +1,404 @@
+package com.example.tripexecutor.ui
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.*
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.*
+import com.example.tripexecutor.data.*
+import com.example.tripexecutor.domain.*
+
+@Composable internal fun currentVisit(
+    vm: MainViewModel, b: Book, item: ItemEntity, job: CloudJob? = null, dayPanel:Boolean=false,
+): SiteReading? {
+    if (!remember(item) { item.visitable() }) return null
+    val city = item.city ?: b.day(item.dayId)?.primaryCity
+    val index = visitorIndex()
+    val walk = if (job == null) vm.cloud.resources.site(b.trip.id,item)
+        else vm.cloud.resources.station(job,b,item)?.walk
+    return remember(item,city,index,walk,b,dayPanel) {
+        val sub=if (walk==null && index!=null && (' ' in item.title || '·' in item.title))
+            item.dayId?.let { index.subTour(item,city,b.on(it)) } else null
+        sub ?: item.siteReading(city,index,walk)?.takeIf {
+            it.choices.isNotEmpty() || it.walk != null || it.doors != null || it.intro != null ||
+                it.notes!=null || dayPanel && it.venue!=null
+        }
+    }
+}
+
+private class VisitPage(val row: ItemEntity, val reading: SiteReading,
+    val pictures:@Composable ()->List<Photo>) {
+    val title get()=reading.parentName ?: row.title
+}
+
+@Composable private fun VisitLink(
+    tag: String, title: String, hint: String, compact: Boolean = false, show: () -> Unit,
+) {
+    Row(Modifier.fillMaxWidth().clip(Curve).testTag(tag)
+        .clickable(role=Role.Button,onClick=show).heightIn(min=48.dp)
+        .padding(vertical=if (compact) 4.dp else 11.dp),verticalAlignment=Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title,fontWeight=FontWeight.SemiBold,color=if(compact) journeyBlue else coal,
+                fontSize=if(compact) 15.sp else 17.sp,lineHeight=23.sp)
+            if (hint.isNotBlank()) {
+                Gap(3)
+                Text(hint,color=muted,fontSize=14.sp,lineHeight=21.sp,
+                    maxLines=if (compact) 1 else 2,overflow=TextOverflow.Ellipsis)
+            }
+        }
+        Space(6)
+        Icon(Icons.Outlined.ChevronRight,null,Modifier.size(20.dp),tint=muted)
+    }
+}
+
+@Composable internal fun DayVisits(vm: MainViewModel, job: CloudJob, b: Book, rows: List<ItemEntity>) {
+    val pages = mutableListOf<VisitPage>()
+    val grouped = mutableSetOf<String>()
+    for (row in rows) key(row.id) {
+        if (row.id !in grouped) currentVisit(vm,b,row,job,dayPanel=true)?.let {
+            val group=it.scheduledIds
+            pages += VisitPage(row,it) {
+                val images=mutableListOf<Photo>()
+                for(place in if(group.isEmpty())listOf(row) else rows.filter{p->p.id in group})key(place.id){
+                    vm.cloud.resources.preview(job,place,place.city ?: b.day(place.dayId)?.primaryCity)
+                        ?.takeIf{photo->photo.specific || photo.uri.isIllustration()}?.let(images::add)
+                }
+                images.distinctBy{photo->photo.uri}
+            }
+            grouped.addAll(it.scheduledIds)
+        }
+    }
+    if (pages.isEmpty()) return
+    var open by rememberSaveable(job.resultKey,rows.first().dayId) { mutableStateOf(false) }
+    val first=pages.first()
+    val at=first.reading.headline
+    val hint=if (at.isBlank()) pages.joinToString(" · ") { it.title }
+        else first.title+" · "+at
+    val title=if (pages.all { it.reading.choices.isEmpty() && it.reading.notes==null }) "景点位置" else "逐站怎么玩"
+    VisitLink("visit:day",if(pages.size==1) title else title+"  ·  "+pages.size+" 处",hint) { open=true }
+    if (open) VisitPanel(pages) { open=false }
+}
+
+@Composable internal fun VisitEntrance(s: ItemEntity, visit: SiteReading, compact: Boolean = false,
+    pictures:List<Photo> = emptyList()) {
+    var open by rememberSaveable(s.id,s.title) { mutableStateOf(false) }
+    val map = visit.walk!=null || visit.reference?.steps.orEmpty().any { it.point!=null }
+    val title = when {
+        visit.parentName!=null -> visit.parentName+" · 景点地图"
+        visit.choices.isEmpty() && map -> "景点地图"
+        visit.choices.isEmpty() && visit.venue!=null -> "现场安排与位置"
+        visit.choices.isEmpty() -> "现场安排"
+        map -> "怎么玩 · 景点地图"
+        else -> "怎么玩"
+    }
+    val hint = visit.headline.ifEmpty { visit.doors ?: visit.walk?.names?.joinToString(" · ") ?: visit.intro.orEmpty() }
+    if(compact)VisitLink("visit:link-"+s.id,title,hint,true) { open=true }
+    else {
+        val preview=remember(visit,pictures.isEmpty()) { if(pictures.isEmpty()) visit.locationMap() else null }
+        Gap(14)
+        if(preview!=null){
+            VisitMapPreview(preview,visit.focus,tag="visit:overview-"+s.id) { open=true }
+            Gap(6)
+        }
+        Row(Modifier.fillMaxWidth().testTag("visit:link-"+s.id).clip(Curve)
+            .background(chalk).clickable(role=Role.Button){open=true}.padding(horizontal=12.dp,vertical=13.dp),
+            verticalAlignment=Alignment.CenterVertically){
+            Icon(if(map)Icons.Outlined.Map else Icons.Outlined.Route,null,
+                Modifier.size(38.dp).background(paper,CircleShape).padding(8.dp),tint=journeyBlue)
+            Space(10)
+            Column(Modifier.weight(1f)){
+                Text(title,fontSize=16.sp,fontWeight=FontWeight.SemiBold,lineHeight=22.sp,color=coal)
+                if(hint.isNotBlank()){
+                    Gap(3)
+                    Text(hint,color=muted,fontSize=13.sp,lineHeight=19.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                }
+            }
+            Icon(Icons.Outlined.ChevronRight,null,Modifier.size(18.dp),tint=muted)
+        }
+    }
+    if (open) VisitPanel(listOf(VisitPage(s,visit){pictures})) { open=false }
+}
+
+@Composable private fun VisitPanel(pages: List<VisitPage>, close: () -> Unit) {
+    var focus by rememberSaveable { mutableStateOf(pages.first().row.id) }
+    val index = pages.indexOfFirst { it.row.id==focus }.coerceAtLeast(0)
+    val page = pages[index]
+    val many = pages.size>1
+    AiSheet(onDismissRequest=close,modifier=Modifier.testTag("visit:sheet"),title={
+        Text(if (many) "逐站怎么玩" else page.title, fontSize=21.sp,lineHeight=28.sp,
+            fontWeight=FontWeight.Bold,color=coal,maxLines=2,overflow=TextOverflow.Ellipsis)
+    },text={
+        Column(Modifier.fillMaxWidth()) {
+            if (many) {
+                val rail=rememberLazyListState()
+                LaunchedEffect(index) {
+                    if (rail.layoutInfo.visibleItemsInfo.none { it.index==index && it.offset>=0 &&
+                            it.offset+it.size<=rail.layoutInfo.viewportEndOffset }) rail.scrollToItem(index)
+                }
+                LazyRow(Modifier.fillMaxWidth().testTag("visit:sites").selectableGroup(),state=rail,
+                    horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    itemsIndexed(pages,key={ _,p -> p.row.id }) { i,p ->
+                        AiTab(p.title,i==index,Modifier.testTag("visit:site-$i").widthIn(max=280.dp)) {
+                            focus=p.row.id
+                        }
+                    }
+                }
+                Gap(7)
+            }
+            key(page.row.id) { VisitBody(page) }
+        }
+    })
+}
+
+private enum class Layer(val title: String) { PLAN("看点"), PATH("步道"), SERVICE("服务点") }
+
+@Composable private fun VisitPhotos(images:List<Photo>) {
+    if(images.isEmpty())return
+    var focus by rememberSaveable{mutableStateOf<String?>(null)}
+    val index=images.indexOfFirst{it.uri==focus}
+    if(index>=0)PhotoViewer(images,index,onPage={focus=it.uri}){focus=null}
+    BoxWithConstraints(Modifier.fillMaxWidth().testTag("visit:photos")){
+        val room=maxWidth
+        val height=(room*.45f).coerceIn(118.dp,174.dp)
+        LazyRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(7.dp)){
+            itemsIndexed(images,key={_,photo->photo.uri}){i,p->
+                val ratio=if(p.width>0 && p.height>0)p.width.toFloat()/p.height else 1.42f
+                val crop=p.shareCredit!=null || p.uri.isIllustration() || p.uri.startsWith("asset://")
+                val w=if(images.size==1 && crop && ratio>1.15f)room
+                    else (height*ratio).coerceAtMost(if(images.size==1)room else room*.83f)
+                val h=if(crop)height else (w/ratio).coerceAtMost(height)
+                Box(Modifier.clip(Curve).testTag("visit:photo-$i").clickable(role=Role.Button,
+                    onClickLabel="查看大图与来源"){focus=p.uri}){
+                    RealImage(p.uri,p.label,Modifier.size(w,h),large=true,
+                        scale=if(crop)ContentScale.Crop else ContentScale.Fit)
+                }
+            }
+        }
+    }
+    Gap(12)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable private fun VisitFacts(page:VisitPage,count:Int) {
+    val row=page.row
+    val group=page.reading.scheduledIds.size>1
+    val time=if(group)page.reading.choices.firstOrNull()?.time else row.startLocalTime
+    FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp),
+        verticalArrangement=Arrangement.spacedBy(5.dp)){
+        if(count>0)Badge("$count 处看点",journeyBlue,journeyBlue.copy(.09f))
+        if(!time.isNullOrBlank())Badge(time.take(5)+if(group)" 开始" else " 抵达",muted,chalk)
+        if(!group)row.durationMinutes?.takeIf{it>0}?.let{Badge(roadMinutes(it.toLong()),muted,chalk)}
+    }
+    Gap(9)
+}
+
+@Composable private fun VisitBody(page: VisitPage) {
+    val s=page.row
+    val v=page.reading
+    val ctx=LocalContext.current
+    val optional=v.choices.any { it.optional } && v.choices.any { !it.optional }
+    var shorter by rememberSaveable { mutableStateOf(false) }
+    val brief=optional && shorter
+    val order=remember(v,brief) { v.choices.filterNot { brief && it.optional } }
+    val plan=remember(v,brief) { v.locationMap(brief) }
+    val path=remember(v,plan) { v.walk?.takeIf { it.measured && plan?.measured!=true }?.routeMap(v.reference?.map) }
+    val services=remember(v) { v.services() }
+    val maps=listOfNotNull(plan?.let { Layer.PLAN to it },path?.let { Layer.PATH to it },
+        services?.let { Layer.SERVICE to it })
+    var layer by rememberSaveable { mutableStateOf(Layer.PLAN) }
+    var chosen by rememberSaveable { mutableIntStateOf(v.focus.coerceAtLeast(0)) }
+    var full by rememberSaveable { mutableStateOf(false) }
+    val current=maps.firstOrNull { it.first==layer } ?: maps.firstOrNull()
+    val data=current?.second
+    val showingPlan=current==null || current.first==Layer.PLAN || plan==null
+    val scroll=rememberScrollState()
+    Column(Modifier.fillMaxWidth().testTag("visit:body").verticalScroll(scroll)) {
+        VisitFacts(page,order.size)
+        v.intro?.let { ArticleParagraph(it,s.id+"-visit-intro",3); Gap(6) }
+        if (v.doors!=null) {
+            Row(verticalAlignment=Alignment.CenterVertically){
+                Icon(Icons.Outlined.Place,null,Modifier.size(16.dp),tint=muted)
+                Space(5)
+                Text(v.doors,color=muted,fontSize=14.sp,lineHeight=21.sp)
+            }
+            Gap(7)
+        }
+        VisitPhotos(page.pictures())
+        if (data!=null) {
+            if (maps.size>1) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup(),
+                    horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                    for ((mode,_) in maps) {
+                        AiTab(mode.title,current.first==mode,Modifier.testTag("visit:layer-"+mode.name)) {
+                            layer=mode
+                            chosen=0
+                        }
+                    }
+                }
+            } else Gap(3)
+            VisitMapPreview(data,chosen) { full=true }
+            Gap(6)
+            Caption(when {
+                data.facilities -> "服务点位置 · 开放情况以现场为准"
+                data.venueOnly -> "仅标出行程位置 · 请现场核对入口"
+                data.measured -> "已核步道 · "+data.estimate+"，不含游览"
+                else -> "点开查看位置 · 请按现场标识通行"
+            })
+            if (full) FullVisitMap(page.title,data,chosen,{chosen=it}) { full=false }
+            Gap(5)
+        }
+        if (current!=null && current.first!=Layer.PLAN && data!=null) {
+            Gap(12)
+            Head(if (data.measured) "步道分段" else "服务点位置",17)
+            Gap(2)
+            data.markers.forEachIndexed { i,pin ->
+                VisitStep(VisitRead(pin.name,pin.detail),i,{
+                    chosen=i
+                    full=true
+                },"node",numbered=pin.number!=null)
+            }
+        }
+        if (showingPlan && order.isNotEmpty()) {
+            Gap(8)
+            AiFrame(Modifier.testTag("visit:order")){
+            Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {
+                Text(v.label,Modifier.weight(1f),color=coal,fontSize=17.sp,lineHeight=24.sp,
+                    fontWeight=FontWeight.SemiBold)
+                if (optional) {
+                    Space(6)
+                    Text(if (brief) "全部看点" else "只看重点",Modifier.testTag("visit:short")
+                        .clickable(role=Role.Button) { shorter=!shorter; layer=Layer.PLAN; chosen=0 }
+                        .heightIn(min=48.dp).padding(vertical=13.dp),color=journeyBlue,fontSize=14.sp,lineHeight=21.sp)
+                }
+            }
+            order.forEachIndexed { index, step ->
+                val marker = plan?.markers?.indexOfFirst { it.number==index+1 } ?: -1
+                VisitStep(step,index,if (marker<0) null else ({
+                    layer=Layer.PLAN
+                    chosen=marker
+                    full=true
+                }),last=index==order.lastIndex,active=marker>=0 && marker==chosen)
+            }
+            }
+        }
+        if (showingPlan && v.shorter!=null) {
+            Gap(14)
+            Row(Modifier.fillMaxWidth().clip(Curve).background(chalk).padding(13.dp)){
+                Icon(Icons.Outlined.Schedule,null,Modifier.padding(top=2.dp).size(18.dp),tint=muted)
+                Space(9)
+                Column{
+                    Text("时间紧的话",fontWeight=FontWeight.Medium,color=coal,fontSize=15.sp)
+                    Gap(4)
+                    Text(v.shorter,fontSize=14.sp,lineHeight=22.sp,color=muted)
+                }
+            }
+        }
+        if (showingPlan && v.sourceSteps.isNotEmpty()) {
+            var more by rememberSaveable { mutableStateOf(false) }
+            Menu("更多看点",if(more) "收起" else v.sourceSteps.take(3).joinToString(" · ") { it.name }) { more=!more }
+            if (more) v.sourceSteps.forEachIndexed { i,step ->
+                val known=v.reference?.steps?.singleOrNull { it.name==step.name }
+                val marker=plan?.markers?.indexOfFirst { it.name==step.name || known?.named(it.name)==true } ?: -1
+                VisitStep(step,i,if (marker<0) null else ({
+                    layer=Layer.PLAN
+                    chosen=marker
+                    full=true
+                }),"extra",numbered=false)
+            }
+        }
+        val walk=v.walk
+        if (walk!=null) {
+            val notices=buildList {
+                if (walk.avoidsSteps) add(STEPS_HIGHLIGHT)
+                if (walk.reason.isNotBlank()) add(walk.reason)
+                walk.mobility.forEachIndexed { i,info ->
+                    if (info!=null) add(walk.names[i]+" · "+info+"。"+POINT_ACCESS_NOTE)
+                }
+            }
+            if (notices.isNotEmpty()) {
+                Gap(12)
+                ArticleParagraph(notices.distinct().joinToString("\n"),s.id+"-access",3)
+            }
+        }
+        if (showingPlan && !v.notes.isNullOrBlank() && v.notes!=v.intro && v.notes!=v.headline) {
+            Gap(14)
+            Head(if (order.isEmpty()) "现场安排" else "原行程备注",16)
+            Gap(4)
+            ArticleParagraph(v.notes,s.id+"-visit",if(order.isEmpty()) 8 else 3)
+        }
+        Gap(8)
+        v.guide?.let { guide ->
+            if (guide.reason.isNotBlank() && guide.reason!=walk?.reason) Caption(guide.reason)
+            val source=guide.source.takeUnless { it.isBlank() || it.contains("OpenStreetMap",true) }
+                ?: publicSourceHost(guide.url).orEmpty()
+            Menu("查看导览原文",source+(guide.reviewed?.let { " · $it 核对" }.orEmpty())) { ctx.openSource(guide.url) }
+        }
+        val ref=v.reference
+        if (ref!=null && ref.url!=v.guide?.url) Menu("景点介绍",ref.source) { ctx.openSource(ref.url) }
+        ref?.mapUrl?.takeUnless { it==ref.url || it==v.guide?.url }?.let { url ->
+            Menu("查看导览图",ref.source) { ctx.openSource(url) }
+        }
+        walk?.references?.filter { it.url !in listOf(ref?.url,ref?.mapUrl,v.guide?.url) }?.forEach { link ->
+            Menu(link.title,publicSourceHost(link.url).orEmpty()) { ctx.openSource(link.url) }
+        }
+        Gap(8)
+    }
+}
+
+@Composable private fun VisitStep(step: VisitRead,index: Int,open: (() -> Unit)?,tag: String="step",
+    numbered:Boolean=true,last:Boolean=true,active:Boolean=false) {
+    val scale = LocalDensity.current.fontScale
+    val size=(25f*scale.coerceIn(1f,1.5f)).dp
+    val link=if (open==null) Modifier else Modifier.clickable(role=Role.Button,
+        onClickLabel="在地图上查看"+step.name,onClick=open)
+    val stroke=hairline
+    Row(Modifier.fillMaxWidth().testTag("visit:$tag-$index").drawBehind{
+        if(numbered && tag=="step"){
+            val x=size.toPx()/2
+            if(index>0)drawLine(stroke,Offset(x,0f),Offset(x,6.dp.toPx()),1.dp.toPx())
+            if(!last)drawLine(stroke,Offset(x,size.toPx()+12.dp.toPx()),Offset(x,this.size.height),1.dp.toPx())
+        }
+    }.clip(Curve).then(link)
+        .heightIn(min=48.dp).padding(vertical=9.dp)) {
+        if (numbered) {
+            Box(Modifier.size(size).background(if(active)journeyBlue else chalk,CircleShape),contentAlignment=Alignment.Center) {
+                Text((index+1).toString(),color=if(active)paper else coal,fontSize=(13f*scale.coerceAtMost(1.5f)/scale).sp,
+                    fontWeight=FontWeight.SemiBold,maxLines=1)
+            }
+            Space(10)
+        }
+        Column(Modifier.weight(1f)) {
+            val prefix=step.time?.let { "$it  " }.orEmpty()
+            Text(prefix+step.name, fontSize=16.sp,lineHeight=24.sp,
+                fontWeight=FontWeight.SemiBold,color=coal)
+            if (step.detail.isNotBlank() || step.optional) {
+                Gap(3)
+                val note=if (step.optional && !step.detail.startsWith("时间够再去"))
+                    listOf("时间够再去",step.detail).filter(String::isNotBlank).joinToString(" · ") else step.detail
+                Text(note,fontSize=15.sp,lineHeight=23.sp,color=muted)
+            }
+        }
+        if (open!=null) {
+            Space(8)
+            Icon(Icons.Outlined.Place,null,Modifier.padding(top=3.dp).size(18.dp),tint=journeyBlue)
+        }
+    }
+}

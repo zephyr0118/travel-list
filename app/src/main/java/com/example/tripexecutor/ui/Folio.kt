@@ -178,6 +178,7 @@ internal fun ItemEntity.galleryRevision(trip: TripEntity, cityHint: String?, pen
  }
  val sourceGuide = remember(s, city, local) { if (pending) null else s.readingSource(city) ?: local?.walkSuggestion() }
  val recorded = remember(s, v) { s.beats(v) }
+ val site = currentVisit(vm,b,s)
  // Keep the traveller's recorded steps. A published sequence takes precedence
  // over a second automatically inferred itinerary for the same stop.
  val published = remember(s) { s.operatorGuide() != null }
@@ -257,12 +258,13 @@ internal fun ItemEntity.galleryRevision(trip: TripEntity, cityHint: String?, pen
  val why = sourceGuide?.why ?: local?.why
  val gate = s.entranceNote?.takeIf { it.isNotBlank() } ?: sourceGuide?.entranceByName()
  val warning = sourceGuide?.bookingWindow(s, b.day(s.dayId))?.monday == true
- val introduction = remember(lead, why, gate) {
-    val first = lead?.takeIf { it.length > 13 } ?: why ?: lead
+ val summary=site?.reference?.summary?.takeIf { site.parentName==null && site.intro==it &&
+     s.isAiSuggestion() && v==null && s.editedSteps==null }
+ val introduction = remember(lead, why, gate, summary) {
+    val first = summary ?: lead?.takeIf { it.length > 13 } ?: why ?: lead
     val entry = gate?.takeUnless {
         val short = it.removePrefix(city.orEmpty()).removePrefix(s.title)
-        first.orEmpty().contains(it) || lead.orEmpty().contains(it) ||
-            short.length >= 2 && (lead.orEmpty().contains(short) || first.orEmpty().contains(short))
+        first.orEmpty().contains(it) || short.length >= 2 && first.orEmpty().contains(short)
     }
     listOfNotNull(first, lead?.takeIf { it != first && it.length <= 13 },
         entry?.let { "入口 · $it" }).distinct().joinToString("  ")
@@ -278,6 +280,7 @@ internal fun ItemEntity.galleryRevision(trip: TripEntity, cityHint: String?, pen
     GalleryRail(listOf(illustration)){zoomUri=it.uri}
  }
  if (!warning) PalaceBooking(vm, sourceGuide, s, b.day(s.dayId))
+ if (site!=null) VisitEntrance(s,site,pictures=photos.ifEmpty { listOfNotNull(illustration) })
  if (why != null && !introduction.contains(why)) GuideAside(why, s.id)
  if (local != null && sourceGuide == null) {
     Gap(8)
@@ -285,7 +288,7 @@ internal fun ItemEntity.galleryRevision(trip: TripEntity, cityHint: String?, pen
  }
  if (trail.isNotEmpty()) GuideTrail(s, trail)
  GuideRoute(vm, b, s, timedGuide, beats, recorded.isEmpty(), preview, onPreview) { editing = it }
- CloudSiteWalk(vm, b, s, previewing = preview != 0)
+ CloudSiteWalk(vm, b, s, previewing = preview != 0, hasPanel = site!=null)
  GuideReminders(vm, b, s, sourceGuide, showMap)
  // The local street and walk indexes resolve asynchronously. Inserting a
  // late map above the entrance would push it out of view on dialog return.

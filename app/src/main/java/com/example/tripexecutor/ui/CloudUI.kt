@@ -459,6 +459,7 @@ internal fun CloudJob.completedInterval():String?{
                 job.failure.isNotBlank()->job.failure
                 job.brief?.guideOnly==true->job.label+" · 查看已存内容"
                 job.brief!=null->job.label+" · "+job.brief.days+" 天"
+                job.status=="waiting"->"补充信息后继续规划"
                 else->job.acceptedLabel ?: job.progress.ifBlank{job.question}
             },fontSize=13.sp,color=Sub,maxLines=1,overflow=TextOverflow.Ellipsis)
         }
@@ -527,7 +528,9 @@ internal fun CloudBrief.overview()=listOfNotNull(
     if(vm.cloud.working(job.key) && job.command==null)
         Caption("正在核对最新状态，请等候操作回执。",Blue)
     val latest=job.progress.ifBlank{job.events.lastOrNull{it.version==0 || it.version==job.version}?.message.orEmpty()}
-    if(latest.isNotBlank() && latest!=job.label){
+    val form=remember(job){job.questionForm()}
+    if(form!=null)CloudQuestions(vm,job,form)
+    else if(latest.isNotBlank() && latest!=job.label){
         AnimatedContent(targetState=latest,label="云端最新进度"){message->
             Text(message,fontSize=15.sp,lineHeight=23.sp,color=Ink)
         }
@@ -543,7 +546,7 @@ internal fun CloudBrief.overview()=listOfNotNull(
             }
         }
     }
-    CloudElapsed(job)
+    if(form==null)CloudElapsed(job)
     if(job.status=="pause_requested" && job.inFlight)Caption("已阻止后续步骤，仍有 1 个请求在收尾。")
     if(job.status=="stopping" && job.inFlight)Caption("正在等服务端确认。已发出的上游请求可能产生费用。")
     val offline=if(!vm.cloud.privateMode && !vm.cloud.connected)job.offlineMessage() else null
@@ -559,7 +562,7 @@ internal fun CloudBrief.overview()=listOfNotNull(
             Text(job.heldSupplement,fontSize=14.sp,lineHeight=22.sp,color=Ink)
         }
     }
-    if(job.error.isNotEmpty())Caption(job.error,C.error)
+    if(job.error.isNotEmpty() && job.error!="clarify")Caption(job.error,C.error)
     if(job.failure.isNotEmpty() && offline==null)Caption(job.failure,C.error)
     if(job.resultVersion!=null && job.resultVersion!=job.version)
         Caption("保留了第 "+job.resultVersion+" 版。新要求仍在处理中。",Blue)
@@ -590,7 +593,7 @@ internal fun CloudBrief.overview()=listOfNotNull(
                     Action("暂停",Icons.Rounded.Pause,enabled=act){cloud.command(job.key,"pause")}
                 if(job.status=="pause_requested" && job.inFlight && !job.legacy)
                     Action("立即中断",enabled=act){confirm="interrupt"}
-                if(job.status=="paused" || !job.legacy && job.status in setOf("waiting","partial"))
+                if(job.status=="paused" || !job.legacy && job.status=="partial")
                     Action("继续",Icons.Rounded.PlayArrow,filled=true,enabled=act){cloud.command(job.key,"resume")}
                 if((job.active || job.status=="partial") && job.status!="stopping")
                     Action("停止",Icons.Rounded.Stop,enabled=act){confirm="cancel"}

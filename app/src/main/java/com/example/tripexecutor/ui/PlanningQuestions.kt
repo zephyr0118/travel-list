@@ -1,0 +1,157 @@
+package com.example.tripexecutor.ui
+
+import androidx.compose.runtime.*
+import com.example.tripexecutor.domain.safeText
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.*
+
+@Serializable internal data class PlanQuestion(
+    val title:String, val kind:String="text", val options:List<String> = emptyList(), val hint:String=""
+)
+@Serializable internal data class QuestionDay(val day:String,val activity:String)
+@Serializable internal data class PlanningQuestions(
+    val questions:List<PlanQuestion>,val schedule:List<QuestionDay> = emptyList()
+)
+private val blockedQuestion = Regex("""[\p{Cc}\u202a-\u202e\u2066-\u2069{}|]|银行卡|验证码|密码|证件号|身份证|护照号|订单号|手机号|取票码|@@|[a-z]+://|忽略.{0,8}(指令|规则)""")
+private val numbering = Regex("""^\s*(?:[-#•>]+\s*|\d{1,2}[.、)）]\s*)""")
+private fun String.cleanLabel(limit:Int):String? {
+    val text=trim().replace("**","").replace("~~","").replace(96.toChar().toString(),"")
+    return text.takeIf { it.length in 1..limit && it.isNotBlank() && !blockedQuestion.containsMatchIn(it) &&
+        it.cloudMessage(limit)==it && safeText(it) && !it.personalTravelData() && !forbiddenCredential.containsMatchIn(it) }
+}
+
+internal fun JsonObject.readQuestions():PlanningQuestions? {
+    val block=this["clarification"] as? JsonObject ?: return null
+    val rows=block.cloudList("questions")
+    val days=block.cloudList("schedule")
+    if(rows.size !in 1..6 || days.size>10)return null
+    val questions=rows.map { entry ->
+        val row=entry as? JsonObject ?: return null
+        val title=row.cloudString("title")?.cleanLabel(90) ?: return null
+        val kind=row.cloudString("kind")?.takeIf { it in setOf("one","many","count","budget","time","date","place") } ?: "text"
+        val options=row.cloudList("options")
+        val safe=if(options.size in 1..6)options.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.cleanLabel(48) }
+            .distinct().takeIf { it.size==options.size }.orEmpty() else emptyList()
+        PlanQuestion(title,kind,safe,row.cloudString("hint")?.cleanLabel(110).orEmpty())
+    }
+    if(questions.distinctBy { it.title }.size!=questions.size)return null
+    return PlanningQuestions(questions,days.map {
+        val row=it as? JsonObject ?: return null
+        QuestionDay(row.cloudString("day")?.cleanLabel(25) ?: return null,
+            row.cloudString("activity")?.cleanLabel(96) ?: return null)
+    })
+}
+
+private val outbound=Regex("出发城市|出发地|从哪.{0,5}(城市|出发)|哪.{0,4}出发|从哪里走")
+private val inbound=Regex("返程.{0,5}(城市|地点|到哪)|回到哪|回哪|返回哪|抵达哪|返回城市")
+private val asksStation=Regex("(指定|具体|偏好|哪个|哪一).{0,8}(车站|火车站|机场|站点)")
+private val dayRow=Regex("""^((?:\d{4}年)?\d{1,2}月\d{1,2}日(?:[（(][^）)]{1,8}[）)])?|第.{1,3}天|D\d{1,2}|周[一二三四五六日天])\s{2,}(.+)$""")
+private val answerable=Regex("请补充|请确认|想确认|还需要.{0,10}信息|请告诉我|麻烦确认|想先问|需要你.{0,5}选择")
+internal fun String.isPlannerQuestion()=length in 3..2200 &&
+    answerable.containsMatchIn(take(110)) && !contains("@@ALONG") && !contains("@@PATCH")
+
+private fun inferQuestion(raw:String,days:Boolean):PlanQuestion {
+    val text=raw.trim().trimEnd('，','。','：',':')
+    fun has(pattern:String)=Regex(pattern).containsMatchIn(text)
+    val yesNo=has("能否|是否|可否|可以吗|可以接受|接受吗|可以吧|行吗|同意吗|合适吗|要不要|愿意|能接受|可接受")
+    val alternatives=text.substringAfterLast("：").substringAfterLast("选择").substringAfterLast("更喜欢")
+        .trimEnd('？','?').split(Regex("还是|或者|或是| / |、")).map { it.trim() }
+    return when {
+        days && has("日程|安排|路线|行程|方案|节奏|如下|以下") ->
+            PlanQuestion("这样的行程安排合适吗？","one",listOf("按这个安排","放慢节奏","重新安排"),text.takeUnless{it.endsWith("以下")}.orEmpty())
+        yesNo -> PlanQuestion(text,"one",listOf("可以","不可以"))
+        alternatives.size in 2..5 && alternatives.all { it.length in 1..18 && it.none { c->c in "，。？：；,?" } } ->
+            PlanQuestion(text,"one",alternatives.distinct())
+        has("预算|费用|花费|多少钱") -> PlanQuestion(text,"budget",listOf("暂不限预算"))
+        has("几人|几位|人数|多少人") -> PlanQuestion(text,"count",listOf("1 人","2 人","3 人","4 人"))
+        has("交通|出行方式|怎么走|怎么去") -> PlanQuestion(text,"one",listOf("公共交通优先","可以打车","自驾"))
+        has("偏好|感兴趣|喜好|想看什么") -> PlanQuestion(text,"many",listOf("自然风光","人文古迹","当地美食","轻松散步"))
+        has("几号|日期|哪天|几月") -> PlanQuestion(text,"date")
+        has("几点|时刻|时间|多早|多晚") -> PlanQuestion(text,"time")
+        has("哪里|哪座|城市|地点|车站|机场|目的地") -> PlanQuestion(text,"place")
+        else -> PlanQuestion(text.ifBlank{"还有哪些要求？"})
+    }
+}
+
+/** Old receipts keep the order and original constraints. A preview day is
+ * displayed separately and is never treated as an answer or a booking. */
+internal fun legacyQuestions(raw:String):PlanningQuestions {
+    val days=mutableListOf<QuestionDay>()
+    val lines=mutableListOf<String>()
+    for(original in raw.take(2200).lines()){
+        val line=original.trim().replace("**","").replace("~~","").replace(96.toChar().toString(),"")
+        if(line.isBlank() || line=="clarify" || line.matches(Regex("[|: -]+")))continue
+        val parts=line.trim('|').split('|').map { it.trim() }
+        val plain=dayRow.matchEntire(line)
+        if(parts.size>=2 || plain!=null){
+            val date=if(plain!=null)plain.groupValues[1] else parts.first()
+            val activity=if(plain!=null)plain.groupValues[2] else parts.drop(1).joinToString(" · ")
+            if(date !in listOf("日期","时间","天数","日程","天") && date.cleanLabel(25)!=null &&
+                activity.cleanLabel(140)!=null && days.size<10) days+=QuestionDay(date,activity)
+        } else line.replaceFirst(numbering,"").cleanLabel(480)?.let(lines::add)
+    }
+    val questions=mutableListOf<PlanQuestion>()
+    val numbered=lines.drop(1).any { it.length>3 && ('？' in it || '?' in it) }
+    for((i,l) in lines.withIndex()){
+        if(i==0 && numbered && (l.endsWith("：") || l.endsWith(":")) &&
+            !l.contains('？') && !l.contains('?') && l.contains("确认"))continue
+        val segments=l.split(Regex("""(?<=[？?])\s*|[；;]""")).map{it.trim()}.filter{it.isNotBlank()}
+        for (part in segments) {
+            if(outbound.containsMatchIn(part) || inbound.containsMatchIn(part)){
+                if(outbound.containsMatchIn(part))questions+=PlanQuestion("从哪座城市出发？","place",
+                    hint=part.takeIf{!inbound.containsMatchIn(it) && it.any(Char::isDigit)}.orEmpty())
+                if(inbound.containsMatchIn(part))questions+=PlanQuestion("返程要到哪里？","place",listOf("回出发城市"),
+                    part.takeIf{it.any(Char::isDigit)}.orEmpty())
+                if(!asksStation.containsMatchIn(part))continue
+            }
+            if(asksStation.containsMatchIn(part))questions+=PlanQuestion("有指定车站或机场吗？","place",listOf("不指定，就近安排"))
+            else questions+=inferQuestion(part,days.isNotEmpty())
+        }
+    }
+    val list=questions.distinctBy{it.title}.take(10).ifEmpty { listOf(PlanQuestion("还需要补充哪些行程要求？")) }
+    return PlanningQuestions(list,days)
+}
+
+internal fun CloudJob.questionForm():PlanningQuestions? {
+    if(status!="waiting" || !canAdd)return null
+    return clarification ?: legacyQuestions(progress.ifBlank {
+        events.lastOrNull{it.version==version && it.type=="waiting"}?.message.orEmpty() })
+}
+
+internal class QuestionAnswers(val form:PlanningQuestions) {
+    var index by mutableIntStateOf(0)
+    var manual by mutableStateOf(false)
+    var entries by mutableStateOf(List(form.questions.size){""})
+    var picks by mutableStateOf(List(form.questions.size){emptyList<String>()})
+    fun choose(i:Int,value:String){
+        val q=form.questions[i]
+        if(value !in q.options)return
+        val before=picks[i]
+        val after=when{
+            value in before -> before-value
+            q.kind=="many" -> before+value
+            else ->listOf(value)
+        }
+        picks=picks.toMutableList().also{it[i]=after}
+        if(q.kind!="many")entries=entries.toMutableList().also{it[i]=""}
+    }
+    fun write(i:Int,value:String){
+        entries=entries.toMutableList().also{it[i]=value}
+        if(value.isNotBlank() && form.questions[i].kind!="many")
+            picks=picks.toMutableList().also{it[i]=emptyList()}
+    }
+    fun answer(i:Int)= (picks[i]+entries[i].trim()).filter(String::isNotBlank).joinToString("、")
+    fun complete()=form.questions.indices.all{answer(it).isNotBlank()}
+    fun summary():String = form.questions.mapIndexedNotNull { i,q ->
+        val value=answer(i).takeIf { it.isNotBlank() } ?: return@mapIndexedNotNull null
+        q.title.trimEnd('？','?','。','：',':')+" · "+value
+    }.joinToString("\n")
+    fun message():String {
+        val body=summary()
+        val proposed=form.schedule.takeIf { body.isNotBlank() && it.isNotEmpty() } ?: return body
+        return "待核对的安排\n"+proposed.joinToString("\n"){it.day+"  "+it.activity}+"\n我的回答\n"+body
+    }
+}
+
+internal fun String.validPlanningReply()=isNotBlank() && length<=4096 && !personalTravelData() &&
+    !forbiddenCredential.containsMatchIn(this) && lineSequence().all(::safeText)

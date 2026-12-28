@@ -87,8 +87,12 @@ internal fun Book.dayPriority(rows:List<ItemEntity>,route:(ItemEntity,ItemEntity
     val book=remember(draft,job.sensitive){draft.cloudMap(if(job.sensitive)"导入｜ALONG" else "ALONG")}
     val today=remember(book){book.currentDay()}
     val first=book.days.firstOrNull() ?: return
-    var index by rememberSaveable(job.resultKey){mutableIntStateOf(
-        book.days.find{it.dayIndex==reading.day}?.dayIndex ?: today?.dayIndex ?: first.dayIndex)}
+    val index=book.days.find{it.dayIndex==reading.day}?.dayIndex ?: today?.dayIndex ?: first.dayIndex
+    fun chooseDay(next:Int){
+        if(next==reading.day)return
+        reading.day=next
+        reading.offsets.remove("MAP")
+    }
     val day=book.days.firstOrNull{it.dayIndex==index} ?: first
     val rows=remember(day,book){book.on(day.id)}
     val photos=vm.cloud.resources
@@ -130,11 +134,11 @@ internal fun Book.dayPriority(rows:List<ItemEntity>,route:(ItemEntity,ItemEntity
                 for(option in book.days){
                     AiTab("D"+option.dayIndex+"  "+(option.primaryCity?.takeIf{it.isNotBlank()}
                         ?: dayLabel(option)),option.dayIndex==index,Modifier.testTag("cloud:lead-day-"+option.dayIndex)){
-                        index=option.dayIndex
+                        chooseDay(option.dayIndex)
                     }
                 }
             }
-            if(today!=null && today.dayIndex!=index)Action("今天"){index=today.dayIndex}
+            if(today!=null && today.dayIndex!=index)Action("今天"){chooseDay(today.dayIndex)}
         }
     }
     Row(Modifier.fillMaxWidth().clip(Curve).testTag("cloud:route-lead")
@@ -162,6 +166,7 @@ internal fun Book.dayPriority(rows:List<ItemEntity>,route:(ItemEntity,ItemEntity
         val active=choices.indexOfFirst{it.uri==viewer}
         if(active>=0)PhotoViewer(choices,active){viewer=null}
     }
+    DayVisits(vm,job,book,rows)
 }
 
 internal fun CloudJob.lastFinding():String?{

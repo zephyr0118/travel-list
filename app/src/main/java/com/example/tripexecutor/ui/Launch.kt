@@ -454,7 +454,15 @@ internal fun messageRows(turns:List<Exchange>,jobs:List<CloudJob>)=
                     if(t.answer.isNotEmpty()){
                         val answer=remember(t.answer){plainAnswer(t.answer)}
                         val measured=t.task?.takeIf{!it.running && t.at==turns.lastOrNull()?.at}
-                        androidx.compose.foundation.text.selection.SelectionContainer{
+                        if(!composerBusy && t.at==turns.lastOrNull()?.at && t.plan==null &&
+                            t.patch.isEmpty() && t.choices.isEmpty() && t.answer.isPlannerQuestion()){
+                            val state=remember(t.at,t.answer){QuestionAnswers(legacyQuestions(t.answer))}
+                            val free=remember(t.at,t.answer){mutableStateOf("")}
+                            QuestionPanel(state,free,s.input.isBlank() && s.notes.isEmpty() && s.images.isEmpty()){
+                                s.input=it
+                                s.ask()
+                            }
+                        } else androidx.compose.foundation.text.selection.SelectionContainer{
                             Text(answer,Modifier.planningVisibility(s,measured,result=true),fontSize=16.sp,lineHeight=26.sp)
                         }
                         Gap(8)
@@ -585,6 +593,7 @@ internal fun messageRows(turns:List<Exchange>,jobs:List<CloudJob>)=
             val hasContent=s.input.isNotBlank() || s.images.isNotEmpty() || s.notes.isNotEmpty()
             val hint=if(finishing)"正在保存…"
                 else if(composerBusy && !supplement)"完成后可继续提问"
+                else if(currentJob?.status=="waiting" && currentJob.canAdd && !hasContent)"也可以直接回复这次规划…"
                 else aiComposerHint(mode=s.mode,adding=supplement || !composerBusy && currentJob?.active==true &&
                     currentJob.canAdd && currentJob.command==null && cloud.canSync,
                     materials=s.images.isNotEmpty() || s.notes.isNotEmpty(),station=stop!=null,

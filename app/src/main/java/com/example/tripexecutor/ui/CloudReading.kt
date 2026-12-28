@@ -30,7 +30,7 @@ private enum class Pane(val label:String){GUIDE("攻略"), MAP("地图"), SOURCE
  * editing a draft, changing the screen orientation or revisiting a result. */
 internal class CloudReadingState {
     var tab:String?=null
-    var day=0
+    var day by mutableIntStateOf(0)
     val offsets=mutableMapOf<String,Pair<Int,Int>>()
     val tables=mutableMapOf<Int,Int>()
 }
@@ -256,14 +256,15 @@ private fun GuideText.styled()=buildAnnotatedString{
                 if(!compactTabs)Space(6)
                 val label=if(job.trip==null && !job.replacingDraft && !job.adoptedCurrent && !job.imported)
                     "编辑草稿" else job.primaryAction()
-                if(crowding)FilledIconButton(onClick={cloud.preview(job)},enabled=!job.replacingDraft,
+                val editDay={ cloud.preview(job,(state.day-1).coerceAtLeast(0)) }
+                if(crowding)FilledIconButton(onClick=editDay,enabled=!job.replacingDraft,
                     colors=IconButtonDefaults.filledIconButtonColors(containerColor=coal,contentColor=paper)){
                     Icon(when{
                         job.replacingDraft->Icons.Rounded.Refresh
                         job.adoptedCurrent->Icons.Rounded.Map
                         else->Icons.Rounded.Edit
                     },contentDescription=label)
-                }else TripCapsule(label,null,height=38,black=true,enabled=!job.replacingDraft){cloud.preview(job)}
+                }else TripCapsule(label,null,height=38,black=true,enabled=!job.replacingDraft){editDay()}
             }
         }
         Line()

@@ -294,10 +294,13 @@ class Store:
 
     def view(self, db, row):
         from .album import summary
+        meta = self.open(row["meta"])
+        if row["state"] != "waiting":
+            meta.pop("clarification", None)
         return dict(id=row["id"], status=row["state"], stage=row["stage"], version=row["version"],
                     progress=self.open(row["message"], ""), created_at=row["created"], updated_at=row["updated"],
                     error=row["error"] or "", inflight=self.inflight(db, row["id"]) or bool(row["lease"]),
-                    hasResult=bool(row["result"]), resultDigest=row["digest"], **self.open(row["meta"]),
+                    hasResult=bool(row["result"]), resultDigest=row["digest"], **meta,
                     **(summary(db,row) if row["state"]=="completed" else {}))
 
     def read(self, owner, pid=None, action=None, cursor=0):
@@ -424,6 +427,9 @@ class Store:
                 state, msg = "resumed", "将从已保存的步骤继续"
             elif action == "supplement":
                 text = params.get("text", "")
+                if "answerTo" in params:
+                    require(status == "waiting" and type(params["answerTo"]) is int and
+                            params["answerTo"] == r["version"], 409, "question_changed")
                 require(isinstance(text, str) and 0 < len(text.strip()) <= 4096)
                 require(status not in ("cancelled", "stopping"), 409, "stopped")
                 require(r["version"] < 1000, 429, "version_limit")
@@ -474,6 +480,10 @@ class Store:
                 from .album import restore_album
                 restore_album(self, db, pid, r["version"]+1, snap, auth)
                 db.execute("DELETE FROM snapshots WHERE plan=? AND version=?", (pid, snap["version"]))
+            if status == "waiting":
+                meta = self.open(r["meta"])
+                meta.pop("clarification", None)
+                db.execute("UPDATE plans SET meta=? WHERE id=?", (self.seal(meta), pid))
             db.execute("INSERT INTO commands VALUES(?,?,?)", (pid, idem, signature))
             self.publish(db, pid, state, msg)
             return self.view(db, self.fetch(db, owner, pid, summary=True))

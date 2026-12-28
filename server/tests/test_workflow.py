@@ -714,6 +714,39 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.result()["usage"]["unknown"], 1)
         self.assertIsNone(self.result()["usage"]["charge"])
 
+    def test_questions_survive_restart_and_answers_apply_only_once(self):
+        form = dict(questions=[["place","从哪里出发？"],["many","想体验什么？",["老街","园林"]]],
+                    schedule=[["周六","朝天宫"]])
+        self.gateway.replies = [reply(text="请补充 "+json.dumps(form, ensure_ascii=False)),reply()]
+        self.run_queue()
+        self.start()
+        item = self.s.read(self.who, self.pid, "events")
+        self.assertEqual("waiting", item["status"])
+        self.assertFalse(item["error"])
+        self.assertNotIn("{", item["progress"])
+        self.assertEqual("many", item["clarification"]["questions"][1]["kind"])
+        self.assertEqual("朝天宫", item["clarification"]["schedule"][0]["activity"])
+        self.assertEqual(self.s.read(self.who)["plans"][0]["clarification"], item["clarification"])
+        with self.assertRaises(Problem):
+            self.cmd("supplement", text="别的回答", answerTo=2)
+        for _ in range(2):
+            result = self.cmd("supplement", "answer-1", text="南京站，老街和园林", answerTo=1)
+            self.assertEqual(2, result["version"])
+            self.assertNotIn("clarification", result)
+        self.run_queue()
+        self.assertEqual("completed", self.state())
+        self.assertNotIn("clarification", self.s.read(self.who, self.pid))
+
+    def test_planner_questions_are_readable_even_with_older_models(self):
+        from travel.clarification import parse, FALLBACK
+        text, data = parse("请补充 **出发地**\n|日期|计划|\n|---|---|\n|周六|逛街|")
+        self.assertIsNone(data)
+        self.assertIn("周六", text)
+        self.assertNotRegex(text, r"[*|]")
+        self.assertIsNone(parse("请补充信息。\n@@ALONG\n{}"))
+        for form in ("{", '{"questions":[["one","请填写验证码"]]}', '{"questions":[[]]}'):
+            self.assertEqual((FALLBACK,None), parse("请补充 "+form))
+
     def test_supplement_and_undo(self):
         self.run_queue()
         prior = self.result()

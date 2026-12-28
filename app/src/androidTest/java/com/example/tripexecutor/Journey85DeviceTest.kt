@@ -42,7 +42,11 @@ class Journey85DeviceTest {
     }
     private val evidence by lazy {
         val late=InstrumentationRegistry.getArguments().getString("impact85")=="yes"
-        File(context.cacheDir,if(late)"impact85" else cohort?.let{"rep85-"+it} ?: "journey85").apply{mkdirs()}
+        val stage=InstrumentationRegistry.getArguments().getString("visitRun")?.takeIf{
+            it.matches(Regex("[A-Za-z0-9-]{1,30}"))
+        }
+        val batch=stage?.let{"visit-$it-"} ?: "rep85-"
+        File(context.cacheDir,if(late)"impact85" else cohort?.let{batch+it} ?: "journey85").apply{mkdirs()}
     }
     private val id=UUID.randomUUID().toString()
     private var trip:String?=null
@@ -102,9 +106,11 @@ class Journey85DeviceTest {
         }
         tag("cloud:tab-guide").assertIsDisplayed()
     }
-    private fun adopt(checkPreview:()->Unit={}):Book{
-        rule.runOnIdle{cloud.preview(job)}
+    private fun adopt(fromReaderDay:Int?=null,checkPreview:()->Unit={}):Book{
+        if (fromReaderDay==null) rule.runOnIdle{cloud.preview(job)}
+        else node(hasText("编辑草稿") or hasContentDescription("编辑草稿")).performClick()
         tag("draft-stops").assertIsDisplayed()
+        if (fromReaderDay!=null) check(vm.studio.cloudDay==fromReaderDay-1)
         shot("draft")
         checkPreview()
         node(hasText("保存行程")).assertIsEnabled().performClick()
@@ -241,6 +247,209 @@ class Journey85DeviceTest {
         }
         val expected=result.plan.cloudRows().count{(it["route"] as? JsonObject)?.cloudString("status")=="routed"}
         audit("roads\t"+stage+"\t"+good+"\t"+expected+"\t"+assigned)
+    }
+
+    @Test fun independentSiteGuidesAfterAdoption(){
+        Assume.assumeTrue(cohort!=null)
+        display(read("case-"+cohort))
+        waitMedia()
+        shot("visit-lead")
+        val known=cohort in listOf("N","B","G","X")
+        fun exists(key:String)=rule.onAllNodes(hasTestTag(key)).fetchSemanticsNodes().isNotEmpty()
+        fun back(key:String){
+            Espresso.pressBack()
+            rule.waitUntil(6000){!exists(key)}
+        }
+        if(known || exists("visit:day")){
+            tag("visit:day").performScrollTo().performClick()
+            tag("visit:sheet").assertIsDisplayed()
+            shot("visit-today")
+            if(cohort=="J"){
+                check(exists("visit:step-2"))
+                node(hasText("13:55",substring=true)).assertExists()
+            }
+            if (cohort=="G"){
+                tag("visit:layer-PATH").performScrollTo().performClick()
+                tag("visit:node-0").assertExists()
+                shot("visit-path")
+                tag("visit:node-0").performScrollTo().performClick()
+                tag("visit:full").assertIsDisplayed()
+                shot("visit-path-map")
+                back("visit:full")
+                tag("visit:layer-SERVICE").performScrollTo().performClick()
+                tag("visit:node-0").assertExists()
+                shot("visit-service")
+                tag("visit:layer-PLAN").performScrollTo().performClick()
+            }
+            if(exists("visit:site-1")){
+                tag("visit:site-1").performClick()
+                tag("visit:site-1").assertIsSelected()
+                shot("visit-second")
+            }
+            back("visit:sheet")
+        }
+        if(cohort in listOf("N","G","J")){
+            tag("cloud:lead-day-2").performScrollTo().performClick()
+            tag("cloud:tab-map").performClick()
+            tag("cloud:map-day-2").assertIsSelected()
+            tag("cloud:tab-guide").performClick()
+            tag("cloud:lead-day-2").assertIsSelected()
+            shot("visit-lead-d2")
+            tag("visit:day").performScrollTo().performClick()
+            tag("visit:sheet").assertIsDisplayed()
+            shot("visit-today-d2")
+            back("visit:sheet")
+        }
+        val saved=adopt(if (cohort in listOf("N","G","J")) 2 else 1)
+        tag("journey-stream").assertIsDisplayed()
+        reopen()
+        waitMedia()
+        shot("visit-adopted")
+        if(known){
+            val place=saved.route.first{it.type==ItemType.SIGHTSEEING}
+            val match=hasTestTag("station:"+place.id)
+            tag("journey-stream").performScrollToNode(match)
+            node(hasAnyAncestor(match) and hasText(place.title,substring=true) and hasClickAction()).performClick()
+            tag("guide-scroll").performScrollToIndex(0)
+            val entrance=tag("visit:link-"+place.id)
+            entrance.performScrollTo().performClick()
+            tag("visit:sheet").assertIsDisplayed()
+            shot("visit-from-station")
+            back("visit:sheet")
+            node(hasContentDescription("关闭详情")).performClick()
+            tag("journey-stream").assertIsDisplayed()
+        }
+        for((i,s) in saved.route.filter{it.type==ItemType.SIGHTSEEING || it.type==ItemType.ACTIVITY}.withIndex()){
+            rule.runOnIdle{vm.locate(s,"详情")}
+            tag("guide-scroll").performScrollToIndex(0)
+            rule.waitForIdle()
+            SystemClock.sleep(500)
+            check(vm.focus==s.id)
+            shot("visit-"+i)
+            val link="visit:link-"+s.id
+            if(known || exists(link)){
+                tag(link).performScrollTo().performClick()
+                tag("visit:sheet").assertIsDisplayed()
+                shot("visit-"+i+"-inside")
+                if(exists("visit:map")){
+                    val step=(0..6).map{"visit:step-"+it}.firstOrNull{key->
+                        rule.onAllNodes(hasTestTag(key) and hasClickAction()).fetchSemanticsNodes().isNotEmpty()}
+                    tag(step ?: "visit:map").performScrollTo().performClick()
+                    tag("visit:full").assertIsDisplayed()
+                    shot("visit-"+i+"-map")
+                    if(i==0 && cohort=="N"){
+                        tag("visit:full").performTouchInput{swipe(center,center.copy(x=width*.23f),400)}
+                        tag("visit:reset").performClick()
+                        tag("visit:pin-3").performTouchInput{click()}
+                        tag("visit:point-3").assertIsSelected()
+                        tag("visit:points").performScrollToIndex(0)
+                    }
+                    if(exists("visit:point-1")){
+                        tag("visit:point-1").performClick()
+                        tag("visit:point-1").assertIsSelected()
+                        if(i==0)shot("visit-"+i+"-pin")
+                    }
+                    back("visit:full")
+                    tag("visit:body").assertIsDisplayed()
+                }
+                if(exists("visit:short")){
+                    tag("visit:short").performScrollTo().performClick()
+                    node(hasText("全部看点")).assertIsDisplayed()
+                    tag("visit:short").performClick()
+                }
+                val last=(0..12).map{"visit:step-"+it}.lastOrNull{exists(it)}
+                if(last!=null){
+                    tag(last).performScrollTo()
+                    shot("visit-"+i+"-order")
+                }
+                back("visit:sheet")
+                tag(link).assertIsDisplayed()
+            }
+            rule.runOnIdle{vm.go("日程",true)}
+            rule.waitForIdle()
+        }
+        check(requests.isEmpty() && !context.publicInfoEnabled())
+        check(runBlocking{vm.store.read(saved.trip.id)}.route==saved.route)
+    }
+
+    @Test fun answerPlanningQuestionsWithoutReplanning(){
+        val demo=CloudJob(id,UUID.randomUUID().toString(),"周末去海边，喜欢坐船，不要太赶。",
+            System.currentTimeMillis(),remote="pln_"+"5".repeat(32),version=1,status="waiting",
+            error="clarify",progress="""请补充 **出发城市和返程到达城市**，再确认以下两点：
+1. **往返**：从哪个城市出发？返程要回到哪个城市？
+2. **交通**：坐船上岛，岛内坐公交，可以接受吗？
+3. **时间安排**：是否接受以下安排？
+| 日期 | 行程 |
+|---|---|
+| 周六 | 坐船上岛，沿海岸散步 |
+| 周日 | 逛渔村，午饭后返程 |""")
+        rule.runOnIdle{cloud.publish(id,demo);cloud.selected=id;vm.go("规划进度",true)}
+        fun hit(name:String)=tag(name).performScrollTo().performClick()
+        fun next()=hit("questions:next")
+        tag("questions:panel").assertIsDisplayed()
+        tag("cloud:supplement").performTextInput("厦门")
+        Espresso.closeSoftKeyboard()
+        shot("question-place")
+        next()
+        hit("questions:choice-0")
+        next()
+        hit("questions:choice-0")
+        shot("question-choice")
+        next()
+        hit("questions:choice-0")
+        tag("questions:days").assertIsDisplayed()
+        shot("question-days")
+        next()
+        tag("questions:revise-0").performScrollTo().assertIsDisplayed()
+        shot("question-review")
+        hit("questions:revise-1")
+        tag("cloud:supplement").performTextInput("泉州")
+        Espresso.closeSoftKeyboard()
+        hit("questions:manual")
+        tag("cloud:supplement").performTextInput("两天都在市区")
+        Espresso.closeSoftKeyboard()
+        hit("questions:manual")
+        tag("cloud:supplement").assertTextContains("泉州")
+        check(requests.isEmpty() && cloud.get(id)?.command==null)
+    }
+
+    @Test fun newVisitOutsideTheCatalogueSurvivesPreviewAndReopen(){
+        val plan=Json.parseToJsonElement("""
+            {"tripName":"江畔游览","timezone":"Asia/Shanghai","currency":"CNY",
+             "days":[{"dayIndex":1,"city":"试验城","items":[
+              {"id":"vessel","title":"石湾船艺馆","type":"SIGHTSEEING","startTime":"09:00",
+               "durationMinutes":55,"notes":"闭馆前归还讲解器，随后到码头集合。",
+               "visitSteps":[["木船展厅","先看完整船体，再从船尾观察舵与篙。"],
+                   ["工具长廊","找出前一厅用到的工具，对照说明看木板如何拼接。"],
+                   ["临河窗边","从窗前认出停泊的船，和入口的旧照片做比较。"]]}]}]}
+        """.trimIndent()).jsonObject
+        display(buildJsonObject {
+            put("plan",plan);put("digest",plan.planDigest());put("complete",true);put("version",1)
+            put("guide","上午从船艺馆开始，先看船体，再读工具，最后看河道。")
+        })
+        tag("visit:day").performScrollTo().performClick()
+        tag("visit:step-1").assertExists()
+        Espresso.pressBack()
+        rule.waitForIdle()
+        val saved=adopt {
+            val p=hasTestTag("visit:link-station-1-0") or hasTestTag("visit:link-0")
+            tag("draft-stops").performScrollToNode(p)
+            node(p).performClick()
+            tag("visit:step-2").assertExists()
+            Espresso.pressBack()
+            rule.waitForIdle()
+        }
+        reopen()
+        val only=saved.route.single()
+        check(only.latitude==null && only.editedSteps==null && only.visitNotes()?.tips?.size==3)
+        rule.runOnIdle{vm.locate(only,"详情")}
+        tag("visit:link-"+only.id).performScrollTo().performClick()
+        tag("visit:sheet").assertIsDisplayed()
+        node(hasText("AI 游览建议")).assertExists()
+        tag("visit:step-0").assertHasNoClickAction()
+        rule.onNodeWithTag("visit:map").assertDoesNotExist()
+        shot("visit-unlisted")
+        check(requests.isEmpty() && !context.publicInfoEnabled())
     }
 
     @Test fun offlineCohortUsesLicensedPixelsAndTheSameRoads(){

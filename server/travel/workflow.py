@@ -313,6 +313,12 @@ class Step:
             db.execute("""UPDATE plans SET lease=NULL,expires=NULL,context=?,state=?,error=?,due=?,
                        auth=CASE WHEN ? THEN NULL ELSE auth END WHERE id=?""",
                        (store.seal(self.ctx), state, error, store.clock()+delay, final, pid))
+            if state == "waiting":
+                meta = store.open(db.execute("SELECT meta FROM plans WHERE id=?", (pid,)).fetchone()[0])
+                meta.pop("clarification", None)
+                if getattr(self, "clarification", None):
+                    meta["clarification"] = self.clarification
+                db.execute("UPDATE plans SET meta=? WHERE id=?", (store.seal(meta), pid))
             if kind:
                 store.publish(db, pid, kind, msg, phase)
             if final:
@@ -604,8 +610,11 @@ class Step:
 
     def receive(self, text, phase):
         ctx = self.ctx
-        if text.strip().startswith("请补充") and len(text) < 900:
-            self.halt("clarify", plan.clean(text, 400) or "请补充目的地或行程要求", False, "waiting")
+        from .clarification import parse
+        request = parse(text)
+        if request is not None:
+            prompt, self.clarification = request
+            self.halt(None, prompt, False, "waiting")
             return
         guide, raw, correction = plan.parse_reply(text)
         is_fix = phase == "repair"

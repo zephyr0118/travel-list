@@ -185,7 +185,6 @@ internal suspend fun CloudPlan.restoredMarker(job:CloudJob):CloudJob? {
 }
 
 internal fun CloudPlan.finishAdoption(job:CloudJob,id:String){
-    clearDraft()
     launchWork{
         lock(job.key).withLock{
             val current=get(job.key) ?: return@withLock

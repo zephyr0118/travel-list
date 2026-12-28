@@ -150,7 +150,11 @@ internal fun CloudPlan.route(studio:Studio,append:String?,fromNewTrip:Boolean=fa
         open(current)
         return true
     }
-    if(current!=null && !current.legacy && current.active && !attachments && studio.mode=="对话" && raw.maySupplement()){
+    val reply=current?.status=="waiting" && !fromNewTrip && raw.validPlanningReply() &&
+        !raw.informationRequest() && !raw.mergeRequest() && !studio.freshOnce &&
+        !Regex("另[一开]|新建|重新规划|新行程|换个话题|另外规划").containsMatchIn(raw)
+    if(current!=null && !current.legacy && current.active && !attachments && studio.mode=="对话" &&
+        (raw.maySupplement() || reply)){
         if(!current.accepted || current.command!=null || !current.canAdd || !canSync){
             studio.lastError=if(current.command!=null)"上一条操作还未确认。补充要求会留在这里。"
                 else "云端尚不能接收补充。请先核对本次进度，输入的内容会保留。"
@@ -158,7 +162,7 @@ internal fun CloudPlan.route(studio:Studio,append:String?,fromNewTrip:Boolean=fa
             studio.lastError="这条要求已经在规划中，可直接查看进度。"
         }else{
             studio.lastError=""
-            command(current.key,"supplement",raw){
+            command(current.key,"supplement",raw,replyTo=current.takeIf{it.status=="waiting"}){
                 if(studio.thread.id==session && studio.input.trim()==incoming)studio.input=""
             }
         }

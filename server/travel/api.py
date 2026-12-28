@@ -147,7 +147,8 @@ class Service:
         require(action in ACTIONS, 404, "not_found")
         body = http.json(24576)
         if action == "supplement":
-            require(set(body) == {"text"} and isinstance(body["text"], str) and not PRIVATE.search(body["text"]))
+            require(set(body) <= {"text", "answerTo"} and isinstance(body.get("text"), str)
+                    and not PRIVATE.search(body["text"]) and type(body.get("answerTo", 0)) is int)
         elif action == "pause":
             require(set(body) <= {"interrupt"} and type(body.get("interrupt", False)) is bool)
         else:
