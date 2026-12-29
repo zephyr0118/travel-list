@@ -201,6 +201,18 @@ def day_map(plan):
     return result
 
 
+_RESERVATION = re.compile(r"已(?:预约|预订|订票|预定|出票|付款|购票|购入|买票|购买)|"
+                          r"(?:预约|预订|订票|购票|出票|付款)成功|不可更改")
+
+
+def has_commitment(row):
+    # Conservative edit protection, never a purchase confirmation.
+    note = row.get("bookingNote")
+    return bool(row.get("locked") or row.get("purchased") or row.get("fixedDeparture")
+                or row.get("fixedLevel") == "HARD"
+                or isinstance(note, str) and _RESERVATION.search("".join(note.split())))
+
+
 def protect(plan, base, messages, changes, protect_hotels=True):
     """Untrusted edits cannot delete or modify a protected row or move its day."""
     if not base:
@@ -210,7 +222,7 @@ def protect(plan, base, messages, changes, protect_hotels=True):
     incoming = day_map(plan)
     for idx, d in old.items():
         for pos, row in enumerate(d.get("items", [])):
-            if (row.get("locked") or row.get("purchased") or row.get("fixedLevel") == "HARD"
+            if (has_commitment(row)
                     or row.get("status") in ("DONE", "COMPLETED", "CHECKED_IN")
                     or row.get("actualCostMinor") is not None or protect_hotels and row.get("type") == "HOTEL"):
                 anchors[row["id"]] = (idx, pos, row)
@@ -229,6 +241,21 @@ def protect(plan, base, messages, changes, protect_hotels=True):
         if not safe:
             messages.append(f"第{idx}天锁点需要确认")
             continue
+        # A row also inherits a date, timezone and city. A revision changing
+        # those defaults would otherwise move a locked train without touching
+        # a single ticket field.
+        prior, edited = old[idx], incoming[idx]
+        original_date = iso(prior.get("date"))
+        if original_date and edited.get("date") != original_date:
+            edited["date"] = original_date
+            changes.append(f"第{idx}天保留锁定安排的原日期")
+        original_zone = zoned(prior.get("timezoneId")) or zoned(base.get("timezone")) or "Asia/Shanghai"
+        if not safe.get("timezoneId") and original_zone != (edited.get("timezoneId") or plan["timezone"]):
+            safe["timezoneId"] = original_zone
+            changes.append(f"第{idx}天保留{row['title']}的原时区")
+        city = clean(prior.get("city"), 40)
+        if city and city != edited.get("city") and not safe.get("city"):
+            safe["city"] = city
         safe["locked"] = True
         if row.get("purchased") is True:
             safe.update(purchased=True, fixedLevel="HARD")
@@ -272,8 +299,8 @@ def pool_moves(base, schedule, requested):
     return [row["id"] for day in base["days"] if day["dayIndex"] in changed
             for row in day["items"] if row.get("id") in ids and row.get("title") not in names
             and row.get("type") not in ("HOTEL", "TRANSPORT", "TRANSIT")
-            and not (row.get("locked") or row.get("purchased") or row.get("actualCostMinor") is not None
-                     or row.get("fixedLevel") == "HARD" or row.get("status") not in (None, "PLANNED"))]
+            and not (has_commitment(row) or row.get("actualCostMinor") is not None
+                     or row.get("status") not in (None, "PLANNED"))]
 
 
 def project(raw, base=None, *, protect_hotels=True, check_times=True):
@@ -390,7 +417,7 @@ def connection(plan, day, previous, current, route):
     info = f"{label}约 {duration} 分钟"
     if reserve:
         info += f"，另需预留 {reserve} 分钟"
-    if previous.get("locked") or previous["type"] in ("TRANSIT", "TRANSPORT") or short >= previous["durationMinutes"]:
+    if has_commitment(previous) or previous["type"] in ("TRANSIT", "TRANSPORT") or short >= previous["durationMinutes"]:
         action = "保留上站时间，调整接驳或后续安排"
     else:
         action = f"如可提前离开，建议 {depart:%H:%M} 前出发"

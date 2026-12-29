@@ -54,6 +54,17 @@ internal fun CloudOptions.cloudPreferences(session:String):String{
     return ("常用偏好 "+personal+"\n会话偏好优先 "+scoped).takeIf(::safeText) ?: scoped
 }
 
+/** A transient choice belongs only to the displayed request. It must not
+ * change a session grant, conversation or encrypted long-term memory. */
+internal fun CloudPrompt.withPreferences(include:Boolean,once:String):CloudPrompt?{
+    val regular=preferences.takeIf{include}.orEmpty()
+    val personal=once.trim()
+    if(personal.isEmpty())return copy(preferences=regular)
+    if(!personal.validCloudMemory())return null
+    val merged=listOf(regular,"仅这次参考 "+personal).filter{it.isNotBlank()}.joinToString("\n")
+    return copy(preferences=merged.takeIf(::safeText) ?: return null)
+}
+
 internal fun CloudPlan.rememberPreferences(value:String){
     val text=value.trim()
     if(!text.validCloudMemory() || !canSync || !ready)return
@@ -174,7 +185,8 @@ internal fun CloudPlan.route(studio:Studio,append:String?,fromNewTrip:Boolean=fa
     if(!fromNewTrip && studio.owner!=null && studio.mode=="对话" && !attachments && !studio.freshOnce &&
         current?.active!=true && current?.command==null && current?.status!="unknown" &&
         vm.chosen.value==studio.owner && vm.book.value?.trip?.id==studio.owner &&
-        (raw.clockRequest()!=null || vm.assistantTarget!=null && raw.requestedLabel()!=null)){
+        (raw.clockRequest()!=null || vm.book.value?.namedClock(raw)!=null ||
+            vm.assistantTarget!=null && raw.requestedLabel()!=null)){
         local(studio)
         return true
     }
@@ -239,7 +251,7 @@ internal fun CloudPlan.local(studio:Studio){
 }
 
 internal fun CloudPlan.send(choice:CloudPrompt,always:Boolean,mask:Boolean,ocr:Boolean,permissions:PlannerPermissions?=null,
-    fillSights:Boolean?=null){
+    pictures:ArtChoice?=null){
     val studio=vm.studio
     if(preparing!=null || studio.thread.id!=choice.session || !canSync)return
     val session=choice.session
@@ -247,6 +259,9 @@ internal fun CloudPlan.send(choice:CloudPrompt,always:Boolean,mask:Boolean,ocr:B
     val sessionNotes=studio.notes
     fun scope()=permissions?.scope() ?: vm.context.publicInfoEnabled().let{it to (it && vm.context.autoRoutesEnabled())}
     val selectedScope=scope()
+    val savedArt=options.artChoice()
+    val artwork=pictures ?: savedArt
+    if(!artwork.valid){studio.lastError="请先核对绘图上限";return}
     if(permissions==null && !options.permits(choice,selectedScope)){studio.cloudConsent=choice;return}
     val receivedAt=LocalDate.now(vm.journeyClock.withZone(java.time.ZoneId.systemDefault()))
     studio.lastError=""
@@ -277,8 +292,9 @@ internal fun CloudPlan.send(choice:CloudPrompt,always:Boolean,mask:Boolean,ocr:B
                 trip=choice.trip,baseVersion=basis?.revision ?: outline?.planDigest()?.take(24),target=choice.target,
                 focusDay=choice.day,dayOnly=choice.day!=null,appendTo=choice.appendTo,
                 intent=choice.intent,sensitive=choice.sensitive,imported=choice.imported,
-                model=options.model,search=search,routes=routes,approved=true,sessionTrip=choice.sessionTrip,
-                allowArt=(fillSights ?: options.fillSights ?: false) && !choice.sensitive && outline==null && choice.trip==null &&
+                model=options.model,search=search,routes=routes,approved=true,sessionTrip=choice.sessionTrip,routeEdition=90,
+                priorityArt=artwork.mode==ArtMode.PRIORITY,artLimit=artwork.cap,
+                allowArt=artwork.draws && !choice.sensitive && outline==null && choice.trip==null &&
                     choice.intent=="plan" && search && routes)
             val frozen=try{
                 withContext(Dispatchers.Default){
@@ -290,12 +306,13 @@ internal fun CloudPlan.send(choice:CloudPrompt,always:Boolean,mask:Boolean,ocr:B
             }
             if(!canSync)throw CloudFailure("云端授权已关闭，本次未发送",true)
             if(scope()!=selectedScope || permissions==null && !options.permits(choice,selectedScope) ||
+                savedArt!=options.artChoice() ||
                 mask!=studio.mask && session==studio.thread.id ||
                 ocr!=studio.localOcr && session==studio.thread.id)
                 throw CloudFailure("资料范围刚刚变化。请重新确认后发送。",true)
             permissions?.approve()
-            if(permissions!=null && fillSights!=null && search && routes && !choice.sensitive)
-                saveOptions{it.copy(autoArt=fillSights,fillSights=fillSights)}
+            if(permissions!=null && pictures!=null && search && routes && !choice.sensitive)
+                saveOptions{pictures.save(it)}
             if(always && !choice.sensitive)saveOptions{it.allow(choice,selectedScope)}
             withContext(Dispatchers.IO){
                 client.vault.ensureIdentity()

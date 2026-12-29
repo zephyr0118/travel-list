@@ -90,7 +90,12 @@ import androidx.compose.foundation.gestures.detectDragGestures
     var y by remember {mutableFloatStateOf(.5f)}
     var busy by remember{mutableStateOf(false)}
     val scope=rememberCoroutineScope()
-    val image by produceState<android.graphics.Bitmap?>(null,uri,crop){value=if(uri!=null && crop) Album.load(vm.context,art,true,uri) else null}
+    val access=photoAccessEpoch(uri.takeIf{crop})
+    val image by key(uri,crop,access) {
+        produceState<android.graphics.Bitmap?>(null){
+            if(uri!=null && crop && access!=null)value=Album.load(vm.context,art,true,uri)
+        }
+    }
     val bmp=image
     if(!crop || bmp==null){
         if(uri!=null)RealImage(uri,"选中的照片",Modifier.fillMaxWidth().aspectRatio(1.58f).clip(Curve),large=true)
@@ -136,10 +141,13 @@ import androidx.compose.foundation.gestures.detectDragGestures
                 scope.launch {
                     runCatching {withContext(Dispatchers.IO){
                         val ctx=vm.context
+                        if(uri==null || Album.load(ctx,art,true,uri)==null)throw SecurityException()
                         val f=File(File(ctx.filesDir,"attachments").apply {mkdirs()},"crop-${java.util.UUID.randomUUID()}.jpg")
                         f.outputStream().use { check(android.graphics.Bitmap.createBitmap(bmp,left,top,w,h).compress(android.graphics.Bitmap.CompressFormat.JPEG,92,it)) }
                         FileProvider.getUriForFile(ctx,ctx.packageName+".files",f).toString()
-                    }}.onSuccess {save(it);crop=false}.onFailure {vm.report("无法保存裁剪，请检查存储空间")}
+                    }}.onSuccess {save(it);crop=false}.onFailure {
+                        vm.report(if(it is SecurityException)"照片已失效，请重新选择" else "无法保存裁剪，请检查存储空间")
+                    }
                     busy=false
                 }
             }

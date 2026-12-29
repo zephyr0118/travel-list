@@ -67,7 +67,8 @@ import java.io.File
         if(n!=null && s.status != ItemStatus.SKIPPED && n.dayId == s.dayId){
             val gap=b.gapTo(s,n)
             Box(Modifier.padding(top=5.dp).align(Alignment.CenterHorizontally)){
-                Caption("下一段   "+(b.plannedApproach(n)?.let {"路上约 $it 分"} ?: gap?.let {"间隔 $it 分 · 路耗待核"} ?: "路耗待核"))
+                val leg=b.currentApproach(s,n)
+                Caption("下一段   "+(if(leg?.covered==true)"上一段已到站" else leg?.displayMinutes?.let {"路上约 $it 分"} ?: gap?.let {"间隔 $it 分 · 路耗待核"} ?: "路耗待核"))
             }
         }
     }

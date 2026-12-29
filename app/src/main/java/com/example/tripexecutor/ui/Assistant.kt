@@ -119,12 +119,33 @@ internal fun Book.transferChange(revised:Book,change:Delta):String?{
                     }
                     Gap(13)
                 }
-                if(r.ai && r.changes.any{it.movesToPool() || it.preservesOriginal()})Caption("待安排里的站点仍保留照片和备注。关联调整需一起确认，之后可撤销。")
-                else if(r.changes.size>1)Caption(if(r.coupled) "关联的日期或时段需要一起采纳" else "还未写入 · 取消勾选即可保留原安排")
                 val reminders=r.note.lineSequence().filter{it.isNotBlank() && it !in issues && it!=protection}
                     .distinct().joinToString("\n")
-                if(reminders.isNotBlank())Caption(reminders)
-                RouteChanges(vm,r,revised,chosen.size==r.changes.size)
+                if(reminders.isNotBlank())Caption(reminders,Ink)
+                if(r.ai && r.changes.any{it.movesToPool() || it.preservesOriginal()})Caption("待安排保留照片和备注。关联调整可一起撤销。")
+                else if(r.changes.size>1)Caption(if(r.coupled)"一起采纳 · 可整组撤销" else "取消勾选即可保留原安排")
+                val all=chosen.size==r.changes.size
+                val legs=remember(r.book,revised){r.book.connectionChanges(revised)}
+                val options=vm.reviewRoads.checked?.takeIf{all}?.filter{
+                    it.affected in legs && (it.packet==null || vm.reviewRoads.allowed()) && it.stillValid(vm)
+                }
+                val connections=RoadPreview(legs,options,r.routePackets.keys.intersect(selected.toSet()))
+                val affected=chosen.mapNotNull{r.book.stop(it.id)?.dayId}.distinct()
+                val earliest=chosen.mapNotNull{r.book.stop(it.id)?.sortOrder}.minOrNull() ?: 0
+                val train=if(affected.size==1)revised.on(affected.first()).firstOrNull{
+                    it.departureAnchor() && it.sortOrder>=earliest && it.status==ItemStatus.PLANNED &&
+                        (it.id !in selected || r.book.stop(it.id)?.let{old->
+                            old.dayId==it.dayId && old.startLocalTime==it.startLocalTime && old.service==it.service &&
+                                old.title==it.title && old.purchased==it.purchased && old.fixedLevel==it.fixedLevel
+                        }==true)
+                } else null
+                if(train!=null) {
+                    val timed=vm.cloud.resources.timed(revised,train.dayId)
+                    val detail=connections.ticketDetail(timed,train,vm.journeyClock.instant())
+                    Gap(6)
+                    Band(Icons.Rounded.Lock,"保留 "+train.startLocalTime.orEmpty()+" "+(train.service ?: train.title),detail)
+                }
+                RouteChanges(vm,r,revised,all,connections)
                 issues.forEach { Caption(it,C.error) }
                 if(protection!=null)Caption(protection,C.error)
                 if(issues.isNotEmpty() && r.ai && protection==null && !r.readOnly){
@@ -138,20 +159,13 @@ internal fun Book.transferChange(revised:Book,change:Delta):String?{
                 val money=remember(r.book,revised){r.book.moneyChanges(revised)}
                 fun Book.activeMinutes()=route.sumOf{if(it.status==ItemStatus.SKIPPED)0 else it.durationMinutes ?: 0}
                 val minutes=revised.activeMinutes()-r.book.activeMinutes()
-                Gap(8)
-                Caption("停留变化 ${if(minutes>0)"+" else ""}$minutes 分钟"+if(money.isNotEmpty())
-                    " · 费用变化 "+money.joinToString("，") else "",coal)
-                r.book.items.filter{it.fixedLevel==FixedLevel.HARD && it.id !in selected}.take(4).forEach{Caption("保留 ${it.startLocalTime} ${it.title}")}
-
-                val affected=r.changes.mapNotNull {r.book.stop(it.id)?.dayId}.distinct()
-                if(affected.size==1){
-                    val train=r.book.on(affected.first()).firstOrNull {s->s.type==ItemType.TRANSIT && r.changes.none {it.id==s.id} && s.sortOrder>=(r.changes.mapNotNull {r.book.stop(it.id)?.sortOrder}.minOrNull() ?: 0)}
-                    if(train!=null) {
-                        val before=revised.on(train.dayId).lastOrNull {it.sortOrder<train.sortOrder && it.status!=ItemStatus.SKIPPED}
-                        val approach=revised.plannedApproach(train)
-                        val slack=before?.let {revised.gapTo(it,train)}?.let {if(train.gate!=null && approach!=null)it-train.gate-approach-(train.extraMinutes ?: 0) else null}
-                        Gap();Band(Icons.Rounded.Lock,"保留 ${train.startLocalTime.orEmpty()} ${train.service ?: train.title}",revised.connectionTo(train,Instant.now())?.let {"最晚 ${it.leave.toLocalTime()} 出发"+(slack?.let{m->if(m>=0)" · 原估算余 "+humanMinutes(m) else " · 缺 ${-m} 分"} ?: "")} ?: "出发时间或接驳待核实")
-                    }
+                val totals=listOfNotNull(
+                    if(minutes!=0 && (!r.grouped || "缩短 " !in reminders))"停留变化 "+(if(minutes>0)"+" else "")+minutes+" 分钟" else null,
+                    money.takeIf{it.isNotEmpty()}?.let{"费用变化 "+it.joinToString("，")})
+                if(totals.isNotEmpty())Caption(totals.joinToString(" · "),coal)
+                r.book.items.filter{it.fixedLevel==FixedLevel.HARD && it.id !in selected && it.id!=train?.id &&
+                    (affected.isEmpty() || it.dayId in affected)}.take(4).forEach{
+                    Caption("保留 "+it.startLocalTime.orEmpty()+" "+it.title)
                 }
                 Gap()
             }
@@ -273,20 +287,57 @@ internal fun Book.transferChange(revised:Book,change:Delta):String?{
     }
 }
 @Composable fun Replan(vm:MainViewModel,b:Book) {
-    var delay by rememberSaveable { mutableStateOf("30") }
     val d=b.day(vm.dayId) ?: return
+    val first=b.stop(vm.focus)?.takeIf{it.dayId==d.id} ?: b.current?.takeIf{it.dayId==d.id}
+        ?: b.on(d.id).firstOrNull{it.status==ItemStatus.PLANNED}
+    var delay by rememberSaveable(b.trip.id,d.id,first?.id){mutableStateOf((vm.replanSeed?.minutes ?: 30).toString())}
+    var stay by rememberSaveable(b.trip.id,d.id,first?.id){mutableStateOf(vm.replanSeed?.stay==true)}
+    val timed=remember(vm,b){derivedStateOf{vm.cloud.resources.timed(b)}}.value
+    val extraStay=stay && (delay.toIntOrNull() ?: 0)>0
+    val trial=remember(timed,d.id,first,delay,extraStay){
+        delay.toIntOrNull()?.let{timed.delayTrial(d.id,first?.id,it,false,extraStay)}
+    }
+    fun compare(option:DelayOption){
+        if(first==null || trial==null)return
+        val duration=(if(extraStay)"多停留" else "晚了")+delay+"分钟"
+        vm.words="从「"+first.title+"」"+duration+"。"+trial.suggestion.answer.lineSequence().first()+
+            "。请只试算受影响的接驳和时段。"+option.text+
+            "。这是约束上限，请核实际出入口、改后出发时段、费用和接续，不用时间差当路程。保留已购、寄存和必去，行不通就保留原案。"
+        vm.openAssistant(first.id,if(first.dayId==option.to?.dayId || option.to==null)"当天" else "全程")
+    }
     Sheet {
-        Head("晚了多久？",23)
+        Head(if(extraStay)"想多留多久？" else "晚了多久？",23)
         Caption(dayLabel(d))
-        Caption("从 ${b.stop(vm.focus)?.title ?: "当天第一站"} 开始")
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup(),
-            horizontalArrangement=Arrangement.spacedBy(15.dp)){
-            listOf(10,15,30,35,45,60).forEach{m->AiTab("$m 分",delay==m.toString()){delay=m.toString()}}
+        first?.let{Caption("从 ${it.title} 开始")}
+        BoxWithConstraints(Modifier.fillMaxWidth()){
+            val perRow=when((maxWidth.value/(36*LocalDensity.current.fontScale+12)).toInt()){
+                in 0..2->2
+                in 3..5->3
+                else->6
+            }
+            Column(Modifier.fillMaxWidth().selectableGroup()){
+                listOf(10,15,30,35,45,60).chunked(perRow).forEach{values->
+                    Row(Modifier.fillMaxWidth()){
+                        values.forEach{m->AiTab("$m 分",delay==m.toString(),Modifier.weight(1f)){delay=m.toString()}}
+                    }
+                }
+            }
         }
         var more by rememberSaveable {mutableStateOf(false)}
-        val best=remember(b,d.id,vm.focus,delay){delay.toIntOrNull()?.let{b.disruption(d.id,vm.focus,it,false)}}
+        val best=trial?.suggestion
+        val other=trial?.options.orEmpty()
         if(best!=null) {
-            if(best.changes.isEmpty()) Caption(best.answer,if("不变" in best.answer || "自由时间" in best.answer)Sub else C.error)
+            if(other.isNotEmpty()){
+                val pick=other.first()
+                Caption(best.answer.lineSequence().first(),C.error)
+                AiFrame(open={compare(pick)}){
+                    Head(pick.label,16)
+                    Gap(7)
+                    Caption(pick.condition)
+                    Gap(7)
+                    Caption("带入助手试算，确认后再发送",muted)
+                }
+            }else if(best.changes.isEmpty()) Caption(best.answer,if("不变" in best.answer || "自由时间" in best.answer)Sub else C.error)
             else AiFrame(open={vm.previewAdjustment(b,best)}){
                 Row(verticalAlignment=Alignment.CenterVertically){
                     Icon(JourneyIcons.route,null,tint=coal,modifier=Modifier.size(21.dp))
@@ -303,7 +354,16 @@ internal fun Book.transferChange(revised:Book,change:Delta):String?{
             Action("改程历史"){vm.go("改程历史")}
         }
         if(!more)return@Sheet
+        if(first!=null && first.status in setOf(ItemStatus.PLANNED,ItemStatus.ACTIVE)){
+            Row(Modifier.fillMaxWidth().selectableGroup(),horizontalArrangement=Arrangement.spacedBy(15.dp)){
+                AiTab("延误",!stay){stay=false}
+                AiTab("多停留",stay){stay=true}
+            }
+        }
         AiField(delay,"晚了几分钟，提前用负数"){delay=it}
+        other.drop(1).forEach{alternative->
+            Menu(alternative.label,alternative.condition+"。带入助手试算"){compare(alternative)}
+        }
         Menu("按坐标减少折返","只交换可移动站点的时段。按直线邻近比较，未查询道路。") {
             val stops=b.on(d.id)
             val plan=DayOptimizer().optimize(stops)
@@ -313,7 +373,9 @@ internal fun Book.transferChange(revised:Book,change:Delta):String?{
             }
             if(changes.isEmpty()) vm.report("没有可优化的坐标组合") else vm.change(b,changes,true)
         }
-        val alternate=remember(b,d.id,vm.focus,delay){delay.toIntOrNull()?.let{b.disruption(d.id,vm.focus,it,true)}}
+        val alternate=remember(timed,d.id,first,delay,extraStay){
+            delay.toIntOrNull()?.let{timed.disruption(d.id,first?.id,it,true,extraStay)}
+        }
         if(alternate!=null && alternate.changes.isNotEmpty() && alternate.changes!=best?.changes)
             Menu("优先压缩可选地点",alternate.answer){vm.previewAdjustment(b,alternate)}
         if(delay.toIntOrNull()==null)Caption("请填写分钟数，提前可用负数。",C.error)

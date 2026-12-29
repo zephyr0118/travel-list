@@ -99,6 +99,8 @@ class Exchange(TestCase):
                     client.call(cmd,args)
                 self.assertFalse(exc.exception.sent)
             self.assertEqual({"status":"ready"},client.call(STATUS,{}))
+        self.assertEqual(dict(name="along-travel",version=mcp.__version__),
+                         peer.requests[0]["params"]["clientInfo"])
         self.assertEqual(["initialize","notifications/initialized","tools/list","tools/call"],
                          [v["method"] for v in peer.requests])
 

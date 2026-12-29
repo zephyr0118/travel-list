@@ -1,6 +1,7 @@
 package com.example.tripexecutor.platform
 
 import android.content.Context
+import com.example.tripexecutor.data.fingerprint
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -35,7 +36,47 @@ class SecureKeyStore @Inject constructor(@ApplicationContext context: Context) {
     fun delete(provider: String) { preferences.edit().remove(provider).apply() }
     fun clear() { preferences.edit().clear().apply() }
 
-    private fun key(): SecretKey {
+    // Private writing has a separate lifecycle from provider credentials.
+    // A sign-out or removal of a cloud key must not delete a travel diary.
+    private val journals=context.getSharedPreferences("journals90",Context.MODE_PRIVATE)
+    private fun journalPrefix(trip:String)=trip.encodeToByteArray().fingerprint()+"."
+    private fun slot(trip:String,day:String)=journalPrefix(trip)+day.encodeToByteArray().fingerprint()
+
+    @Synchronized internal fun readJournal(trip:String,day:String):String?{
+        val id=slot(trip,day)
+        val stored=journals.getString(id,null) ?: return null
+        val (iv,encrypted)=stored.split(':',limit=2)
+        return Cipher.getInstance("AES/GCM/NoPadding").run{
+            init(Cipher.DECRYPT_MODE,key(),GCMParameterSpec(128,Base64.decode(iv,Base64.NO_WRAP)))
+            updateAAD(id.encodeToByteArray())
+            doFinal(Base64.decode(encrypted,Base64.NO_WRAP)).decodeToString()
+        }
+    }
+    @Synchronized internal fun writeJournal(trip:String,day:String,prior:String?,text:String?){
+        require(text==null || text.length in 1..4000)
+        check(readJournal(trip,day)==prior)
+        val id=slot(trip,day)
+        if(text==null){
+            check(journals.edit().remove(id).commit())
+            return
+        }
+        val encrypted=Cipher.getInstance("AES/GCM/NoPadding").run{
+            init(Cipher.ENCRYPT_MODE,key())
+            updateAAD(id.encodeToByteArray())
+            Base64.encodeToString(iv,Base64.NO_WRAP)+":"+Base64.encodeToString(doFinal(text.encodeToByteArray()),Base64.NO_WRAP)
+        }
+        check(journals.edit().putString(id,encrypted).commit())
+    }
+    @Synchronized internal fun eraseJournals(trip:String){
+        val prefix=journalPrefix(trip)
+        val ids=journals.all.keys.filter{it.startsWith(prefix)}
+        if(ids.isEmpty())return
+        val edit=journals.edit()
+        ids.forEach{edit.remove(it)}
+        check(edit.commit())
+    }
+
+    @Synchronized private fun key(): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (store.getKey(alias, null) as? SecretKey)?.let { return it }
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {

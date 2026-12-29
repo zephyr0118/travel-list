@@ -30,7 +30,7 @@ import kotlinx.serialization.json.*
 import org.junit.*
 import org.junit.runners.MethodSorters
 import java.io.File
-import java.time.LocalDate
+import java.time.ZonedDateTime
 import java.time.ZoneId
 import java.util.UUID
 
@@ -233,10 +233,13 @@ class AiCloudProof80Test {
 
     @Test fun arrivalReminderUsesTheSavedTimeAndTheAndroidPermissionDialog(){
         check(Build.VERSION.SDK_INT>=33 && !CloudAlerts.permission(context)){"Run on a fresh API 33+ debug sandbox"}
-        val date=LocalDate.now(ZoneId.of("Asia/Shanghai")).plusDays(4).toString()
+        // Exercise the real trigger window, including early-delivery rejection.
+        // Leave time for the Android permission sheet without changing device time.
+        val start=ZonedDateTime.now(ZoneId.of("Asia/Shanghai")).plusMinutes(17).withSecond(0).withNano(0)
+        val date=start.toLocalDate().toString()
         val itinerary=StructuredItinerary(tripName=name,startDate=date,timezone="Asia/Shanghai",
             days=listOf(ParsedDay(1,date=date,city="北京",items=listOf(
-                ParsedItem("景山公园",startTime="10:00",durationMinutes=65)
+                ParsedItem("景山公园",startTime=start.toLocalTime().toString(),durationMinutes=65)
             ))))
         val trip=runBlocking{
             val key=vm.repo.importItinerary(itinerary)
@@ -274,11 +277,19 @@ class AiCloudProof80Test {
         awaitSystem("The saved reminder was not scheduled"){registered()!=null}
         val pending=checkNotNull(registered())
         leaveApp()
-        // Deliver the exact alarm registered by the editor, without changing the device clock.
+        val at=start.minusMinutes(15).toInstant().toEpochMilli()
+        check(at-System.currentTimeMillis()>2000)
         pending.send()
-        openShade("建议出发",stop.title,false)
+        SystemClock.sleep(1200)
+        check(manager.activeNotifications.none{it.id==stop.id.hashCode()})
+        SystemClock.sleep((at-System.currentTimeMillis()+500).coerceAtLeast(0))
+        // Inexact device alarms may be batched. Deliver only the registered
+        // PendingIntent and only after the real user-selected threshold.
+        if(manager.activeNotifications.none{it.id==stop.id.hashCode()})pending.send()
+        val local=start.format(java.time.format.DateTimeFormatter.ofPattern("MM/dd HH:mm OOOO"))
+        openShade("行程提醒",stop.title+" · "+local,false)
         shot("trip-notification")
-        tapNotice("建议出发")
+        tapNotice("行程提醒")
         rule.waitUntil(12_000){vm.book.value?.trip?.id==trip.trip.id && vm.screen=="日程"}
         tag("station:"+stop.id).assertIsDisplayed()
         shot("trip-notification-open")

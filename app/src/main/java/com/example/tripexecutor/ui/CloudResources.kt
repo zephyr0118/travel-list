@@ -89,9 +89,11 @@ internal fun JsonObject.publicPhoto(entity:String):OpenPhoto? {
     val height=cloudLong("height")?.takeIf{it in 1..120_000}?.toInt() ?: return null
     fun focus(index:Int)=(cloudList("focus").getOrNull(index) as? JsonPrimitive)?.floatOrNull
         ?.takeIf{it in .1f.. .9f} ?: .5f
+    val hints=cloudList("cropHints").takeIf{it.size==6}?.mapNotNull{(it as? JsonPrimitive)?.floatOrNull}
+        ?.takeIf{it.size==6 && it.all{v->v in .1f.. .9f}}.orEmpty()
     return OpenPhoto(digest,entity,filename,page,terms.by,terms.label,terms.terms,width,height,stamp(),
         preview=url,sourceId=page,sourceHash=digest,confidence=95,cropAllowed=true,redistribution=true,
-        proof="公共地点与授权图像匹配",attribution=terms.attribution,focusX=focus(0),focusY=focus(1))
+        proof="公共地点与授权图像匹配",attribution=terms.attribution,focusX=focus(0),focusY=focus(1),cropHints=hints)
 }
 
 private suspend fun publicBytes(photo:OpenPhoto):ByteArray{
@@ -317,6 +319,7 @@ internal class CloudResources(private val vm:MainViewModel,
     private val segments=mutableStateMapOf<String,Map<String,SegmentLink>>()
     private val comparisons=mutableStateMapOf<String,Map<String,List<CloudApproach>>>()
     val photos=mutableStateMapOf<String,List<Photo>>()
+    private val catalogue=mutableStateMapOf<String,List<CloudPhoto>>()
     private val previews=mutableStateMapOf<String,Map<String,Photo>>()
     internal fun sharingPhotos(job:CloudJob,keys:Set<String>):List<Photo>{
         if(binding[job.key]?.startsWith(job.resultKey+"-")!=true)return emptyList()
@@ -350,7 +353,7 @@ internal class CloudResources(private val vm:MainViewModel,
         albums.values.forEach(PublicData::closeStationAlbum)
         albums.clear()
         tasks.clear();binding.clear();interrupted.clear();photos.clear();walks.clear();stations.clear();legs.clear();loading.clear()
-        segments.clear();comparisons.clear()
+        segments.clear();comparisons.clear();catalogue.clear()
     }
     fun forgetPictures(){
         clearIllustrations()
@@ -363,7 +366,7 @@ internal class CloudResources(private val vm:MainViewModel,
     fun drop(key:String){
         JourneyArt.drop(key);supplements.remove(key);expected.remove(key);previews.remove(key)
         tasks.remove(key)?.cancel();binding.remove(key);walks.remove(key);stations.remove(key);legs.remove(key);photos.remove(key);loading.remove(key)
-        segments.remove(key);comparisons.remove(key);interrupted.remove(key)
+        segments.remove(key);comparisons.remove(key);interrupted.remove(key);catalogue.remove(key)
         albums.remove(key)?.let(PublicData::closeStationAlbum)
     }
     fun site(trip:String,s:ItemEntity):CloudWalk?{
@@ -407,6 +410,10 @@ internal class CloudResources(private val vm:MainViewModel,
             job.resourceTrip==plan.job.resourceTrip && segments[job.key]?.get(plan.view.link.stamp)===plan.view.link
     }
     suspend fun compare(plan:SegmentPlan,mode:String,refresh:Boolean) {
+        retainSegment(plan,previewSegment(plan,mode,refresh))
+    }
+    /** A candidate must not replace a saved route when the preview is cancelled. */
+    suspend fun previewSegment(plan:SegmentPlan,mode:String,refresh:Boolean=false):JsonObject {
         fun checkScope(){
             if(!plan.view.link.allows(mode) || !canCompare(plan))throw CloudFailure("交通查询暂时不可用，已保留原路线。",true)
         }
@@ -420,10 +427,20 @@ internal class CloudResources(private val vm:MainViewModel,
         withContext(Dispatchers.Default){
             view.link.decode(job,packet,mode,view.window) ?: throw CloudFailure("这段交通的地点或时间不一致，请在地图中核对。",true)
         }
+        return packet
+    }
+    suspend fun retainSegment(plan:SegmentPlan,packet:JsonObject){
+        val cloud=vm.cloud
+        val (job,view)=plan
+        if(!canCompare(plan))return
+        val service=cloud.requireService()
+        withContext(Dispatchers.Default){
+            requireNotNull(view.link.decode(job,packet,window=view.window))
+        }
         // Never hold a job lock across a network wait. A supplement, undo,
         // removal or revocation during the request invalidates its response.
         cloud.lock(job.key).withLock {
-            checkScope()
+            if(!canCompare(plan))return@withLock
             val links=segments[job.key] ?: return@withLock
             val saved=withContext(Dispatchers.IO){service.vault.keepSegment(job,packet)}
             val latest=withContext(Dispatchers.Default){decodeSegments(job,links.values,saved)}
@@ -438,6 +455,15 @@ internal class CloudResources(private val vm:MainViewModel,
                 tasks[job.key]?.isActive==true
         }
     }
+    suspend fun reloadSegments(job:CloudJob,service:CloudSync){
+        vm.cloud.lock(job.key).withLock {
+            val links=segments[job.key] ?: return@withLock
+            val packets=withContext(Dispatchers.IO){service.vault.segments(job)}
+            val rows=withContext(Dispatchers.Default){decodeSegments(job,links.values,packets)}
+            if(links===segments[job.key] && vm.cloud.get(job.key)?.sameReceipt(job)==true)
+                comparisons[job.key]=rows
+        }
+    }
     fun measured(before:ItemEntity,row:ItemEntity,book:Book?=null):CloudApproach? {
         if(book!=null)return segment(book,before,row)?.view?.current
         if(row.travelEvidence?.contains("\"incomingReceipt\"")!=true)return null
@@ -450,6 +476,26 @@ internal class CloudResources(private val vm:MainViewModel,
             if(route.matchesPair(before,row))return route
         }
         return null
+    }
+    /** Project the exact receipt shown by the leg sheet into the read-only
+     * travel clock. Never choose a faster, unselected comparison here. */
+    fun timed(book:Book,dayId:String?=null):Book{
+        val current=buildMap {
+            for(day in book.days){
+                if(dayId!=null && day.id!=dayId)continue
+                val rows=book.on(day.id).filter{it.status!=ItemStatus.SKIPPED}
+                for((a,z) in rows.zipWithNext()){
+                    val item=measured(a,z,book) ?: continue
+                    val proof=item.proof ?: continue
+                    val visit=item.prior.visit?.visitStamp() ?: continue
+                    val clock=ConnectionClock(item.key.mode,visit,proof.departure?.toEpochSecond(),proof.seconds,
+                        item.line.checkedAt,proof.validUntil,item.line.distanceMeters,proof.walking.takeIf{item.key.mode=="公交"},
+                        streetOnly=item.frontage.isNotEmpty())
+                    if(clock.valid())put(z.id,RouteReading(a,z,clock))
+                }
+            }
+        }
+        return if(current==book.readings)book else book.copy(readings=current)
     }
     fun adoptedApproach(book:Book,row:ItemEntity):CloudApproach?{
         book.departureFor(row)?.let{measured(it,row,book)}?.let{return it}
@@ -485,6 +531,7 @@ internal class CloudResources(private val vm:MainViewModel,
             if(!job.pictureScope || job.legacy || job.localOnly || job.brief==null ||
                 key!=cloud.selected && (job.resourceTrip==null || job.resourceTrip!=vm.chosen.value))continue
             if(loading[key]==true || binding[key]!=owner || owner!=job.mediaOwner(generation))continue
+            if(OfflinePins.picturesPaused(mediaContext,job.resourceTrip))continue
             interrupted.remove(key)
             cloud.launchWork(onError={}){
                 val result=cloud.requireService().read(job)
@@ -494,7 +541,29 @@ internal class CloudResources(private val vm:MainViewModel,
             }
         }
     }
-    fun accept(job:CloudJob,result:CloudResult,retry:Boolean=false){
+    /** Only current adopted station identities may claim a picture. */
+    fun offlineCatalogue(trip:String)=vm.cloud.history.filter{
+        it.resourceTrip==trip && it.pictureScope && binding[it.key]?.startsWith(it.resultKey+"-")==true
+    }.associateWith{catalogue[it.key].orEmpty()}
+
+    suspend fun resumePictures(job:CloudJob,missing:Set<String>,generation:Long){
+        if(missing.isEmpty())return
+        val cloud=vm.cloud
+        fun permitted()=cloud.canSync && cloud.connected && job.pictureScope && !job.localOnly && !job.legacy &&
+            !OfflinePins.picturesPaused(mediaContext,job.resourceTrip) &&
+            mediaContext.publicInfoEnabled() && generation==publicWrites.generation() &&
+            cloud.get(job.key)?.let{it.sameReceipt(job) && it.resourceTrip==job.resourceTrip &&
+                it.pictureScope && it.albumSaved==job.albumSaved}==true
+        if(!permitted())return
+        tasks[job.key]?.join()
+        if(!permitted())return
+        val result=cloud.requireService().read(job)
+        if(!permitted())return
+        accept(job,result,true,missing)
+        tasks[job.key]?.join()
+    }
+
+    fun accept(job:CloudJob,result:CloudResult,retry:Boolean=false,only:Set<String>?=null){
         if(result.draft==null)return
         val generation=publicWrites.generation()
         val owner=job.mediaOwner(generation)
@@ -535,6 +604,7 @@ internal class CloudResources(private val vm:MainViewModel,
             }else emptyMap()
             if(binding[job.key]!=owner)return@launchWork
             segments[job.key]=bundle.segments
+            catalogue[job.key]=bundle.photos
             comparisons[job.key]=restored
             walks[job.key]=bundle.walks
             stations[job.key]=bundle.stations
@@ -561,20 +631,27 @@ internal class CloudResources(private val vm:MainViewModel,
                                 withContext(Dispatchers.IO){
                                     val ctx=mediaContext
                                     val cached=item.photo.available(ctx,true)
-                                    val photo=if(cached)item.photo else{
+                                    // Do not cancel the shared resource job or discard a partially
+                                    // built album. Stop admitting downloads after each slot opens.
+                                    val photo=offlinePicture(item.photo.takeIf{cached},
+                                        {OfflinePins.picturesPaused(ctx,job.resourceTrip)}){
+                                        if(only!=null && (item.photo.image !in only || !vm.cloud.connected ||
+                                            !vm.cloud.canSync))return@withContext null
+                                        if(offlineDownloads(listOf(item.photo.image),emptySet(),true,ctx.filesDir.usableSpace).isEmpty())
+                                            return@withContext null
                                         if(vm.cloud.privateMode || !job.pictureScope || !ctx.publicInfoEnabled() ||
                                             !retry && job.created<=PublicData.mediaClearedAt(ctx))
                                             return@withContext null
                                         val bytes=loadPhoto(item.photo)
                                         currentCoroutineContext().ensureActive()
                                         PhotoCache.accept(ctx,item.photo,bytes,generation)
-                                    }
+                                    } ?: return@withContext null
                                     item.publicKeys.forEach{PublicData.acceptPublicImage(ctx,it,photo,generation,fileRestored=!cached)}
                                     if(album!=null)item.stationKeys.forEach{
                                         PublicData.acceptStationImage(ctx,album,it,photo,generation,restored=!cached)
                                     }
                                     if(!photo.available(ctx,true))return@withContext null
-                                    PhotoFraming.remember(photo.uri(ctx),item.photo.focusX,item.photo.focusY)
+                                    PhotoFraming.remember(photo.uri(ctx),item.photo.focusX,item.photo.focusY,item.photo.cropHints)
                                     Photo(photo.uri(ctx),item.title+" · © "+photo.artist+" · "+photo.license+
                                         " · 显示时按比例缩放或裁切",true,photo.page,photo.terms,
                                         photo.width,photo.height,shareCredit=photo.exportCredit())
@@ -720,7 +797,7 @@ internal val CloudJob.pictureScope get()=search && !legacy && (approved || accep
 
 @Composable internal fun CloudStationDetails(vm:MainViewModel,job:CloudJob,book:Book,row:ItemEntity){
     currentVisit(vm,book,row,job)?.let { site ->
-        VisitEntrance(row,site,compact=true,pictures=listOfNotNull(
+        VisitEntrance(row,site,book,compact=true,pictures=listOfNotNull(
             vm.cloud.resources.preview(job,row,row.city ?: book.day(row.dayId)?.primaryCity)))
     }
     val receipt=vm.cloud.resources.station(job,book,row)

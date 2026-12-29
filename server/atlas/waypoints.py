@@ -38,15 +38,24 @@ _FRONTAGES = {
 
 def walk_frontage(place):
     site = _FRONTAGES.get(place["id"])
+    reviewed = site is None
+    if reviewed:
+        from .approaches90 import reviewed_frontage
+        site = reviewed_frontage(place)
     if not site or (place["name"], place["district"]) != site[:2]:
         return None
     label, district, marker, y, x, street, way, evidence = site
+    extra = {}
+    if reviewed:
+        from .common import coords, metres
+        # Distinct from the road snap offsets. Never add this to the route.
+        extra["catalogueOffsetM"] = round(metres(coords(place), (y, x)))
     return dict(id=marker, name=label+" · "+street, city=place["city"], district=district,
                 kind="street", lat=y, lon=x, crs="WGS84", source=OSM, url=reference(marker)[1],
                 role="STREET_POINT", precision="street_frontage", anchorFor=label,
                 anchorSourceUrl=evidence, streetUrl=reference(way)[1], parentId=place["id"],
                 snapshotAt=OSM_DATE, pedestrianOnly=True, confidence="high",
-                reason="仅按临街路段估算步行衔接，实际入口、过街位置和开放情况以现场标识为准")
+                reason="仅按临街路段估算步行衔接，实际入口、过街位置和开放情况以现场标识为准", **extra)
 
 
 def _feature(ident, city, district, name, kind, lat, lon, q=""):
@@ -141,7 +150,7 @@ FEATURES = {item["id"]: item for item in (
 # Only explicit, reviewed names. A missing regional package or conflicting
 # district/type is never permission to point at a similarly named object.
 _BINDINGS = [
-    ("佛山", "w520336814", "华盖路步行街 大良华盖路步行街 顺德华盖路步行街"),
+    ("佛山", "w520336814", "华盖路步行街 大良华盖路步行街 顺德华盖路步行街 大良华盖路商业步行街 华盖路商业步行街"),
     ("香港", "w244106714", "大澳吉慶街 大澳吉庆街 吉慶街 吉庆街"),
     ("沈阳", "Q5976633", "小南教堂 小南天主教堂 南关天主教堂 沈阳天主教堂"),
     ("郑州", "n3667615213", "登封汽车总站 登封客运总站 登封汽车客运总站 登封汽车客车总站"),

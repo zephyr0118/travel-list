@@ -75,9 +75,7 @@ import java.time.format.DateTimeFormatter
     Menu("规划记录","云端保留 7 天。已取回的成稿加密保留在本机。",Icons.Rounded.History){vm.go("规划记录")}
     if(cloud.canSync && cloud.ready){
         CloudMemory(vm)
-        CloudToggle("缺图时自动绘制 AI 示意","先找实景，缺图景点逐个补绘，不限张数，可能按张计费。只用公开地名和季节，不画导航与出入口。关闭后新行程只取实景。",mode.fillSights==true){enabled->
-            cloud.launchWork{cloud.saveOptions{it.copy(autoArt=enabled,fillSights=enabled)}}
-        }
+        ArtPreferences(cloud,mode)
         CloudAlertSetting(vm)
     }
     if(mode.approvedSessions.isNotEmpty())Action("恢复所有会话逐次确认"){cloud.stopApprovals()}
@@ -112,7 +110,15 @@ import java.time.format.DateTimeFormatter
             AiField(value,"常用旅行偏好",lines=3,hint="例如，爱拍日落，尽量少换酒店"){value=it}
             Caption(value.length.toString()+" / 800 字")
             if(!valid)Caption("请精简文字并移除链接、证件号码、联系方式或密钥。",C.error)
-            HabitReview(vm,value){value=it}
+            Strip{
+                for(tag in listOf("少折返","愿意早起","爱拍照","高密度")){
+                    val chosen=tag in value
+                    val updated=listOf(value.trim(),tag).filter{it.isNotBlank()}.joinToString("，")
+                    Action(tag,filled=chosen,enabled=!chosen && updated.length<=800){value=updated}
+                }
+            }
+            CloudToggle("显示打卡建议入口","只在你点选后读取本机记录，可随时关闭。",cloud.offerHabits,cloud::showHabitControl)
+            if(cloud.offerHabits)HabitReview(vm,value){value=it}
             if(memory.isNotBlank()){
                 Gap()
                 Caption("删除会停止今后使用，不影响已提交的规划与单独设置的会话偏好。")
@@ -284,11 +290,14 @@ internal fun String.notePages():List<String>{
     val includePreferences=disclosure.includePreferences
     val offerArt=selected.online && selected.routes && request.intent=="plan" && !request.sensitive &&
         request.trip==null && request.previous==null && request.prior==null
-    var fillSights by remember(disclosure){mutableStateOf(cloud.options.fillSights ?: true)}
+    var pictures by remember(disclosure){mutableStateOf(cloud.options.artChoice())}
+    val once=disclosure.justThisTime.takeIf{cloud.offerHabits}.orEmpty()
+    val outgoing=request.withPreferences(includePreferences,once)
+    val maySend=!sending && outgoing!=null && (!offerArt || pictures.valid)
     fun submit(always:Boolean){
         if(!configured){studio.cloudConsent=null;vm.go("设置");return}
-        cloud.send(if(includePreferences)request else request.copy(preferences=""),always,studio.mask,studio.localOcr,selected,
-            fillSights.takeIf{offerArt})
+        cloud.send(outgoing ?: return,always && once.isBlank(),studio.mask,studio.localOcr,selected,
+            pictures.takeIf{offerArt})
     }
     AiSheet(
         modifier=Modifier.testTag("cloud:permission"),busy=sending,
@@ -314,7 +323,7 @@ internal fun String.notePages():List<String>{
                 Gap(16)
                 AiSection("这次会发送")
                 Gap(5)
-                Caption(listOfNotNull("本次要求",if(includePreferences)"已选偏好" else null,
+                Caption(listOfNotNull("本次要求",if(includePreferences || once.isNotBlank())"已选偏好" else null,
                     if(request.trip!=null)"当前行程的站名、日期、时间、锁定范围和接驳余量，以及已核对的公共上下车站名和所在城市" else null,
                     if(request.previous!=null || request.prior!=null)"上个草案的时间、公开站名及已核对的上下车站和城市" else null,
                     if(request.notes.isNotEmpty())request.notes.size.toString()+" 条所选资料" else null,
@@ -323,6 +332,10 @@ internal fun String.notePages():List<String>{
                 if(request.preferences.isNotBlank()){
                     Gap(6)
                     CloudToggle("带上旅行偏好",request.preferences,includePreferences){if(!sending)disclosure.includePreferences=it}
+                }
+                if(configured && cloud.offerHabits && request.intent=="plan" && !request.sensitive){
+                    HabitReview(vm,once,temporary=true,enabled=!sending){disclosure.justThisTime=it}
+                    if(outgoing==null)Caption("偏好文字较长，请精简后再发送。",C.error)
                 }
                 if(request.appendTo!=null){
                     Gap(6)
@@ -355,21 +368,25 @@ internal fun String.notePages():List<String>{
                 Gap(4)
                 CloudToggle("查公开资料与配图","按需向地图、天气、铁路、航班或搜索服务提交必要的公开地名、日期和查询词。关闭后仅用已有资料和公共离线索引。",selected.online,selected::research)
                 if(selected.online)CloudToggle("查实际道路","按需向路线服务发送两端公共地点坐标、出行方式和计划出发时间。",selected.routes,selected::routing)
-                if(offerArt)CloudToggle("缺图时自动绘制 AI 示意","先找真实照片，仍缺图的景点逐个绘制。不限张数，可能按张计费。会记住选择，可在设置中关闭。",fillSights){if(!sending)fillSights=it}
+                if(offerArt){
+                    ArtSelection(pictures){if(!sending)pictures=it}
+                    Caption("配图选择会用于以后的规划，可在设置中修改。")
+                }
                 Gap(7)
                 Caption("沿途云端 · "+(cloudModels[cloud.options.model] ?: "自动选择")+"。模型和搜索按服务商规则计费。")
                 Gap(6)
                 if(!studio.configured)Caption("先在设置中填写个人服务密钥。离线草案无需密钥。",C.error)
                 if(!cloud.canSync)Caption("请前往设置检查本机模式及云端授权。",C.error)
-                if(!request.sensitive && configured && (request.preferences.isBlank() || includePreferences)){
+                if(once.isBlank() && !request.sensitive && configured && (request.preferences.isBlank() || includePreferences)){
                     Caption("持续允许只适用于本会话的这类内容。添加图片、笔记或改变发送范围时会重新确认。")
-                    Action("本会话持续允许",Icons.Rounded.DoneAll,enabled=!sending){submit(true)}
+                    Action(if(offerArt && pictures.draws)"本会话允许发送和绘图计费" else "本会话持续允许",
+                        Icons.Rounded.DoneAll,enabled=maySend){submit(true)}
                 }
                 if(sending)CloudPreparing(cloud)
                 if(studio.lastError.isNotBlank())Caption(studio.lastError,C.error)
             }
         },
-        confirmButton={Action(when{!configured->"去设置";offerArt && fillSights->"发送并允许按张计费";else->"仅这次发送"},filled=true,enabled=!sending){submit(false)}},
+        confirmButton={Action(when{!configured->"去设置";offerArt && pictures.draws->"发送并允许按张计费";else->"仅这次发送"},filled=true,enabled=maySend){submit(false)}},
         dismissButton={Action("保持离线",enabled=!sending){cloud.local(studio)}}
     )
 }

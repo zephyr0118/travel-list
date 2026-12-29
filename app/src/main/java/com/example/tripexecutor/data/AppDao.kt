@@ -43,6 +43,10 @@ interface AppDao {
     // Read only the fields needed for an explicitly requested on-device summary.
     @Query("""SELECT i.dayId AS day, i.arrivedAt AS arrived, i.actualCompletedAt AS finished,
        COALESCE(i.timezoneId,d.timezoneId,t.defaultTimezoneId) AS zone,
+       i.id AS item, CASE WHEN i.type IN ('SIGHTSEEING','ACTIVITY') THEN i.durationMinutes END AS planned,
+       CASE WHEN COALESCE(t.people,1)>1 OR i.notes LIKE '%临时打车%' OR i.notes LIKE '%大雨%'
+           OR i.notes LIKE '%暴雨%' OR i.notes LIKE '%航班取消%' OR i.notes LIKE '%临时改签%'
+           OR i.notes LIKE '%同行人%' OR i.notes LIKE '%紧急%' THEN 1 ELSE 0 END AS exception,
        CASE WHEN instr(i.sourceType,'｜抵达')>0 THEN
          substr(i.sourceType, instr(i.sourceType,'｜抵达')+3,16) END AS selection
        FROM items i JOIN trips t ON i.tripId=t.id JOIN days d ON d.id=i.dayId AND d.tripId=t.id
@@ -53,6 +57,17 @@ interface AppDao {
        AND i.type IN ('FOOD','SIGHTSEEING','SHOPPING','ACTIVITY')
        ORDER BY i.actualCompletedAt DESC LIMIT 360""")
     suspend fun checkInSignals():List<CheckInSignal>
+
+    // Only short, manual versions of trips that contain genuine check-ins.
+    // Filter entirely on device. Never copy an edit into a preference.
+    @Query("""SELECT r.changes FROM revisions r JOIN trips t ON t.id=r.tripId
+        WHERE r.assistant=0 AND t.status IN ('IN_PROGRESS','COMPLETED') AND t.archived=0
+        AND COALESCE(t.theme,'')<>'虚构演练' AND COALESCE(t.people,1)=1
+        AND length(r.changes)<=65536 AND instr(r.changes,'durationMinutes')>0
+        AND EXISTS (SELECT 1 FROM items i WHERE i.tripId=r.tripId AND i.status='COMPLETED'
+            AND i.arrivedAt IS NOT NULL AND i.actualCompletedAt IS NOT NULL)
+        ORDER BY r.seq DESC LIMIT 60""")
+    suspend fun recentManualAdjustments():List<String>
 
     @Query("""SELECT i.id,i.tripId,i.title,i.dayId,i.type,COALESCE(NULLIF(TRIM(i.city),''),d.primaryCity) AS city,
         i.countryCode,i.latitude,i.longitude,i.datum,d.date,
@@ -66,18 +81,25 @@ interface AppDao {
     // Only city/day rows from upcoming public itineraries. No itinerary text,
     // user coordinates, attachments or booking fields leave Room for this job.
     @Query("""
-        SELECT DISTINCT d.primaryCity AS city, d.date AS date
+        SELECT DISTINCT COALESCE(NULLIF(TRIM(s.city),''),d.primaryCity) AS city,
+          DATE(d.date,COALESCE(s.dateShift,0)||' days') AS date
         FROM days d JOIN trips t ON d.tripId=t.id
+        JOIN items s ON s.dayId=d.id AND s.tripId=t.id
         WHERE t.archived=0 AND t.status IN ('UPCOMING','IN_PROGRESS')
         AND t.guideHash IS NULL AND t.guideInfo IS NULL AND COALESCE(t.theme,'')!='虚构演练'
-        AND d.date BETWEEN :first AND :last AND d.primaryCity IS NOT NULL
-        AND EXISTS (SELECT 1 FROM items i WHERE i.dayId=d.id AND i.status IN ('PLANNED','ACTIVE'))
+        AND DATE(d.date,COALESCE(s.dateShift,0)||' days') BETWEEN :first AND :last
+        AND COALESCE(NULLIF(TRIM(s.city),''),d.primaryCity) IS NOT NULL AND s.status IN ('PLANNED','ACTIVE')
         AND NOT EXISTS (SELECT 1 FROM items i WHERE i.tripId=t.id AND (
             i.sourceVisit IS NOT NULL OR i.sourceType LIKE '导入%' OR i.sourceType IN ('HTML','LOCAL')
             OR (COALESCE(i.sourceType,'')='' AND COALESCE(i.sourceText,'')!='')
-        )) ORDER BY d.date,d.primaryCity
+        )) ORDER BY date,city
     """)
     suspend fun departureDays(first:String,last:String):List<DepartureDay>
+
+    @Transaction suspend fun departureBook(id:String):com.example.tripexecutor.domain.Book? {
+        val trip=getTrip(id) ?: return null
+        return com.example.tripexecutor.domain.Book(trip,getDays(id),getTripItems(id))
+    }
 
     @Query("SELECT id FROM trips WHERE guideHash=:hash ORDER BY createdAt LIMIT 1")
     suspend fun imported(hash:String):String?

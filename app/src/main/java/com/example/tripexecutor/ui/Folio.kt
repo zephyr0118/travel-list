@@ -282,7 +282,7 @@ internal fun ItemEntity.galleryRevision(trip: TripEntity, cityHint: String?, pen
     else GalleryRail(listOf(illustration)){zoomUri=it.uri}
  }
  if (!warning) PalaceBooking(vm, sourceGuide, s, b.day(s.dayId))
- if (site!=null) VisitEntrance(s,site,pictures=photos.ifEmpty { listOfNotNull(illustration) })
+ if (site!=null) VisitEntrance(s,site,b,pictures=photos.ifEmpty { listOfNotNull(illustration) })
  if (resolved!=null && photos.isEmpty() && illustration==null && s.visitable()) {
     SightPhotoStatus(vm,b.trip,s,city)
  }

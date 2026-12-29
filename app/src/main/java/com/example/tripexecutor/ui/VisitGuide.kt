@@ -27,6 +27,7 @@ import kotlinx.serialization.json.Json
     val y: Int? = null,
     val x: Int? = null,
     val aliases: List<String> = emptyList(),
+    val highlight:Boolean = false,
 ) {
     val point get() = if (y != null && x != null && y in -85_000_000..85_000_000 &&
         x in -180_000_000..180_000_000 && (x != 0 || y != 0)) GeoPoint(y/1e6,x/1e6) else null

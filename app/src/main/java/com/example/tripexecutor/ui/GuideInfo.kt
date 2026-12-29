@@ -162,8 +162,9 @@ import kotlinx.coroutines.*
     val limit = when {
         booking != null -> booking
         ticket -> {
-            val previous = b.on(s.dayId).takeWhile { it.id != s.id }.lastOrNull()
-            val timing = previous?.let { b.legTiming(it, s) }
+            val previous = b.departureFor(s)
+            val evidence = b.currentApproach(previous,s)
+            val timing = previous?.let { b.legTiming(it,s,evidence?.minutes) }
             val moving = timing?.latestStart?.takeUnless { timing.includesApproach }?.let { "最迟 $it 动身" }
             val action = when (model.kind) {
                 StopLayout.AIR -> "到机场"
@@ -316,6 +317,7 @@ import kotlinx.coroutines.*
     val showSources = remember(s.travelEvidence) {
         s.travelEvidence != null && s.stationSources()?.entries?.isEmpty() != true
     }
+    if (s.type == ItemType.FOOD) MealWindow(vm, b, s)
     if (facts.isEmpty() && entry == null && window == null && !showSources && !arrival) return
     val framed=LocalSightDrawer.current && (facts.isNotEmpty() || entry!=null || window!=null || arrival)
     val information:@Composable ()->Unit = {

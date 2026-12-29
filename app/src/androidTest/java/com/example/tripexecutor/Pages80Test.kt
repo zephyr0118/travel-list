@@ -355,7 +355,8 @@ class Pages80Test:TripScreenFixture("pages80") {
             // Start/end wheels expose the same labels. Restrict the tap to
             // the visible value within the end-hour column, even at 09:00.
             val bounds=wheel.fetchSemanticsNode().boundsInRoot
-            val options=rule.onAllNodes(hasText(desired) and hasClickAction())
+            val options=rule.onAllNodes(hasText(desired) and hasClickAction() and
+                hasAnyAncestor(hasContentDescription("结束小时")))
             val index=options.fetchSemanticsNodes().mapIndexedNotNull { n, node ->
                 n.takeIf { bounds.contains(node.boundsInRoot.center) && !node.boundsInRoot.isEmpty }
             }.single()

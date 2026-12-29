@@ -30,9 +30,13 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.time.Instant
 import java.util.UUID
-import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
-import java.util.zip.ZipOutputStream
+import java.util.zip.ZipFile
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 @Serializable
@@ -81,118 +85,275 @@ class BackupManager @Inject constructor(
         require(value.trip.coverType.name!="PHOTO" || value.trip.coverValue?.startsWith("content://")==true)
         return value
     }
-    suspend fun importTrip(text: String): String = db.withTransaction { restoreTrip(validateTrip(text), alwaysCopy = true) }
-
-    suspend fun exportAll(): File {
-        val directory = File(context.filesDir, "backups").apply { mkdirs() }
-        val output = File(directory, "trip-executor-${System.currentTimeMillis()}.zip")
-        ZipOutputStream(output.outputStream().buffered()).use { zip ->
-            val attachments = mutableListOf<BackupAttachment>()
-            val written=mutableSetOf<String>()
-            dao.getAllTrips().forEachIndexed { index, trip ->
-                val payload = repository.tripBundle(trip.id).toExport(); zip.putNextEntry(ZipEntry("trips/$index-${safeName(trip.name)}.json"))
-                zip.write(json.encodeToString(payload).toByteArray()); zip.closeEntry()
-                trip.guide()?.assets?.values?.filter{written.add(it)}?.forEach{hash->
-                    val bytes=context.guideAsset(hash).readBytes()
-                    require(bytes.fingerprint()==hash)
-                    zip.putNextEntry(ZipEntry("guide/$hash"));zip.write(bytes);zip.closeEntry()
+    /** JSON has references only. The same URI on a different phone can be
+     * an unrelated local file. Reuse only the original owner's selections.
+     * Validate before filtering and never resolve arbitrary imported URIs. */
+    suspend fun importTrip(text:String,onMissing:(Int)->Unit={}):String{
+        val value=validateTrip(text)
+        var missing=0
+        val result=db.withTransaction{
+            val original=dao.getTrip(value.trip.id)?.takeIf{it.createdAt==value.trip.createdAt}
+            val local=if(original!=null)dao.getTripItems(original.id).associateBy{it.id} else emptyMap()
+            val trip=if(value.trip.coverType==CoverType.PHOTO &&
+                (original==null || original.coverType!=CoverType.PHOTO || original.coverValue!=value.trip.coverValue)){
+                missing++
+                value.trip.copy(coverType=CoverType.AUTO,coverValue=null)
+            }else value.trip
+            val items=value.items.map{row->
+                val owner=local[row.id]?.takeIf{
+                    it.createdAt==row.createdAt && it.type==row.type && it.title==row.title &&
+                        it.city==row.city && it.address==row.address &&
+                        it.latitude==row.latitude && it.longitude==row.longitude
                 }
-                trip.coverValue?.takeIf { trip.coverType.name == "PHOTO" }?.let { uri -> writeAttachment(zip, uri, "attachments/${trip.id}/cover")?.let { attachments += BackupAttachment(trip.id, kind = "tripCover", entryName = it) } }
-                payload.items.forEach { item ->
-                    item.photoUri?.let { uri -> writeAttachment(zip, uri, "attachments/${trip.id}/item-${item.id}")?.let { attachments += BackupAttachment(trip.id, item.id, "itemPhoto", it) } }
-                    item.attachments().forEachIndexed { index, uri ->
-                        writeAttachment(zip,uri,"attachments/${trip.id}/note-${item.id}-$index")?.let {
-                            attachments += BackupAttachment(trip.id,item.id,"note$index",it)
+                val main=row.photoUri?.takeIf{it==owner?.photoUri}
+                val notes=row.attachments()
+                val known=owner?.attachments().orEmpty()
+                val kept=notes.filter{it in known}
+                if(row.photoUri!=null && main==null)missing++
+                missing+=notes.size-kept.size
+                row.copy(photoUri=main,notePhotos=kept.asPhotos())
+            }
+            restoreTrip(value.copy(trip=trip,items=items),alwaysCopy=true)
+        }
+        if(missing>0)onMissing(missing)
+        return result
+    }
+
+    suspend fun exportAll(onMissing:(Int)->Unit={}):File{
+        var missing=0
+        val result=archive(false){missing=it}
+        if(missing>0)onMissing(missing)
+        return result
+    }
+
+    private suspend fun archive(strict:Boolean,count:(Int)->Unit={}):File{
+        val directory=File(context.filesDir,"backups")
+        try{
+            return checkedBackup(directory,strict,verify={file->
+                if(strict)readArchive(file,allowMissing=false,staged=null)
+                else backupDirectory(file)
+            }){zip->
+                val attachments=mutableListOf<BackupAttachment>()
+                val written=mutableSetOf<String>()
+                dao.getAllTrips().forEachIndexed{index,trip->
+                    val payload=repository.tripBundle(trip.id).toExport()
+                    zip.entry("trips/"+index+"-"+safeName(trip.name)+".json",json.encodeToString(payload).toByteArray())
+                    trip.guide()?.assets?.values?.filter{written.add(it)}?.forEach{hash->
+                        val guide=context.guideAsset(hash)
+                        require(guide.length() in 1L..BACKUP_FILE_LIMIT.toLong()){"攻略附件缺失或过大"}
+                        val bytes=guide.readBytes()
+                        require(bytes.fingerprint()==hash){"攻略原图有误，请检查原资料"}
+                        zip.entry("guide/"+hash,bytes)
+                    }
+                    fun attach(uri:String,itemId:String?,kind:String,leaf:String){
+                        val path="attachments/"+trip.id+"/"+leaf
+                        if(zip.photo(path){context.contentResolver.openInputStream(Uri.parse(uri))}){
+                            attachments+=BackupAttachment(trip.id,itemId,kind,path)
                         }
                     }
+                    if(trip.coverType==CoverType.PHOTO)trip.coverValue?.let{attach(it,null,"tripCover","cover")}
+                    payload.items.forEach{item->
+                        item.photoUri?.let{attach(it,item.id,"itemPhoto","item-"+item.id)}
+                        item.attachments().forEachIndexed{i,uri->attach(uri,item.id,"note"+i,"note-"+item.id+"-"+i)}
+                    }
+                }
+                zip.entry("collection.json",json.encodeToString(dao.getPlaces()).toByteArray())
+                zip.entry("drafts.json",json.encodeToString(dao.getAllDrafts()).toByteArray())
+                zip.entry("settings.txt",settings.exportNonSensitive().toByteArray())
+                zip.entry("attachments.json",json.encodeToString(attachments).toByteArray())
+                zip.entry("manifest.json","{\"schemaVersion\":1,\"apiKeysIncluded\":false}".toByteArray())
+                count(zip.skipped)
+            }
+        }catch(e:java.io.IOException){
+            throw IllegalStateException("备份写入或校验失败，请检查存储空间和附件后重试",e)
+        }
+    }
+
+    private data class Prepared(
+        val trips:List<TripExport>,val places:List<PlaceEntity>,val drafts:List<ImportDraftEntity>,
+        val settings:String?,val missing:Int
+    )
+
+    /** Passing no staging area is a strict, read-only rehearsal of our safety
+     * copy. Run the same decoder, photo checks and association checks. */
+    private fun readArchive(file:File,allowMissing:Boolean,staged:MutableList<File>?):Prepared =
+        ZipFile(file).use{parseArchive(BackupReader(it),allowMissing,staged)}
+
+    private fun parseArchive(reader:BackupReader,allowMissing:Boolean,staged:MutableList<File>?):Prepared{
+        val exports=mutableListOf<TripExport>()
+        var attachmentRefs=emptyList<BackupAttachment>()
+        var collection=emptyList<PlaceEntity>()
+        var drafts=emptyList<ImportDraftEntity>()
+        var settingsText:String?=null
+        var manifestFound=false
+        val seen=reader.names
+        for(name in seen){
+            fun text()=reader.bytes(name).decodeToString()
+            when{
+                name.startsWith("trips/") && name.endsWith(".json")->exports+=validateTrip(text())
+                name=="settings.txt"->settingsText=text()
+                name=="collection.json"->collection=json.decodeFromString(text())
+                name=="drafts.json"->drafts=json.decodeFromString(text())
+                name=="attachments.json"->attachmentRefs=json.decodeFromString(text())
+                name=="manifest.json"->{
+                    val manifest=json.parseToJsonElement(text()).jsonObject
+                    require(manifest["schemaVersion"]?.jsonPrimitive?.content=="1"){"不支持的全量备份 schema"}
+                    require(manifest["apiKeysIncluded"]?.jsonPrimitive?.content=="false"){"拒绝恢复包含敏感 Key 的备份"}
+                    manifestFound=true
                 }
             }
-            zip.putNextEntry(ZipEntry("collection.json")); zip.write(json.encodeToString(dao.getPlaces()).toByteArray()); zip.closeEntry()
-            zip.putNextEntry(ZipEntry("drafts.json")); zip.write(json.encodeToString(dao.getAllDrafts()).toByteArray()); zip.closeEntry()
-            zip.putNextEntry(ZipEntry("settings.txt")); zip.write(settings.exportNonSensitive().toByteArray()); zip.closeEntry()
-            zip.putNextEntry(ZipEntry("attachments.json")); zip.write(json.encodeToString(attachments).toByteArray()); zip.closeEntry()
-            zip.putNextEntry(ZipEntry("manifest.json")); zip.write("{\"schemaVersion\":1,\"apiKeysIncluded\":false}".toByteArray()); zip.closeEntry()
         }
-        return output
-    }
-    suspend fun restoreAll(file: File, merge: Boolean): List<String> {
-        if (!merge) createSafetyBackup()
-        val exports = mutableListOf<TripExport>()
-        val attachmentBytes = mutableMapOf<String, ByteArray>(); var attachmentRefs = emptyList<BackupAttachment>(); var collection = emptyList<PlaceEntity>(); var drafts = emptyList<ImportDraftEntity>(); var settingsText: String? = null; var manifestFound = false
-        var remaining=96*1024*1024
-        var count=0
-        val seen=mutableSetOf<String>()
-        fun bounded(input: ZipInputStream): ByteArray {
-            val result=java.io.ByteArrayOutputStream()
-            val buf=ByteArray(8192)
-            while(true) {
-                val n=input.read(buf)
-                if(n<0) break
-                remaining-=n
-                require(remaining>=0 && result.size()+n<=25*1024*1024) { "备份过大" }
-                result.write(buf,0,n)
-            }
-            return result.toByteArray()
-        }
-        ZipInputStream(file.inputStream().buffered()).use { zip ->
-            var entry = zip.nextEntry
-            while (entry != null) {
-                require(++count<=3000 && seen.add(entry.name) && ".." !in entry.name) { "备份目录异常" }
-                if (!entry.isDirectory) when {
-                    entry.name.startsWith("trips/") && entry.name.endsWith(".json") -> exports += validateTrip(bounded(zip).decodeToString())
-                    entry.name == "settings.txt" -> settingsText = bounded(zip).decodeToString()
-                    entry.name == "collection.json" -> collection = json.decodeFromString(bounded(zip).decodeToString())
-                    entry.name == "drafts.json" -> drafts = json.decodeFromString(bounded(zip).decodeToString())
-                    entry.name == "attachments.json" -> attachmentRefs = json.decodeFromString(bounded(zip).decodeToString())
-                    entry.name == "manifest.json" -> { val manifest = json.parseToJsonElement(bounded(zip).decodeToString()).jsonObject; require(manifest["schemaVersion"]?.jsonPrimitive?.content == "1") { "不支持的全量备份 schema" }; require(manifest["apiKeysIncluded"]?.jsonPrimitive?.content == "false") { "拒绝恢复包含敏感 Key 的备份" }; manifestFound = true }
-                    (entry.name.startsWith("guide/") || entry.name.startsWith("attachments/")) && !entry.name.contains("..") -> attachmentBytes[entry.name] = bounded(zip)
-                    else -> bounded(zip)
-                } else bounded(zip)
-                zip.closeEntry(); entry = zip.nextEntry
-            }
+        if(!allowMissing)require(seen.containsAll(listOf("settings.txt","collection.json","drafts.json","attachments.json"))){
+            "备份目录不完整，可使用合并保留现有内容"
         }
         require(manifestFound) { "ZIP 缺少有效 manifest.json" }
         require(exports.isNotEmpty()) { "ZIP 中没有可恢复的旅行" }
         settingsText?.let { Json.decodeFromString<AppSettings>(it) }
         val trips = exports.associateBy { it.trip.id }
         require(trips.size==exports.size && collection.distinctBy { it.id }.size==collection.size && drafts.distinctBy { it.id }.size==drafts.size) { "备份包含重复记录" }
-        require(attachmentRefs.distinctBy { Triple(it.tripId,it.itemId,it.kind) }.size==attachmentRefs.size && attachmentRefs.all { ref ->
-            val source=trips[ref.tripId]
-            source!=null && ref.entryName in attachmentBytes && when {
-                ref.itemId==null -> ref.kind=="tripCover"
-                ref.kind=="itemPhoto" -> source.items.any { it.id==ref.itemId }
-                ref.kind.matches(Regex("note[0-4]")) -> source.items.any { it.id==ref.itemId && ref.kind.last().digitToInt() in it.attachments().indices }
-                else -> false
+        // 8.5 and 9.0 both name each photo by its owner and role. A valid
+        // manifest key alone cannot detect two entries that were swapped.
+        val expected=buildMap<Triple<String,String?,String>,String>{
+            for(value in exports){
+                val owner=value.trip.id
+                val root="attachments/"+owner+"/"
+                if(value.trip.coverType==CoverType.PHOTO)put(Triple(owner,null,"tripCover"),root+"cover")
+                for(item in value.items){
+                    if(item.photoUri!=null)put(Triple(owner,item.id,"itemPhoto"),root+"item-"+item.id)
+                    item.attachments().indices.forEach{i->
+                        put(Triple(owner,item.id,"note"+i),root+"note-"+item.id+"-"+i)
+                    }
+                }
             }
-        }) { "附件缺失或对应关系无效，请重新导出" }
+        }
+        require(attachmentRefs.distinctBy{Triple(it.tripId,it.itemId,it.kind)}.size==attachmentRefs.size &&
+            attachmentRefs.distinctBy{it.entryName}.size==attachmentRefs.size &&
+            attachmentRefs.all{it.entryName.startsWith("attachments/") &&
+                Triple(it.tripId,it.itemId,it.kind) in expected}){"附件对应关系无效，请重新导出"}
+        val available=attachmentRefs.filter{
+            it.entryName==expected[Triple(it.tripId,it.itemId,it.kind)] && reader.size(it.entryName)>0
+        }
+        val missing=expected.size-available.size
+        require(allowMissing || missing==0){"部分照片缺失或归属不符，请选合并保留现有资料"}
         val photos=exports.flatMap{it.trip.guide()?.assets?.values.orEmpty()}.distinct()
-        photos.forEach{sha->
-            val data=attachmentBytes.getValue("guide/$sha")
+        if(staged!=null){
+            val space=context.filesDir.usableSpace
+            val needed=available.sumOf{reader.size(it.entryName)}
+            require(space<=0L || needed<=space){"存储空间不足，原记录未改动"}
+        }
+        for(sha in photos){
+            val data=reader.bytes("guide/"+sha)
             require(data.fingerprint()==sha)
             checkPhoto(data)
+            if(staged!=null)context.storePicture(sha,data)
         }
-        photos.forEach{sha->context.storePicture(sha,attachmentBytes.getValue("guide/$sha"))}
-        val restoredUris = restoreAttachments(attachmentRefs, attachmentBytes)
-        val materialized = exports.map { export ->
+        if(staged==null){
+            available.forEach{reader.copy(it.entryName)}
+            return Prepared(exports,collection,drafts,settingsText,missing)
+        }
+        val restoredUris=restoreAttachments(available,reader,staged)
+        val materialized=exports.map{export->
             val id=export.trip.id
-            export.copy(trip=export.trip.copy(coverValue=restoredUris[Triple(id,null,"tripCover")] ?: export.trip.coverValue),
-                items=export.items.map { item ->
-                    item.copy(photoUri=restoredUris[Triple(id,item.id,"itemPhoto")] ?: item.photoUri,
-                        notePhotos=item.attachments().mapIndexed { index,uri ->
-                            restoredUris[Triple(id,item.id,"note$index")] ?: uri
-                        }.asPhotos())
-                })
+            val cover=restoredUris[Triple(id,null,"tripCover")]
+            val trip=if(export.trip.coverType==CoverType.PHOTO)export.trip.copy(
+                coverType=if(cover==null)CoverType.AUTO else CoverType.PHOTO,coverValue=cover
+            )else export.trip
+            // A missing reference in an old archive must not attach a different
+            // photo which happens to have the same content URI on this phone.
+            export.copy(trip=trip,items=export.items.map{item->
+                item.copy(photoUri=restoredUris[Triple(id,item.id,"itemPhoto")],
+                    notePhotos=item.attachments().indices.mapNotNull{i->
+                        restoredUris[Triple(id,item.id,"note"+i)]
+                    }.asPhotos())
+            })
         }
-        val result = db.withTransactionCompat {
-            if (!merge) { dao.forgetAll(); dao.getAllTrips().forEach { dao.deleteTrip(it) }; dao.deleteAllPlaces(); dao.deleteAllDrafts() }
-            collection.forEach { place -> val conflict = dao.getPlace(place.id) != null; dao.upsertPlace(if (merge && conflict) place.copy(id = UUID.randomUUID().toString(), name = "${place.name}（导入副本）") else place) }
-            dao.upsertDrafts(drafts.map { draft -> if (merge && dao.getDraft(draft.id) != null) draft.copy(id = UUID.randomUUID().toString()) else draft })
-            materialized.map { restoreTrip(it, alwaysCopy = false) }
-        }
-        settingsText?.let { settings.importNonSensitive(it) }
-        return result
+        return Prepared(materialized,collection,drafts,settingsText,missing)
     }
-    private suspend fun createSafetyBackup() = exportAll().copyTo(File(context.filesDir, "backups/pre-restore-${System.currentTimeMillis()}.zip"), overwrite = true)
+
+    /** Only files made by a previous overwrite. No arbitrary path or share action. */
+    internal fun latestSafetyBackup():File?{
+        val dir=File(context.filesDir,"backups")
+        val pattern=Regex("pre-restore-[0-9]{12,15}[.]zip")
+        return dir.listFiles()?.filter{it.name.matches(pattern) && it.isFile && it.length()>0 &&
+            it.canonicalFile.parentFile==dir.canonicalFile && it.canonicalFile.name==it.name}
+            ?.maxByOrNull{it.name.removePrefix("pre-restore-").removeSuffix(".zip").toLong()}
+    }
+
+    internal suspend fun mergeSafetyBackup(file:File,onMissing:(Int)->Unit={}):List<String>{
+        require(file==latestSafetyBackup()){"安全副本已更新，请重新打开备份与恢复"}
+        // Never replace current trips or settings when retrieving an earlier snapshot.
+        return restore(file,true,false,onMissing)
+    }
+
+    suspend fun restoreAll(file:File,merge:Boolean,onMissing:(Int)->Unit={}):List<String> =
+        restore(file,merge,true,onMissing)
+
+    private suspend fun restore(file:File,merge:Boolean,applySettings:Boolean,onMissing:(Int)->Unit):List<String>{
+        val staged=mutableListOf<File>()
+        var committed=false
+        try{
+            // Validate each payload before replacing any record. Binary images
+            // are streamed to owned files, never retained as an archive-sized map.
+            val incoming=readArchive(file,allowMissing=merge,staged=staged)
+            val caller=currentCoroutineContext()[Job]
+            val result=withContext(NonCancellable){
+                var previous:String?=null
+                try{
+                    db.withTransactionCompat{
+                        caller?.ensureActive()
+                        if(!merge){
+                            // Keep the users' previous snapshot stable until
+                            // the replacement commits. Never clear first.
+                            if(dao.getAllTrips().isNotEmpty()){
+                                try{archive(strict=true)}
+                                catch(e:Exception){
+                                    if(e is CancellationException)throw e
+                                    throw IllegalStateException("无法验证安全副本，未替换原记录。请检查照片权限和空间，或改用合并",e)
+                                }
+                            }else check(dao.getPlaces().isEmpty() && dao.getAllDrafts().isEmpty()){
+                                "尚有单独保存的地点或草稿，请选合并保留原记录"
+                            }
+                            caller?.ensureActive()
+                            dao.forgetAll()
+                            dao.getAllTrips().forEach{dao.deleteTrip(it)}
+                            dao.deleteAllPlaces()
+                            dao.deleteAllDrafts()
+                        }
+                        incoming.places.forEach{place->
+                            val conflict=merge && dao.getPlace(place.id)!=null
+                            dao.upsertPlace(if(conflict)place.copy(id=UUID.randomUUID().toString(),
+                                name=place.name+"（导入副本）") else place)
+                        }
+                        dao.upsertDrafts(incoming.drafts.map{draft->
+                            if(merge && dao.getDraft(draft.id)!=null)draft.copy(id=UUID.randomUUID().toString()) else draft
+                        })
+                        val ids=incoming.trips.map{restoreTrip(it,alwaysCopy=false)}
+                        // A full disk while saving DataStore must roll Room
+                        // back, not leave a half-success with obsolete alarms.
+                        if(applySettings)incoming.settings?.let{text->
+                            val before=settings.exportNonSensitive()
+                            if(text!=before){
+                                settings.importNonSensitive(text)
+                                previous=before
+                            }
+                        }
+                        ids
+                    }.also{committed=true}
+                }catch(e:Exception){
+                    previous?.let{old->
+                        try{settings.importNonSensitive(old)}catch(rollback:Exception){e.addSuppressed(rollback)}
+                    }
+                    throw e
+                }
+            }
+            if(incoming.missing>0)onMissing(incoming.missing)
+            return result
+        }catch(e:java.io.IOException){
+            throw IllegalStateException("无法完整读取或保存备份，请核对文件和存储空间",e)
+        }finally{
+            if(!committed)staged.forEach{it.delete()}
+        }
+    }
     private suspend fun restoreTrip(value: TripExport, alwaysCopy: Boolean): String {
         val conflict = dao.getTrip(value.trip.id) != null; val newTripId = if (alwaysCopy || conflict || value.days.any { dao.getDay(it.id)!=null } || value.items.any { dao.getItem(it.id)!=null }) UUID.randomUUID().toString() else value.trip.id
         val dayIds = value.days.associate { it.id to if (newTripId == value.trip.id) it.id else UUID.randomUUID().toString() }
@@ -211,23 +372,18 @@ class BackupManager @Inject constructor(
     }
     private fun TripBundle.toExport() = TripExport(exportedAt = Instant.now().toString(), trip = trip, days = days, items = items, checklist = checklist, snapshots = snapshots, transit = transit, rates = rates, routes = routes)
     private fun safeName(value: String) = value.replace(Regex("[^a-zA-Z0-9\\u4e00-\\u9fa5_-]"), "-").take(40)
-    private fun writeAttachment(zip: ZipOutputStream, uriText: String, entryName: String): String? = runCatching {
-        val bytes = context.contentResolver.openInputStream(Uri.parse(uriText))?.use { input ->
-            val result=java.io.ByteArrayOutputStream()
-            val buffer=ByteArray(8192)
-            while(true) {
-                val n=input.read(buffer)
-                if(n<0) break
-                require(result.size()+n<=25*1024*1024)
-                result.write(buffer,0,n)
-            }
-            result.toByteArray()
-        } ?: return null
-        require(bytes.size <= 25 * 1024 * 1024) { "单个附件超过 25MB" }; zip.putNextEntry(ZipEntry(entryName)); zip.write(bytes); zip.closeEntry(); entryName
-    }.getOrNull()
-    private fun restoreAttachments(refs: List<BackupAttachment>, bytes: Map<String, ByteArray>): Map<Triple<String, String?, String>, String> {
-        val directory = File(context.filesDir, "attachments").apply { mkdirs() }
-        return refs.mapNotNull { ref -> bytes[ref.entryName]?.let { data -> val file = File(directory, "${UUID.randomUUID()}.bin"); file.writeBytes(data); Triple(ref.tripId,ref.itemId,ref.kind) to FileProvider.getUriForFile(context, "${context.packageName}.files", file).toString() } }.toMap()
+    private fun restoreAttachments(refs:List<BackupAttachment>,reader:BackupReader,staged:MutableList<File>):
+        Map<Triple<String,String?,String>,String>{
+        if(refs.isEmpty())return emptyMap()
+        val directory=File(context.filesDir,"attachments")
+        check(directory.isDirectory || directory.mkdirs()){"无法保存附件，请检查存储空间"}
+        return refs.associate{ref->
+            val file=File.createTempFile("restored-",".bin",directory)
+            staged+=file
+            file.outputStream().use{out->reader.copy(ref.entryName,out);out.fd.sync()}
+            val uri=FileProvider.getUriForFile(context,context.packageName+".files",file)
+            Triple(ref.tripId,ref.itemId,ref.kind) to uri.toString()
+        }
     }
 }
 

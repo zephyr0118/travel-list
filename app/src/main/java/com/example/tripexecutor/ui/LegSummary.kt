@@ -34,7 +34,7 @@ internal fun LegTiming.caption(view:ConnectionView,measured:Boolean,from:ItemEnt
     proof:LegProof?=null,checkedAt:Long=0L,expired:Boolean=false,details:Boolean=true,showDistance:Boolean=true,
     loading:Boolean=false):String {
     val conflictLabel=when{
-        spare!=null && spare<0 -> "缺 "+roadMinutes(-spare)
+        spare!=null && spare<0 -> (if(streetOnly)"至少缺 " else "缺 ")+roadMinutes(-spare)
         travelBudget!=null && travelBudget<0 -> "至少缺 "+roadMinutes(-travelBudget)
         gap!=null && gap<0 -> "重叠 "+roadMinutes(-gap)
         else->null
@@ -60,5 +60,5 @@ internal fun LegTiming.caption(view:ConnectionView,measured:Boolean,from:ItemEnt
         proof==null || proof.carTime -> "按驾车估算，不含等车"
         else -> "不含等车"
     }
-    return listOfNotNull(main,conflictLabel,history,taxi).joinToString(" · ")
+    return listOfNotNull(main,conflictLabel,STREET_ONLY_NOTICE.takeIf{streetOnly},history,taxi).joinToString(" · ")
 }

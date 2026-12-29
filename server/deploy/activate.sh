@@ -30,7 +30,7 @@ legacy_previous=0
 started=0
 if [ -L current ]; then
     test -f "$state"
-    for feature in quota album; do
+    for feature in quota album preflight; do
         if [ ! -f "current/travel/$feature.py" ] && [ -f "$dest/travel/$feature.py" ]; then
             legacy_previous=1
         elif [ -f "current/travel/$feature.py" ] && [ ! -f "$dest/travel/$feature.py" ]; then

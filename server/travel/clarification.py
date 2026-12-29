@@ -75,11 +75,47 @@ def plain(text):
     return out if len(out) > 4 else FALLBACK
 
 
+_AUTH = re.compile(r"同意|授权|允许|同不同意|上传|定位|隐私|确认支付|下单|代购|改签|退票|取消|证件|账号|登录|付款|过敏|禁忌|病史|无障碍|轮椅|核销|凭证|票面|已购|已订|已付|已预约|订单")
+_ORIGIN = re.compile(r"出发地|从.{0,12}(?:出发|启程|走)|从哪|起点|出发城市|哪座城市出发")
+_FIXED = re.compile(r"已购|已订|订单|预订|已买|固定|末班|赶车|赶.{0,6}(?:飞机|航班|高铁|火车|轮渡)|必须|不能错过")
+_PREFERENCE = re.compile(r"偏好|喜欢|想吃|早茶|晚茶|口味|美食|拍照|节奏|步行量|预算|舒适|人均|玩法|体验|感兴趣|想去哪些|住宿档次|交通方式|倾向|少折返|几个人|人数|同行|早起")
+_TIME = re.compile(r"日期|哪天|周末|出发时间|返程时间|几点|时段|第几天|几月|停留多久|几日|几天")
+
+
+def decidable(request, requirements):
+    """Continue only on a positive match. A default is never an answer on
+    behalf of a traveller. Unknown questions and consent stay interactive."""
+    prompt, data = request
+    if not data and (prompt == FALLBACK or RESTRICTED.search(prompt.replace("\n", " "))):
+        return False
+    rows = data["questions"] if data else [{"title": prompt, "kind": "text"}]
+    fixed = bool(_FIXED.search(requirements))
+    for row in rows:
+        title = row["title"]
+        body = " ".join([title, row.get("hint", ""), *row.get("options", [])])
+        if _AUTH.search(body) or re.search(r"目的地|去哪里旅行|去哪座城市|哪个国家|选哪个城市|哪个机场|哪座车站|航站楼|车次|航班号|方向", title):
+            return False
+        if _ORIGIN.search(title):
+            # A destination-only itinerary can start in town. Never infer home.
+            if fixed or not re.search(r"当地游|市内|落地后|不含往返|自行抵达|只排当地", requirements):
+                return False
+        elif _TIME.search(title) or row["kind"] in {"date", "time"}:
+            if fixed and not re.search(r"未定|还没买|暂未确定", requirements):
+                return False
+        elif row["kind"] not in {"budget", "count"} and not _PREFERENCE.search(title):
+            return False
+    return True
+
+
 def parse(text):
     text = text.strip()
     if not text.startswith(("请补充", "**请补充")) or any(s in text for s in ("@@ALONG", "@@PLAN", "@@PATCH")):
         return None
     body = text.removeprefix("**").removeprefix("请补充").lstrip("* \t\n：:")
+    # Check original text before sanitising labels. Otherwise a filtered
+    # consent request in a hint could become an apparently harmless question.
+    if RESTRICTED.search(" ".join(body.splitlines()).replace("\t", " ")):
+        return FALLBACK, None
     if body.startswith(("~~~", chr(96)*3)):
         body = body.partition("\n")[2].rstrip("~\x60 \n")
     if body.startswith(("{", "[")):

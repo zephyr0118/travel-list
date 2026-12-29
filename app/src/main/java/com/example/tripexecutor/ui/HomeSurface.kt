@@ -196,6 +196,7 @@ internal fun MainViewModel.planWish(raw:String,solo:Boolean) {
             FirstDeparture(b,start,towns,done==route.size){vm.locate(start)}
         }
     }
+    ReviewWarning(vm,b)
     DepartureWeather(vm,b)
     if(showPhoto && picture!=null)PhotoViewer(listOf(picture),0){showPhoto=false}
 }

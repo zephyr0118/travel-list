@@ -211,6 +211,7 @@ fun FieldGuide.ticket(s:ItemEntity)=rail.find{it[2]==s.service && it[1]==s.visit
   item{
    Line()
    Menu("旅行费用","预算、实付与汇率",Icons.Rounded.AccountBalanceWallet){vm.go("花费")}
+   Menu("旅行离线包","保存每天的路线、票务与图片",Icons.Rounded.OfflinePin){vm.go("旅行离线包")}
    if(g!=null)Menu("离线资料","${g.assets.size} 张原图 · ${g.maps.size} 条路线 · 参考出处",Icons.Rounded.FolderOpen){vm.go("离线资料")}
    Menu("在路上","从当前进度继续",Icons.Rounded.DirectionsWalk){vm.go("跟走")}
    Menu("旅行回顾",icon=Icons.Rounded.History){vm.go("回顾")}

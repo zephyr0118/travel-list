@@ -26,7 +26,7 @@ from urllib.parse import unquote, urlsplit
 
 from . import commons, media
 from .common import CODE, coords, key, locality, metres, readonly
-from .curated import binding, matches
+from .curated import binding, matches, approved_aspect
 from .places import DOORS, OPERATORS, by_id, canonical, point
 
 
@@ -107,7 +107,8 @@ def _acceptable(p, record):
             return False
     width, height = record["width"], record["height"]
     if (type(width) is not int or type(height) is not int or not (400 <= width <= 1400 and 250 <= height <= 1400)
-            or not .85 <= width/height <= 2.6 or not media._DIGEST.fullmatch(record["sha256"])
+            or not approved_aspect(width,height,record["title"],record["sourceId"],record.get("originalSha1"))
+            or not media._DIGEST.fullmatch(record["sha256"])
             or not re.fullmatch(r"M[1-9]\d{0,15}", record["sourceId"])):
         return False
     for k in ("author", "title", "license", "sourceUrl", "licenseUrl", "modifications"):

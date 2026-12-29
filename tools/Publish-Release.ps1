@@ -36,7 +36,7 @@ try {
  if($main.sha -ne $Commit){throw 'main moved'}
  if($Mode -eq 'Draft'){
   if(git ls-remote --tags origin "refs/tags/$tag"){throw 'Already tagged'}
-  $body=@{tag_name=$tag;target_commitish=$Commit;name="沿途 $tag";draft=$true;body=$manifest.changelog+"`n`n首次从 5.0 升级请下载 APK 覆盖安装，请勿卸载。后续可在设置中检查更新。"}|ConvertTo-Json
+  $body=@{tag_name=$tag;target_commitish=$Commit;name="沿途 $tag";draft=$true;body=$manifest.changelog+"`n`n在沿途「设置」中检查更新，或下载本页 APK 覆盖安装。请保留原应用和数据，勿卸载后重装。"}|ConvertTo-Json
   $r=Invoke-RestMethod "$api/releases" -Headers $h -Method Post -ContentType 'application/json; charset=utf-8' -Body $body -MaximumRedirection 0
   if(!$r.draft){throw 'Unexpected release state'}
   Write-Host "Draft id $($r.id)"

@@ -30,7 +30,7 @@ private fun LegTiming.detail(): String? = when {
 @Composable internal fun LegConnection(
     from: ItemEntity, to: ItemEntity, timing: LegTiming, view: ConnectionView,
     measured: Boolean, proof: LegProof?, edit: Boolean, open: () -> Unit, recheck: Boolean = false,
-    checkedAt: Long = 0L, expired: Boolean = false, loading: Boolean = false,
+    checkedAt: Long = 0L, expired: Boolean = false, loading: Boolean = false, compact:Boolean=false,
 ) {
     TraceJourneyPass("connection")
     val width = journeyWidth().value / LocalDensity.current.fontScale
@@ -41,15 +41,15 @@ private fun LegTiming.detail(): String? = when {
         timing.transferCheck(from, to, view.mode) != null -> journeyBlue
         else -> muted
     }
-    val hint = if (edit) null else timing.detail()
-    val hasTiming = !edit && timing.boarding && timing.spare != null
+    val hint = if (edit || expired) null else timing.detail()
+    val hasTiming = !edit && !expired && timing.boarding && timing.spare != null
     Row(Modifier.fillMaxWidth().testTag("leg:" + to.id).heightIn(min = if (edit) 48.dp else 52.dp)
         .clickable(role = Role.Button, onClickLabel = from.title + "到" + to.title + "的交通信息", onClick = open)
-        .padding(start = if (edit) 44.dp else 74.dp, end = 6.dp, top = 5.dp, bottom = 6.dp),
+        .padding(start = if(compact)0.dp else if (edit) 44.dp else 74.dp, end = 6.dp, top = 5.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Icon(legIcon(view.mode.legName(proof,false)), view.mode.legName(proof,false), Modifier.size(14.dp), tint)
         Space(5)
-        Column(Modifier.weight(1f, fill = false)) {
+        Column(Modifier.weight(1f, fill = compact)) {
             if (recheck) Text("从「" + (from.dropoff ?: from.title) + "」重新核对交通",
                 color = journeyBlue, fontSize = 12.sp, lineHeight = 16.sp)
             Text(route,
@@ -103,9 +103,10 @@ private fun LegTiming.detail(): String? = when {
 @Composable internal fun TimingPreview(
     vm: MainViewModel, b: Book, from: ItemEntity, to: ItemEntity, minutes: Int?, alternate: Boolean,
     routeName: String, mode: String, delay: Int, onDelay: (Int) -> Unit, close: () -> Unit,
+    streetOnly:Boolean?=null,
 ) {
-    val timing = remember(b, from, to, minutes, delay, alternate) {
-        b.legTiming(from, to, minutes, delay, alternate)
+    val timing = remember(b, from, to, minutes, delay, alternate, streetOnly) {
+        b.legTiming(from, to, minutes, delay, alternate, streetOnly)
     }
     val status = timing.transferCheck(from, to, mode) ?: when {
         timing.includesApproach -> "上一段已包含到站交通"
@@ -117,6 +118,7 @@ private fun LegTiming.detail(): String? = when {
     }
     val note = listOfNotNull(
         status,
+        STREET_ONLY_NOTICE.takeIf{timing.streetOnly},
         if (timing.needsGate) timing.needsEarlyArrival else to.gate?.takeIf { it > 0 }?.let { "提前 $it 分钟" },
         timing.reserve.takeIf { it > 0 }?.let { "另留 $it 分钟" }
     ).joinToString(" · ")

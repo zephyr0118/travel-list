@@ -191,10 +191,49 @@ def exhausted(ctx, gap):
     return ctx.get("staleFacts", {}).get(gap, 0) >= 2
 
 
+def _rail_finding(answer):
+    """Show a sampled train, never a sale, last service or an accepted plan."""
+    from datetime import datetime, timedelta
+    from .localities import public
+    rows = answer.get("trains")
+    if not isinstance(rows, list) or answer.get("zone") != "Asia/Shanghai":
+        return None
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        origin, destination, minutes = (row.get(k) for k in ("origin", "destination", "minutes"))
+        if not (public(origin, 18) and public(destination, 18) and origin != destination
+                and type(minutes) is int and 0 < minutes < 4800):
+            continue
+        try:
+            departure = datetime.fromisoformat(row["departure"])
+            arrival = datetime.fromisoformat(row["arrival"])
+            if (departure.tzinfo or arrival.tzinfo or departure.isoformat(timespec="minutes") != row["departure"]
+                    or arrival.isoformat(timespec="minutes") != row["arrival"]
+                    or arrival - departure != timedelta(minutes=minutes)):
+                continue
+        except (KeyError, TypeError, ValueError):
+            continue
+        return (f"铁路候选 · {departure.month}月{departure.day}日 {departure:%H:%M} "
+                f"{origin}至{destination}，车程 {minutes} 分钟，余票待核")
+    return None
+
+
 def finding(op, answer):
     """A short, verified event for the encrypted timeline. No model trace or query text."""
     from .localities import public
     status = answer.get("status")
+    if op == "inside" and status == "routed":
+        from atlas.walk import NAMES
+        nodes, distance = answer.get("nodes"), answer.get("distanceM")
+        if (isinstance(nodes, list) and len(nodes) >= 2 and type(distance) is int and distance > 0
+                and all(public(n, 24) for n in nodes)):
+            # Generic map labels are not named gates, particularly on loops.
+            if nodes[0] != nodes[-1] and nodes[0] not in NAMES and nodes[-1] not in NAMES:
+                return f"园内步行候选 · {nodes[0]}到{nodes[-1]}，沿线约 {distance} 米"
+            name = next((n for n in nodes if n not in NAMES), None)
+            if name:
+                return f"园内步行候选 · 沿线有{name}，所查路段约 {distance} 米"
     if op == "route" and status == "routed":
         origin, destination = answer.get("origin"), answer.get("destination")
         minutes = answer.get("durationMinutes")
@@ -208,8 +247,17 @@ def finding(op, answer):
             label = (answer.get("point") or {}).get("name")
             if public(label, 30):
                 return f"已定位 {label}"
-        return {"rail": "已取得铁路候选车次，正在比较衔接时间",
-                "air_options": "已找到候选航班，正在比较两端接驳",
+        if op == "rail":
+            return _rail_finding(answer)
+        if op == "notice":
+            from .advisories import SIGNALS
+            topic, docs = answer.get("subject"), answer.get("documents")
+            if isinstance(topic, str) and topic in SIGNALS and isinstance(docs, list):
+                urls = {page["url"] for d in docs if (page := public_source(d))
+                        and d.get("reviewed") is True and d.get("excerpt")}
+                if urls:
+                    return f"已取得 {len(urls)} 份{topic}资料，适用日期待核"
+        return {"air_options": "已找到候选航班，正在比较两端接驳",
                 "weather": "已拿到逐日预报，正在核对户外安排",
                 "read_note": "已读取这次选定的笔记"}.get(op)
     return None

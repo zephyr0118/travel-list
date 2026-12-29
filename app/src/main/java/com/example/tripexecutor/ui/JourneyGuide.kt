@@ -157,7 +157,7 @@ internal fun VisitSource.bookingWindow(s: ItemEntity, day: DayEntity?): BookingW
     return BookingWindow(release, notice, price, monday)
 }
 
-private const val palaceTickets = "https://ticket.dpm.org.cn/"
+internal const val palaceTickets = "https://ticket.dpm.org.cn/"
 
 @Composable internal fun PalaceBooking(vm: MainViewModel, guide: VisitSource?, s: ItemEntity, day: DayEntity?) {
     if (!s.bookingNote.isNullOrBlank()) return
@@ -194,6 +194,8 @@ private const val palaceTickets = "https://ticket.dpm.org.cn/"
         Icon(Icons.Outlined.OpenInNew, null, Modifier.size(15.dp), tint = journeyBlue)
     }
 }
+
+internal fun VisitSource.minimumVisitMinutes():Int?=if(this==palace)120 else null
 
 internal fun VisitSource.suggestedMinutes(): Int = when (this) {
     palace -> 120
@@ -376,9 +378,19 @@ internal fun VisitSource.variants(editorial: Boolean, scheduled: Int?): List<Int
         if (next != null && s.startLocalTime != null) {
             val route = if (b.skippedOrigin(next)) null else rememberLeg(vm, s, next, s.city ?: b.day(s.dayId)?.primaryCity,
                 next.city ?: b.day(next.dayId)?.primaryCity, b)?.takeIf { it.isNetworkRoute }
-            val timing = b.legTiming(s.copy(durationMinutes = preview), next, route?.durationMinutes ?: b.plannedApproach(next))
+            val walk = if(b.skippedOrigin(next))null else rememberMeasured(vm,s,next,b)
+            val expires = walk?.proof?.validUntil ?: b.clockFor(next)?.validUntil
+            val stale = expires?.let{rememberReceiptExpired(it)}==true
+            val trial=s.copy(durationMinutes=preview)
+            val changedWindow=preview!=s.durationMinutes &&
+                (next.timeSensitiveLeg() || route?.mode in setOf("公交","驾车","打车"))
+            val timing = b.legTiming(trial, next,
+                if(stale || changedWindow)null else route?.durationMinutes ?: b.approachEvidence(trial,next)?.minutes,
+                streetOnly=walk?.frontage?.isNotEmpty())
             val target = next.boarding ?: next.title
             val spare = when {
+                stale -> "去「$target」的路线已过期，请重核"
+                timing.streetOnly -> listOfNotNull(STREET_ONLY_NOTICE,timing.margin).joinToString(" · ")
                 timing.margin != null -> "去「" + target + "」" + timing.margin
                 timing.needsGate -> "去「" + target + "」的" + timing.needsEarlyArrival
                 timing.travel == null -> "去「" + target + "」的路程待查"
@@ -406,13 +418,22 @@ internal fun VisitSource.variants(editorial: Boolean, scheduled: Int?): List<Int
     val recheck = b.skippedOrigin(next)
     val route = if (recheck) null else rememberLeg(vm, s, next, s.city ?: day.primaryCity,
         next.city ?: day.primaryCity, b)?.takeIf { it.isNetworkRoute }
-    val timing = remember(b, s, next, route) { b.legTiming(s, next, route?.durationMinutes ?: b.plannedApproach(next)) }
+    val measured = if(recheck)null else rememberMeasured(vm,s,next,b)
+    val proof = measured?.proof
+    val expires = proof?.validUntil ?: b.clockFor(next)?.validUntil
+    val expired = expires?.let { rememberReceiptExpired(it) } == true
+    val timing = remember(b, s, next, route, measured, expired) {
+        b.legTiming(s,next,route?.durationMinutes ?: b.approachEvidence(s,next)?.minutes,
+            streetOnly=measured?.frontage?.isNotEmpty()).let{
+            if(expired)it.copy(spare=null,arrival=null,latestStart=null) else it
+        }
+    }
     val mode=route?.mode ?: if(recheck)null else rememberReceiptMode(vm,b,s,next)
     val view = remember(b, s, next, route,mode) {
         b.connectionView(s, next, mode, route?.distanceMeters, route?.durationMinutes)
     }
     var open by rememberSaveable(s.id, next.id) { mutableStateOf(false) }
-    GuideSubhead(if (previewing) "下一站 · 原计划" else "下一站", timing.latestStart?.takeIf { timing.boarding || timing.conflict }?.let { "最迟 $it 动身" })
+    GuideSubhead(if (previewing) "下一站 · 原计划" else "下一站", timing.latestStart?.takeIf { !timing.includesApproach && (timing.boarding || timing.conflict) }?.let { "最迟 $it 动身" })
     Row(Modifier.fillMaxWidth().testTag("guide-next").clickable(role = Role.Button,
         onClickLabel = "查看下一站") { show(next) }.heightIn(min = 55.dp),
         verticalAlignment = Alignment.CenterVertically) {
@@ -427,8 +448,6 @@ internal fun VisitSource.variants(editorial: Boolean, scheduled: Int?): List<Int
         Icon(Icons.Outlined.ChevronRight, null, Modifier.size(19.dp), tint = muted)
     }
     if (hasLegEntry(vm,b,s,next)) {
-        val proof = if(recheck) null else rememberMeasured(vm,s,next,b)?.proof
-        val expired = proof?.let { rememberReceiptExpired(it.validUntil) } == true
         if (!recheck && proof==null) rememberPassage(vm, s, next, day)?.let { PassageNote(vm, it) }
         Row(Modifier.fillMaxWidth().testTag("guide-leg").clickable(role = Role.Button,
             onClickLabel = "查看去下一站的交通信息") { open = true }.heightIn(min = 54.dp),

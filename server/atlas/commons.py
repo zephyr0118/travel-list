@@ -27,7 +27,7 @@ from urllib.request import Request, HTTPRedirectHandler, build_opener
 from uuid import uuid4
 
 from .common import key, locality, coords, metres
-from .curated import binding, matches
+from .curated import binding, matches, approved_aspect
 from .kansai import KNOWN_IDS
 from .media import blocked, display, rejected, valid_thumbnail
 
@@ -38,7 +38,8 @@ _NONPHOTO = re.compile(
     r"(?:\b(?:diagram|logo|map|plan|model|plaque|portrait|ticket|poster|mural|inscription|postcard|"
     r"painting|drawing|sign|signage|flag|icon|screenshot|emblem|platform|facsimile|scanned)\b|地图|地圖|"
     r"示意|售票|公告|指示牌|说明牌|铭牌|标牌|保护碑|国保碑|文保碑|标志|標誌|导览图|導覽圖|"
-    r"雕像|站台|二维码|二維碼|手绘|肖像|展品|车票|门票|票根|海报|文物|地图册|旧照|老照片)", re.I)
+    r"雕像|站台|二维码|二維碼|手绘|肖像|展品|车票|门票|票根|海报|文物|地图册|旧照|老照片|"
+    r"水印|浮水印|watermark|collage|photomontage|拼图|拼接图|广告牌|廣告牌)", re.I)
 _LEGAL = re.compile(r"CC (BY(?:-SA)?) (2\.0|2\.5|3\.0|4\.0)")
 _NO_REMOTE = {"ENTRANCE", "EXIT", "GATE", "BRANCH", "VISITOR", "TICKET", "PARKING", "PICKUP"}
 _STATION_DETAIL = re.compile(
@@ -309,7 +310,7 @@ def credit(page, names):
         return None
     width, height = info.get("thumbwidth", 0), info.get("thumbheight", 0)
     if (width < 400 or height < 250 or max(width, height) > 1400 or
-            not .85 <= width/height <= 2.6 or info["width"] < 500):
+            info["width"] < 500 or not approved_aspect(width,height,title,"M"+str(page["pageid"]),info["sha1"])):
         return None
     meta = info.get("extmetadata", {})
     def value(k):
@@ -389,13 +390,14 @@ def _lookup(db, root, cache, base, known, deadline, limit, public_key):
     if state and state[0] == "credits":
         credits = json.loads(state[1])
     elif reviewed:
-        title = reviewed.title
-        if not _IMAGE.fullmatch(title) or _NONPHOTO.search(title):
+        titles = [v[0] for v in reviewed.views[:min(limit, 5)]]
+        if not all(_IMAGE.fullmatch(title) and not _NONPHOTO.search(title) for title in titles):
             return [], []
-        pages = _image_pages(db, deadline, titles="File:"+title)
+        pages = _image_pages(db, deadline, titles="|".join("File:"+title for title in titles))
         credits = [dict(item, evidence="Commons reviewed", subjectReviewed=reviewed.date)
-                   for page in pages if (item := credit(page, [title])) and matches(reviewed, item)]
-        save("credits", credits[:1])
+                   for page in pages if (item := credit(page, titles)) and matches(reviewed, item)]
+        credits.sort(key=lambda c: titles.index(c["title"]))
+        save("credits", credits)
     else:
         if state and state[0] in {"files", "depicts"}:
             stage = state[0]
@@ -434,7 +436,7 @@ def _lookup(db, root, cache, base, known, deadline, limit, public_key):
             pages = _image_pages(db, deadline, generator="search", gsrnamespace=6, gsrlimit=6,
                                  gsrsearch="haswbstatement:P180="+qid+" filetype:bitmap")
             credits = approved(pages, depicts_names(pages, labels), "Commons P180")
-        save("credits", credits[:3])
+        save("credits", credits[:5])
     records, visible = [], []
     for item in credits:
         if not item or rejected(root, qid, item) or reviewed and not matches(reviewed, item):
@@ -447,7 +449,7 @@ def _lookup(db, root, cache, base, known, deadline, limit, public_key):
             continue
         visible.append(display(item, data, cache, base))
         records.append(item)
-        if len(visible) >= min(2, limit) or time.monotonic()+1.5 >= deadline:
+        if len(visible) >= min(5 if limit >= 5 or reviewed else 2, limit) or time.monotonic()+1.5 >= deadline:
             break
     return records, visible
 

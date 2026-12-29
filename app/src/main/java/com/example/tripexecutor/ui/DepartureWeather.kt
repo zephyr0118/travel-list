@@ -108,11 +108,11 @@ private fun WeatherNotice.summary()=when {
     val indexed by CityAtlas.indexed.collectAsState()
     val matches=remember(b,day,indexed,stamp) {
         val records=DepartureChecks.read(ctx).forecasts
-        b.days.mapNotNull { d ->
-            if(day!=null && d.id!=day)return@mapNotNull null
-            if(b.on(d.id).none{it.status==ItemStatus.PLANNED || it.status==ItemStatus.ACTIVE})return@mapNotNull null
-            val town=CityAtlas.localName(d.primaryCity?.trim()) ?: return@mapNotNull null
-            val n=records.find { it.city==town && it.date==d.date && it.needsDecision } ?: return@mapNotNull null
+        b.weatherSlots(day).mapNotNull { slot ->
+            val d=b.day(slot.dayId) ?: return@mapNotNull null
+            val town=CityAtlas.localName(slot.city) ?: return@mapNotNull null
+            val n=records.find { it.city==town && it.date==slot.localDate && (slot.zone==null || slot.zone==it.zone)
+                && it.needsDecision } ?: return@mapNotNull null
             d to n
         }
     }

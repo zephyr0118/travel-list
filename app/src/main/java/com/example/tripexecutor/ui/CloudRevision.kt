@@ -133,6 +133,8 @@ internal fun Book.cloudBasis(dayOnly:String?,target:String?,question:String="",
     val revision=versionTag()
     val projected=buildJsonObject {
         put("tripName","当前行程")
+        val scoped=target?.let{stop(it)?.dayId} ?: dayOnly
+        day(scoped)?.dayIndex?.let{put("editDay",it)}
         trip.startDate?.let{put("startDate",it)}
         trip.defaultTimezoneId?.let{put("timezone",it)}
         put("currency",trip.baseCurrency)

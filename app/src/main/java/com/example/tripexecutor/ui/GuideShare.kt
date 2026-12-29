@@ -151,7 +151,7 @@ internal fun MainViewModel.shareIllustration(uri:String)=runAction{
 }
 
 internal suspend fun guideFile(context:Context,lines:List<ShareLine>,scene:Scene,photo:Photo?,
-                               web:Boolean):File=withContext(Dispatchers.Default){
+                               web:Boolean,journal:Boolean=false):File=withContext(Dispatchers.Default){
     require(lines.isNotEmpty() && (web || lines.size<=70))
     val art=photo?.uri?.startsWith("illustration://")==true
     val credit=when{
@@ -160,7 +160,7 @@ internal suspend fun guideFile(context:Context,lines:List<ShareLine>,scene:Scene
         else->requireNotNull(photo.shareCredit?.takeIf{it.isNotBlank() && it.length<=4096})
     }
     val cover=photo?.let{requireNotNull(Album.load(context,scene,true,it.uri)){"配图已失效，请重新选择"}}
-    val file=context.exportFile("私人路书-",if(web)"html" else "png")
+    val file=context.exportFile(if(journal)"沿途游记-" else "私人路书-",if(web)"html" else "png")
     try{
         if(web){
             val encoded=cover?.let{image->
@@ -184,7 +184,7 @@ internal suspend fun guideFile(context:Context,lines:List<ShareLine>,scene:Scene
                     }
                 }finally{copy.recycle()}
             }.orEmpty()
-            file.writeText(html(lines,encoded,credit))
+            file.writeText(html(lines,encoded,credit,journal))
         }else writePoster(file,lines,cover,credit,art)
         file
     }catch(e:Throwable){

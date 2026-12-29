@@ -6,8 +6,13 @@ import java.util.*
 import kotlinx.serialization.*
 import kotlinx.serialization.json.*
 
+/** A read-only join with the encrypted receipt cache. Never written into
+ * a user's stop, their undo log, a backup or a shared trip. */
+data class RouteReading(val from:ItemEntity,val to:ItemEntity,val clock:ConnectionClock)
+
 data class Book(val trip: TripEntity, val days: List<DayEntity>, val items: List<ItemEntity>,
-    val checks: List<ChecklistEntity> = emptyList(), val places: List<PlaceEntity> = emptyList()) {
+    val checks: List<ChecklistEntity> = emptyList(), val places: List<PlaceEntity> = emptyList(),
+    internal val readings:Map<String,RouteReading> = emptyMap()) {
     // One set of indexes per immutable Room snapshot. Reordering creates a
     // new snapshot, so map, detail and summary always see the same order.
     private val dates by lazy { days.associateBy { it.id } }
@@ -82,11 +87,25 @@ data class Book(val trip: TripEntity, val days: List<DayEntity>, val items: List
         val elapsed=Duration.between(end.toInstant(),real).toMillis()
         return if(elapsed in -86_400_000L..86_400_000L) -Math.floorDiv(-elapsed,60_000L).toInt() else 0
     }
+    internal fun clockFor(to:ItemEntity):ConnectionClock? {
+        val latest=readings[to.id]
+        if(latest!=null && latest.to==to && latest.from==arrivals[to.id] &&
+            (to.preferredMode()==null || to.preferredMode()==latest.clock.mode))return latest.clock
+        return to.connectionClock()
+    }
+    /** A copied cloud transfer is neither a new measurement nor a hand-entered
+     * allowance. Only a reading bound to this exact pair can supersede it. */
+    internal fun importedApproach(to:ItemEntity):StationSources? {
+        if(to.travelEvidence?.contains("\"restored\"")!=true)return null
+        val source=to.stationSources()?.takeIf{it.restored && it.incomingReceipt!=null} ?: return null
+        val current=readings[to.id]
+        return source.takeUnless{current!=null && current.clock===clockFor(to)}
+    }
     internal fun plannedApproach(to:ItemEntity):Int? {
-        if(to.status==ItemStatus.SKIPPED || skippedOrigin(to))return null
+        if(to.status==ItemStatus.SKIPPED || skippedOrigin(to) || importedApproach(to)!=null)return null
         val before=arrivals[to.id]
         if(before?.deliversTo(to)==true)return 0
-        val clock=to.connectionClock()
+        val clock=clockFor(to)
         if(clock!=null){
             if(before==null || before.stationSources()?.cloudVisit!=clock.fromVisit)return null
             val chosen=to.preferredMode()
@@ -94,7 +113,8 @@ data class Book(val trip: TripEntity, val days: List<DayEntity>, val items: List
                 departureSeconds(before)!=clock.departure)return null
             // Preserve the larger planned transfer allowance without adding
             // it on top of the actual road. A manual selection supersedes it.
-            if(chosen==null)return maxOf(to.approach ?: 0,(clock.seconds+59)/60)
+            if(chosen==null || chosen==clock.mode && readings[to.id]?.clock===clock)
+                return maxOf(to.approach ?: 0,(clock.seconds+59)/60)
         }
         return to.approach
     }
@@ -133,8 +153,11 @@ data class Book(val trip: TripEntity, val days: List<DayEntity>, val items: List
     }
 }
 
-private val bookingProof=Regex("已预约|已预订|已订票|已预定|已出票|预约成功|已付款|不可更改")
-internal fun ItemEntity.reserved()=bookingProof.containsMatchIn(bookingNote.orEmpty())
+// Guard possible commitments, including ambiguous rules and questions.
+// This is deliberately broader than the evidence needed to mark a task done.
+private val bookingProof=Regex("已(?:预约|预订|订票|预定|出票|付款|购票|购入|买票|购买)|"+
+    "(?:预约|预订|订票|购票|出票|付款)成功|不可更改")
+internal fun ItemEntity.reserved()=bookingNote?.let{bookingProof.containsMatchIn(it.filterNot(Char::isWhitespace))}==true
 fun ItemEntity.protected() = fixedLevel == FixedLevel.HARD || purchased == true || reserved() ||
     arrivedAt!=null || actualCompletedAt!=null ||
     priority == Priority.MUST_GO || status != ItemStatus.PLANNED || bufferLocked
@@ -170,7 +193,7 @@ fun Book.connectionTo(s: ItemEntity, now: Instant) = runCatching {
     val local=LocalDate.parse(d.date).plusDays(s.dateShift?.toLong() ?: 0).atTime(LocalTime.parse(s.startLocalTime))
     val zone=ZoneId.of(s.timezoneId ?: d.timezoneId ?: trip.defaultTimezoneId)
     require(zone.rules.getValidOffsets(local).size==1)
-    connection(local.atZone(zone),now,plannedApproach(s),s.gate,s.extraMinutes ?: 0)
+    connection(local.atZone(zone),now,approachTo(s,now.toEpochMilli())?.doorMinutes,s.gate,s.extraMinutes ?: 0)
 }.getOrNull()
 
 @Serializable data class Op(val kind: String, val id: String = "", val set: Map<String,String> = emptyMap(),
@@ -192,7 +215,9 @@ fun Book.connectionTo(s: ItemEntity, now: Instant) = runCatching {
             if(k=="travelEvidence"){
                 val data=runCatching{StationSources.decode(t)}.getOrNull() ?: return "需复核"
                 data.departureShift?.let{return "前站预计晚 "+it.minutes+" 分钟出发"}
-                return "${data.entries.size} 条"+if(data.edited)" · 需复核" else ""
+                if(data.edited)return "需复核"
+                data.connectionClock?.let{return it.mode+" · "+((it.seconds+59)/60)+" 分钟"}
+                return if(data.entries.isEmpty())"按原计划" else "${data.entries.size} 条"
             }
             if(k in listOf("photoUri","coverValue","notePhotos"))return "已关联"
             if(k in listOf("status","coverType","fixedLevel","priority")) return when(t){
@@ -225,7 +250,8 @@ fun Book.connectionTo(s: ItemEntity, now: Instant) = runCatching {
                     (listOf("站内步骤 · 保留 ${kept.size} 步")+
                         old.filter{a->steps.none{r->r.id==a.id}}.map{a->"略过 "+a.action}+
                         (steps-kept.toSet()).map{row->(old.find{a->a.id==row.id}?.time?.let{time->"$time → "} ?: "")+row.time+"  "+row.action}).joinToString("\n")
-                } else "${fields[it] ?: it}  ${value(it,before[it])} → ${value(it,after[it])}"
+                }else if(it=="travelEvidence" && value(it,after[it]).startsWith("前站预计晚 "))value(it,after[it])
+                else "${fields[it] ?: it}  ${value(it,before[it])} → ${value(it,after[it])}"
             }
         }
     }
@@ -292,7 +318,7 @@ fun Book.propose(ops: List<Op>, assistant: Boolean, words: String = "", scope: S
     val pending=linkedSetOf<String>()
     val explicitRank=mutableSetOf<String>()
     val originals=mutableListOf<Delta>()
-    val requested = ops.mapIndexed { index, op ->
+    val requested = ops.mapIndexedNotNull { index, op ->
         val id = op.id.ifBlank { UUID.randomUUID().toString() }
         require(seen.add(id)) { "同一对象只能提交一次，请合并改动" }
         val old = existing.getValue(op.kind)[id]
@@ -326,8 +352,12 @@ fun Book.propose(ops: List<Op>, assistant: Boolean, words: String = "", scope: S
         if (op.delete) {
             require(old!=null && op.kind!="trip" && op.set.isEmpty())
             require(items.none { it.dayId==id } && checks.none { it.itemId==id }) { "请先移出关联项目" }
-            return@mapIndexed Delta(op.kind,id,old,null)
+            return@mapIndexedNotNull Delta(op.kind,id,old,null)
         }
+        // Replaying a check-in must not replace the original observation or
+        // add an empty undo step. Keep any other edits made at the same time.
+        val sameStatus=op.kind=="stop" && item!=null && item.status.name==op.set["status"]
+        if(sameStatus && op.set.size==1)return@mapIndexedNotNull null
         val base = old ?: when(op.kind) {
             "stop" -> ItemEntity(id,trip.id,poolState=PoolState.TRIP_POOL,type=ItemType.SIGHTSEEING,title="",sortOrder=0,createdAt=now,updatedAt=now).row()
             "day" -> DayEntity(id,trip.id,++newDays,sortOrder=newDays*1000).row()
@@ -438,11 +468,12 @@ fun Book.propose(ops: List<Op>, assistant: Boolean, words: String = "", scope: S
                 val shift=DepartureShift(item.shiftOrigin(from,requireNotNull(day(item.dayId))),late)
                 m["travelEvidence"]=JsonPrimitive(source.copy(departureShift=shift).stored().also{StationSources.decode(it)})
             }
-            if("status" in op.set) {
+            if("status" in op.set && !sameStatus) {
                 val status=ItemStatus.valueOf(op.set.getValue("status"))
                 m["actualCompletedAt"]=JsonPrimitive(now.takeIf { status==ItemStatus.COMPLETED })
                 m["skippedAt"]=JsonPrimitive(now.takeIf { status==ItemStatus.SKIPPED })
                 if(status==ItemStatus.ACTIVE) m["arrivedAt"]=JsonPrimitive(now)
+                if(status==ItemStatus.PLANNED) m["arrivedAt"]=JsonNull
             }
             val generated=item?.sourceVisit==null && item?.isAiSuggestion()==true && item.editedSteps!=null
             val replaced=generated && !rename && op.set["title"]?.let{it!=item?.title}==true

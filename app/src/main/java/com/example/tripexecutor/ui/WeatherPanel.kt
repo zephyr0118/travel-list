@@ -12,6 +12,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
@@ -141,25 +142,58 @@ internal fun List<String>.weatherAttributionLink():String?=when(this){
         while(true){delay(30000);value=Instant.now().epochSecond}
     }
     var details by rememberSaveable(forecasts){mutableStateOf(false)}
-    val active=forecasts.flatMap{f->f.currentWarnings(now).map{f.place+" · "+it}}
-    val shown=forecasts.flatMap{f->f.days.map{f.place+"   "+it}}
-    val expired=forecasts.any{now !in it.from until it.until}
+    val view=forecasts.guideWeather(now)
     val sources=forecasts.flatMap{it.credits}.distinct()
-    Column(Modifier.fillMaxWidth().padding(vertical=7.dp).clip(RoundedCornerShape(18.dp))
-        .background(chalk).padding(horizontal=14.dp,vertical=7.dp)){
-        Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable(role=Role.Button,
-            onClickLabel=if(details)"收起逐日天气" else "查看逐日天气"){details=!details},
-            verticalAlignment=Alignment.CenterVertically){
-            Icon(Icons.Outlined.Cloud,null,Modifier.size(20.dp),coal)
-            Space(8)
-            Text(if(expired)"规划时的天气预报" else "出行天气",Modifier.weight(1f),
-                fontSize=16.sp,lineHeight=23.sp,fontWeight=FontWeight.Medium,color=coal)
-            Icon(if(details)Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,null,Modifier.size(20.dp),muted)
+    val historical=forecasts.all{now>=it.until}
+    val title=when{
+        historical->"历史天气 · 出发前再查"
+        view.first==null->"天气待更新"
+        view.outsideWindow>0->"出行天气 · 部分待更新"
+        else->"出行天气 · "+view.currentDays+" 条"
+    }
+    Column(Modifier.fillMaxWidth().padding(vertical=4.dp).clip(RoundedCornerShape(18.dp))
+        .background(chalk).padding(horizontal=14.dp,vertical=4.dp)){
+        // Keep the two independent touch targets. Unusual or combined credits
+        // stay fully visible, as do ordinary credits on narrow or scaled screens.
+        BoxWithConstraints(Modifier.fillMaxWidth()){
+            val scale=LocalDensity.current.fontScale.coerceAtLeast(1f)
+            val compact=historical && !details && view.alerts.isEmpty() &&
+                sources.weatherAttributionLink()!=null && maxWidth>=284.dp*scale
+            Column(Modifier.fillMaxWidth()){
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                    Row(Modifier.weight(1f).heightIn(min=48.dp).clickable(role=Role.Button,
+                        onClickLabel=if(details)"收起逐日天气" else "查看逐日天气"){details=!details},
+                        verticalAlignment=Alignment.CenterVertically){
+                        Icon(Icons.Outlined.Cloud,null,Modifier.size(20.dp),coal)
+                        Space(8)
+                        Text(if(compact)"历史天气" else title,Modifier.weight(1f),
+                            fontSize=16.sp,lineHeight=23.sp,fontWeight=FontWeight.Medium,color=coal)
+                        Icon(if(details)Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                            null,Modifier.size(20.dp),muted)
+                    }
+                    if(compact){
+                        Space(8)
+                        Box(Modifier.width(156.dp*scale),contentAlignment=Alignment.CenterEnd){
+                            WeatherCredit(sources,false)
+                        }
+                    }
+                }
+                view.alerts.forEach{Text(it,color=C.error,fontSize=14.sp,lineHeight=21.sp)}
+                if(!details && !compact){
+                    if(view.alerts.isEmpty())view.first?.let{f->
+                        f.days.firstOrNull()?.let{Text(f.place+"   "+it,fontSize=14.sp,lineHeight=21.sp,color=coal)}
+                    }
+                    WeatherCredit(sources,false)
+                }
+            }
         }
-        active.forEach{Text(it,color=C.error,fontSize=14.sp,lineHeight=21.sp)}
         if(details){
             for(f in forecasts){
-                Head(f.place,15)
+                Head(f.place+when{
+                    f.isCurrent(now)->""
+                    now<f.from->" · 未到更新时间"
+                    else->" · 历史天气"
+                },15)
                 f.days.forEach{Text(it,fontSize=14.sp,lineHeight=21.sp,color=coal)}
                 if(f.days.any{"白天降水" in it || "夜间降水" in it})
                     Caption("白天为当地 7 时至 19 时，夜间至次日 7 时。")
@@ -168,12 +202,9 @@ internal fun List<String>.weatherAttributionLink():String?=when(this){
                 else if(f.warnings.isNotEmpty())Caption("预警仅供查询当时参考，请以气象部门最新发布为准。")
                 Gap(7)
             }
-        }else{
-            Text(shown.first(),fontSize=14.sp,lineHeight=21.sp,color=coal)
-            Caption(if(shown.size>1)"查看全部 "+shown.size+" 条逐日预报" else forecasts.first().stamp+"  当地时间")
+            if(view.outsideWindow>0)Caption("非当前天气仅供参考，出发前请重新核对。",C.error)
+            WeatherCredit(sources,true)
         }
-        if(expired)Caption("资料已过更新期，出发前请重新核对。",C.error)
-        WeatherCredit(sources,details)
         Gap(3)
     }
 }

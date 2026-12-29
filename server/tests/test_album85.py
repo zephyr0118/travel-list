@@ -43,9 +43,9 @@ class Album(unittest.TestCase):
         self.worker.policy = lambda: 6
         self.n = 0
 
-    def create(self, items=None, media="illustrated", user=None):
+    def create(self, items=None, media="illustrated", user=None, **options):
         self.n += 1
-        body = validate_request(dict(fixture(), media=media))
+        body = validate_request(dict(fixture(), media=media, **options))
         _, job = self.store.new(user or self.user,"a","request-"+str(self.n),body)
         pid = job["id"]
         data = dict(days=[dict(dayIndex=1,date="2027-05-12",items=items or [sight(1)])])
@@ -94,6 +94,51 @@ class Album(unittest.TestCase):
         self.assertEqual(self.model.artwork.call_count,1)
         with self.store.db() as db:
             self.assertIsNone(db.execute("SELECT auth FROM albums WHERE plan=?", (pid,)).fetchone()[0])
+
+    def test_explicit_cache_only_refresh_reuses_version_and_never_calls_online_or_art(self):
+        street = sight(2)
+        rows = [sight(1), street, dict(street,id="again",type="FOOD")]
+        pid = self.create(items=rows,media="real")
+        self.run_all()
+        before = album(self.store,self.user,pid)
+        self.assertEqual(before["state"],"done")
+        # Simulate receipts from a preceding photo pack, leaving the
+        # original itinerary, row IDs, authorisations and digest untouched.
+        old = [dict(v,checkedPack="old") for v in before["entries"]]
+        with self.store.db(True) as db:
+            db.execute("UPDATE albums SET receipt=? WHERE plan=?",(self.store.seal(old),pid))
+        self.worker.real.reset_mock()
+        self.worker.atlas = Mock(spec=["photos"])
+        def offline(point, *, limit, local_only):
+            self.assertTrue(local_only)
+            return {"photos":[{"test":"licensed"}]} if point["id"]=="w2" else {"code":"no_evidence"}
+        self.worker.atlas.photos.side_effect = offline
+        self.assertTrue(album(self.store,self.user,pid)["cacheEligible"])
+        self.action(pid,"one","cached")
+        self.action(pid,"one","cached")
+        self.run_all()
+        after = album(self.store,self.user,pid)
+        self.assertEqual((after["digest"],after["state"],after["dispatched"]),(before["digest"],"done",0))
+        self.assertFalse(after["cacheEligible"])
+        self.assertEqual(len(after["entries"]),2)
+        self.assertEqual(set(next(e for e in after["entries"] if e["kind"]=="photo")["rows"]),{"2","again"})
+        self.assertEqual(next(e for e in after["entries"] if e["kind"]=="missing")["code"],"no_evidence")
+        self.assertEqual(self.worker.atlas.photos.call_count,2)
+        self.worker.real.assert_not_called()
+        self.model.artwork.assert_not_called()
+        with self.assertRaises(Problem):
+            self.action(pid,"another","cached")
+        self.assertEqual(album(self.store,self.user,pid),after)
+
+    def test_cache_only_refresh_never_replaces_a_drawing_or_an_ambiguous_charge(self):
+        pid=self.create(media="complete")
+        self.model.artwork.side_effect=TimeoutError()
+        self.run_all()
+        before=album(self.store,self.user,pid)
+        self.assertFalse(before["cacheEligible"])
+        with self.assertRaises(Problem):
+            self.action(pid,"older","cached")
+        self.assertEqual(album(self.store,self.user,pid),before)
 
     def test_real_or_missing_does_not_start_generation(self):
         real = self.create()
@@ -300,6 +345,93 @@ class Album(unittest.TestCase):
         self.assertEqual(album(self.store,self.user,other)["entries"][0]["kind"], "illustration")
         self.assertEqual(self.model.artwork.call_count,4)
 
+    def test_priority_ranks_visits_before_drawing_and_exposes_remaining(self):
+        rows = [dict(sight(i), durationMinutes=m) for i, m in enumerate((15, 90, 155, 45, 30))]
+        rows[-1].update(locked=True)
+        pid = self.create(rows, media="priority")
+        self.assertEqual(album(self.store, self.user, pid)["estimatedNew"], 3)
+        for _ in rows:
+            self.assertTrue(self.worker.step())
+        self.assertFalse(self.model.artwork.called)
+        self.worker.step()
+        part = album(self.store, self.user, pid)
+        self.assertEqual((part["estimatedNew"], part["dispatched"], part["pending"]), (2, 1, 2))
+        self.action(pid, "halt", "pause")
+        self.worker.recover()
+        self.assertFalse(self.worker.step())
+        self.action(pid, "go", "resume")
+        self.run_all()
+        data = album(self.store, self.user, pid)
+        self.assertEqual([e["pointId"] for e in data["entries"] if e.get("separate")], ["w4","w2","w1"])
+        self.assertEqual((data["dispatched"], data["estimatedNew"]), (3,0))
+        self.assertEqual(self.model.artwork.call_count, 3)
+
+    def test_art_limit_reserves_unknowns_and_checks_cache_after_limit_and_on_refill(self):
+        self.create([sight(6)], media="complete")
+        self.run_all()
+        self.model.artwork.side_effect = TimeoutError()
+        pid = self.create([sight(2), sight(3), sight(6)], media="complete", artLimit=1)
+        self.assertEqual(album(self.store, self.user, pid)["estimatedNew"], 1)
+        self.run_all()
+        data = album(self.store, self.user, pid)
+        self.assertEqual([e.get("code") for e in data["entries"]], ["unknown","budget",None])
+        self.assertTrue(data["entries"][2]["cached"])
+        self.assertEqual((data["artLimit"], data["unconfirmed"], data["dispatched"]), (1,1,1))
+        self.worker.recover()
+        control(self.store, self.user, pid, "manual", dict(action="fill", version=1, digest=data["digest"]), "a")
+        self.run_all()
+        self.assertEqual(self.model.artwork.call_count, 2)
+        self.assertEqual(album(self.store, self.user, pid)["artLimit"], 1)
+
+    def test_expiring_pixels_does_not_free_a_slot_on_a_recent_revision(self):
+        from travel.store import RETENTION
+        when = 1798010000
+        self.store.clock = lambda: when
+        pid = self.create([sight(1), sight(2)], media="complete", artLimit=1)
+        self.run_all()
+        when += RETENTION+30
+        with self.store.db(True) as db:
+            db.execute("UPDATE plans SET updated=? WHERE id=?", (when, pid))
+        self.store.cleanup()
+        data = album(self.store, self.user, pid)
+        self.assertEqual(data["dispatched"], 1)
+        with self.store.db() as db:
+            self.assertEqual(tuple(db.execute("SELECT state,asset,meter FROM art_calls").fetchone()),
+                             ("removed", None, None))
+        body = dict(action="fill", version=1, digest=data["digest"],artLimit=9)
+        control(self.store, self.user, pid, "extend", body, "a")
+        self.run_all()
+        self.model.artwork.assert_called_once()
+        self.assertEqual(album(self.store,self.user,pid)["artLimit"],1)
+        self.store.delete(self.user,pid)
+        self.store.cleanup()
+        with self.store.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM art_controls").fetchone()[0],0)
+            self.assertEqual(db.execute("SELECT count(*) FROM art_calls").fetchone()[0],0)
+
+    def test_limit_types_and_consent_are_strict(self):
+        for budget in (0, True, 2.5, "3", 1000, None):
+            with self.assertRaises(Problem):
+                validate_request(dict(fixture(), media="complete", artLimit=budget))
+        for media in ("illustrated","real"):
+            with self.assertRaises(Problem):
+                validate_request(dict(fixture(), media=media, artLimit=2))
+        body = validate_request(dict(fixture(), media="priority", artLimit=2, tripId="old"))
+        self.assertEqual(body["media"], "real")
+        self.assertNotIn("artLimit", body)
+
+    def test_different_scenes_choose_a_coherent_style_but_do_not_rebuy(self):
+        park = sight(1, "芳草公园")
+        self.create([sight(2, "逢简水乡"), park], media="complete")
+        self.run_all()
+        self.create([sight(3, "星光夜市"), park], media="complete")
+        self.run_all()
+        prompts = [c.args[1]["prompt"] for c in self.model.artwork.call_args_list]
+        self.assertEqual(len(prompts), 3)
+        self.assertTrue(all("淡彩" in p and "春季" in p for p in prompts[:2]))
+        self.assertIn("蓝调", prompts[2])
+        self.assertNotIn("逢简水乡", prompts[1])
+
     def test_complete_fills_all_missing_sights_and_detaches_pixels(self):
         from travel.album import artwork
         pid = self.create([sight(i) for i in range(7)], media="complete")
@@ -400,3 +532,24 @@ class Album(unittest.TestCase):
         ranked = rank([item(empty.getvalue()),item(self.data),item(self.data+b"x")],self.store.root)
         self.assertEqual(len(ranked),1)
         self.assertIn("focus", ranked[0])
+        self.assertEqual(6,len(ranked[0]["cropHints"]))
+        self.assertTrue(all(.1 <= v <= .9 for v in ranked[0]["cropHints"]))
+
+    def test_cover_comparison_is_cached_and_not_used_on_a_regular_listing(self):
+        from atlas.selection import compare_thumbnails
+        folder = self.store.root/"media"
+        folder.mkdir()
+        pictures = []
+        for i in range(2):
+            data=self.data+bytes([i])
+            digest=sha256(data).hexdigest()
+            (folder/(digest+".jpg")).write_bytes(data)
+            pictures.append(dict(sha256=digest,width=960,height=640,originalSha1=str(i)*40))
+        compare_thumbnails.cache_clear()
+        self.assertEqual(1,len(rank(pictures,self.store.root)))
+        self.assertEqual(0,compare_thumbnails.cache_info().misses)
+        for _ in range(2):
+            first,=rank(pictures,self.store.root,feature=True,primary="1"*40)
+            self.assertEqual("1"*40,first["originalSha1"])
+        self.assertEqual(1,compare_thumbnails.cache_info().misses)
+        self.assertEqual(1,compare_thumbnails.cache_info().hits)

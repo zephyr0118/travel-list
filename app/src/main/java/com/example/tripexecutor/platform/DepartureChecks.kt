@@ -83,7 +83,7 @@ internal object DepartureChecks {
     fun watch(context:Context) {
         val ctx=context.applicationContext
         observer=SharedPreferences.OnSharedPreferenceChangeListener { _,key ->
-            if (key==null || key=="research" || key=="online" || key==OPT) {
+            if (key==null || key=="research" || key=="online" || key=="routes61" || key==OPT) {
                 if (!ctx.publicInfoEnabled() && prefs(ctx).getBoolean(OPT,false)) set(ctx,false)
                 changes.value++
             }
@@ -132,7 +132,8 @@ internal object DepartureChecks {
             val now=Instant.now()
             val utc=now.atZone(ZoneId.of("UTC")).toLocalDate()
             val days=dao.departureDays(utc.minusDays(1).toString(),utc.plusDays(3).toString())
-            val targets=forecastTargets(days,now,::city)
+            val cloud=com.example.tripexecutor.ui.DepartureMonitor.covered(ctx,dao)
+            val targets=forecastTargets(days,now,::city).filterNot{(it.city to it.date.toString()) in cloud}
             val previous=read(ctx).forecasts.filter{it.current(now)}
             val results=mutableListOf<WeatherNotice>()
             val unavailable=mutableSetOf<String>()

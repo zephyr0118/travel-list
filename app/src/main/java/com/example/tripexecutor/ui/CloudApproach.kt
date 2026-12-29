@@ -23,7 +23,7 @@ internal data class CloudWaypoint(val title:String,val source:JsonObject,val poi
 
 internal const val GATE_ACCESS_NOTE="门点标注只指该入口，电梯运行和站内换乘情况需另行核对。"
 internal data class RoadReference(val id:String,val name:String,val point:GeoPoint,val precision:String,val guide:String?,
-    val mobility:String?=null)
+    val mobility:String?=null,val catalogueOffset:Int?=null)
 internal data class PickupEstimate(val origin:RoadReference,val meters:Int,val minutes:Int)
 
 internal data class CloudApproach(
@@ -40,7 +40,11 @@ internal data class CloudApproach(
         references.any{it.precision=="street_node"}->"只算到街道步行点，未核实门店或出入口。街内步行和停留另计。"
         references.any{it.precision=="station_gate"}->"步行按车站入口估算，站内换乘另计"
         references.any{it.precision=="road_connection"}->"道路参考，停车和上下客另核"
-        frontage.isNotEmpty()->if(frontage.any{"绿道" in it})"仅核算绿道，过街另计" else "仅到临街侧，入园另计"
+        frontage.isNotEmpty()->when{
+            frontage.any{"绿道" in it}->"仅核算绿道，过街另计"
+            next.visit?.cloudString("type") in setOf("FOOD","HOTEL","SHOPPING")->"仅到临街侧，进店另计"
+            else->"仅到临街侧，入园另计"
+        }
         approximate->"只核算到附近道路，入口请另行确认"
         else->null
     }
@@ -103,7 +107,13 @@ private fun JsonObject.roadReference(parent:CloudWaypoint,mode:String,departure:
     }
     if(!supported)return null
     val pin=pointGeo()?.takeIf{it.distanceTo(parent.point)<3_000} ?: return null
-    return RoadReference(id,name,pin,precision,guide)
+    val offset=if(precision=="street_frontage" && containsKey("catalogueOffsetM")){
+        val value=cloudLong("catalogueOffsetM") ?: return null
+        if(value !in 0..3000L || kotlin.math.abs(pin.distanceTo(parent.point)-value)>2.0)return null
+        value.toInt()
+    }else null
+    val source=guide ?: if(offset!=null)cloudString("anchorSourceUrl") else null
+    return RoadReference(id,name,pin,precision,source,catalogueOffset=offset)
 }
 
 /** A secondary airport estimate is text only. It can widen the estimate
@@ -245,7 +255,7 @@ private fun roadLength(meters:Int)=if(meters<1_000)meters.toString()+" 米" else
         if(!adopted)leg.advice?.takeUnless{it==leg.assumption}?.let{Caption((if(fresh)"规划建议 · " else "原稿建议 · ")+it)}
         if(leg.approximate){
             val names=leg.references.filter{it.precision!="pickup_reference"}.map{ref->
-                listOfNotNull(ref.name,ref.mobility).joinToString(" · ")
+                listOfNotNull(ref.name,ref.mobility,ref.catalogueOffset?.let{"距地点标记直线约 "+it+" 米"}).joinToString(" · ")
             }
             if(names.isNotEmpty())Caption(names.joinToString(" → "))
             if(leg.references.any{it.precision=="station_gate" && it.mobility!=null})Caption(GATE_ACCESS_NOTE)

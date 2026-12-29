@@ -44,21 +44,26 @@ internal fun legIcon(name:String?):ImageVector = when(name){
 }
 
 @Composable internal fun LegRow(vm:MainViewModel,b:Book,d:DayEntity,from:ItemEntity,to:ItemEntity,
-    edit:Boolean,open:()->Unit){
+    edit:Boolean,compact:Boolean=false,open:()->Unit){
     val recheck = b.skippedOrigin(to)
     val route = if (recheck) null else rememberLeg(vm, from, to, from.city ?: d.primaryCity,
         to.city ?: d.primaryCity, b)?.takeIf { it.isNetworkRoute }
-    val proof=if(recheck)null else rememberMeasured(vm,from,to,b)?.proof
-    val outdated=proof?.let{rememberReceiptExpired(it.validUntil)}==true
+    val measured=if(recheck)null else rememberMeasured(vm,from,to,b)
+    val proof=measured?.proof
+    val stamp=proof?.validUntil ?: b.clockFor(to)?.validUntil?.takeIf{route==null}
+    val outdated=stamp?.let{rememberReceiptExpired(it)}==true
     val mode=route?.mode ?: if(recheck)null else rememberReceiptMode(vm,b,from,to)
     val view = remember(from,to,d,route,b.trip.defaultTimezoneId,recheck,mode) {
         b.connectionView(from,to,mode,route?.distanceMeters,route?.durationMinutes)
     }
-    val timing=remember(from,to,d,route,b.trip.defaultTimezoneId,recheck){
-        b.legTiming(from,to,route?.durationMinutes ?: b.plannedApproach(to))
+    val timing=remember(from,to,d,route,b,recheck,outdated,measured){
+        val planned=b.approachEvidence(from,to)?.minutes
+        b.legTiming(from,to,route?.durationMinutes ?: planned,streetOnly=measured?.frontage?.isNotEmpty()).let{
+            if(outdated)it.copy(spare=null,arrival=null,latestStart=null) else it
+        }
     }
     LegConnection(from,to,timing,view,route!=null,proof,edit,open,recheck,route?.checkedAt ?: 0L,outdated,
-        !recheck && route==null && vm.cloud.resources.readingRoute(to))
+        !recheck && route==null && vm.cloud.resources.readingRoute(to),compact)
 }
 
 @Composable internal fun PreviewLeg(vm:MainViewModel,book:Book,to:ItemEntity){
@@ -208,8 +213,9 @@ internal fun initialLegSelection(initialMode:String?,saved:String?):String? =
     // Keep a planner's mode-neutral estimate until a particular route is selected.
     // Opening the sheet alone must not reinterpret it as a walking estimate.
     val usePlan = selected == null && route == null && !alternative && link==null && b.plannedApproach(to) != null
-    val travel = if (usePlan) to.approach else active?.durationMinutes
-        ?: b.plannedApproach(to)?.takeIf { saved == mode && !alternative }
+    val estimate=b.currentApproach(from,to)?.doorMinutes
+    val travel = if(choices.expired(mode))null else if (usePlan) estimate else active?.durationMinutes
+        ?: estimate?.takeIf { saved == mode && !alternative }
     val canQuery=validPoint && profile in profiles && eligible==null
     val requestRoute=eligible!=null && active==null && failure==null
     val chosenPassage = if (compareOnly || edit || alternative || disclosure || receipt!=null) null else rememberPassage(vm, from, to, b.day(to.dayId))
@@ -217,8 +223,10 @@ internal fun initialLegSelection(initialMode:String?,saved:String?):String? =
     val straight = remember(a, z, validPoint) {
         if (validPoint) a!!.distanceTo(z!!).toInt().takeIf { it > 0 }?.let { legDistanceText(it) } else null
     }
-    val timeline = remember(b, from, to, travel, late, alternative) {
-        b.legTiming(from, to, travel, late, alternative)
+    val streetOnly=receipt?.frontage?.isNotEmpty()
+        ?: false.takeIf{mode!="步行" || alternative}
+    val timeline = remember(b, from, to, travel, late, alternative, streetOnly) {
+        b.legTiming(from, to, travel, late, alternative, streetOnly)
     }
     val previous:(()->Unit)?=when {
         disclosure -> { {disclosure=false} }
@@ -384,7 +392,7 @@ internal fun initialLegSelection(initialMode:String?,saved:String?):String? =
             Caption(if (skipped) "中途有站已跳过，按当前两站重新查路，不改原安排" else
                 "按选定的起点查路，不改原安排", journeyBlue)
         }else if(alternative && !edit){
-            b.plannedApproach(to)?.let {
+            estimate?.let {
                 Gap(6)
                 Caption("原计划路程 "+shortMinutes(it.toLong())+"，换点查路不会改动计划。")
             }
@@ -417,7 +425,7 @@ internal fun initialLegSelection(initialMode:String?,saved:String?):String? =
             else -> mode + " · 计划 "
         }
         if (expanded || edit || timeline.conflict || timeline.travelBudget == 0L || timeline.gap == 0L || timeline.boarding || timeline.needsGate)
-            TimingPreview(vm, b, from, to, previewMinutes, alternative, source, mode, late, { late = it }, close)
+            TimingPreview(vm, b, from, to, previewMinutes, alternative, source, mode, late, { late = it }, close, streetOnly)
         if (expanded && !edit && !disclosure && straight != null && known.isEmpty() && travel == null) {
             Text("两点直线约 " + straight + "，实际路程待查", color = muted, fontSize = 13.sp, lineHeight = 19.sp,
                 modifier = Modifier.padding(bottom = 9.dp))
@@ -435,7 +443,8 @@ internal fun initialLegSelection(initialMode:String?,saved:String?):String? =
                             query.request(vm,comparable,name,false)
                     }
                 if(name=="公交" && isOn && receipt!=null && proof?.parts?.isNotEmpty()==true){
-                    TransitChoice(option,receipt,wideText,query.running,timeline.travelBudget?.minus(receipt.line.durationMinutes))
+                    TransitChoice(option,receipt,wideText,query.running,timeline.travelBudget?.minus(receipt.line.durationMinutes)
+                        .takeUnless{choices.expired(name)})
                     return@forEachIndexed
                 }
                 Row(option.padding(horizontal=if(wideText)12.dp else 20.dp,vertical=8.dp),
@@ -462,7 +471,10 @@ internal fun initialLegSelection(initialMode:String?,saved:String?):String? =
                             result!=null -> {
                                 val length = legDistanceText(result.distanceMeters)
                                 val eta = shortMinutes(result.durationMinutes.toLong())
+                                val street=choices.measured(name)?.frontage?.isNotEmpty()
+                                    ?: (name=="步行" && !alternative && b.clockFor(to)?.streetOnly==true)
                                 val room = timeline.travelBudget?.minus(result.durationMinutes)
+                                    .takeUnless{choices.expired(name) || name=="打车" && (to.extraMinutes ?: 0)==0}
                                 Column(Modifier.widthIn(max = if (wideText) 280.dp else 178.dp),
                                     horizontalAlignment = if (wideText) Alignment.Start else Alignment.End) {
                                     val fare=if(name=="打车")choices.price?.prices?.singleOrNull() else null
@@ -475,6 +487,8 @@ internal fun initialLegSelection(initialMode:String?,saved:String?):String? =
                                         fontWeight=FontWeight.SemiBold,lineHeight=20.sp)
                                     val side = listOfNotNull(
                                         when {
+                                            street && room!=null && room<0L -> "仅临街段就缺 "+shortMinutes(-room)
+                                            street -> STREET_ONLY_NOTICE
                                             room == null -> null
                                             room < 0L -> "缺 " + shortMinutes(-room)
                                             room == 0L -> "没有余量"
@@ -489,7 +503,7 @@ internal fun initialLegSelection(initialMode:String?,saved:String?):String? =
                                 }
                             }
                             name=="打车" && choices.price?.note!=null -> Caption(requireNotNull(choices.price.note),coal)
-                            name==saved && to.approach!=null && !alternative -> Caption("计划 "+shortMinutes(to.approach.toLong()),coal)
+                            name==saved && estimate!=null && !alternative -> Caption("计划 "+shortMinutes(estimate.toLong()),coal)
                             else -> if (status.isNotEmpty()) Text(status, color = Sub, fontSize = 13.sp, lineHeight = 19.sp,
                                 modifier = Modifier.widthIn(max = if (wideText) 280.dp else 170.dp))
                         }

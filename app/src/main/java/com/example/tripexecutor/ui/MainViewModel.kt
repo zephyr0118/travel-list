@@ -18,7 +18,7 @@ import java.util.UUID
 import javax.inject.Inject
 
 data class Review(val book:Book,val changes:List<Delta>, val ai:Boolean,val note:String="",val readOnly:Boolean=false,
-                  val grouped:Boolean=false) {
+                  val grouped:Boolean=false,internal val routePackets:Map<String,JsonObject> = emptyMap()) {
     val coupled:Boolean get()=changes.size>1 && (grouped ||
         changes.any(Delta::clearsLeg) || ai && changes.any{it.movesToPool() || it.preservesOriginal()} ||
         changes.any { it.kind=="trip" && (it.before?.str("startDate")!=it.after?.str("startDate") ||
@@ -90,7 +90,18 @@ class MainViewModel @Inject constructor(
     internal fun finishDeletion(value:Deletion,undo:Boolean) {
         if(deletion!==value)return
         deletion=null
-        if(!undo)return
+        if(!undo){
+            viewModelScope.launch{
+                try{
+                    val trip=value.snapshot.data.trip.id
+                    withContext(Dispatchers.IO){keys.eraseJournals(trip)}
+                    OfflinePins.release(context,trip)
+                }
+                catch(e:CancellationException){throw e}
+                catch(_:Exception){report("本机附加资料未完全清理，请检查存储空间")}
+            }
+            return
+        }
         runAction {
             val b=value.snapshot.data
             repo.restoreTrip(value.snapshot)
@@ -129,9 +140,19 @@ class MainViewModel @Inject constructor(
     internal val atHomeTab get()=stack.isEmpty() && screen in setOf("旅行","我的","行囊","收藏")
     var dayId by mutableStateOf(prefs.getString("day",null))
     var focus by mutableStateOf(prefs.getString("focus",null))
+    internal var replanSeed:ClockRequest?=null
+        private set
     var editor by mutableStateOf(Editor("stop"))
     var lastAuto by mutableStateOf(emptyList<Delta>())
-    var review by mutableStateOf<Review?>(null)
+    internal val reviewRoads=ReviewRoads(this,viewModelScope)
+    private var reviewing by mutableStateOf<Review?>(null,referentialEqualityPolicy())
+    var review:Review?
+        get()=reviewing
+        set(value){
+            if(value===reviewing)return
+            reviewing=value
+            reviewRoads.replace(value)
+        }
     var draft by mutableStateOf<StructuredItinerary?>(null)
     var answer by mutableStateOf("")
     var wish by mutableStateOf("")
@@ -266,6 +287,7 @@ class MainViewModel @Inject constructor(
     }
     fun go(name:String, reset:Boolean=false) {
         abandonLookup()
+        if(name=="改计划" && screen!=name)replanSeed=null
         if(busy && name !in listOf("导入预览","变更预览"))cancel()
         if(reset) stack.clear() else if(screen!=name) stack.add(ReturnPage(screen,chosen.value,dayId,focus,
             name=="跟走" || name=="详情" && screen=="跟走" || name=="票宿"))
@@ -345,6 +367,7 @@ class MainViewModel @Inject constructor(
                 changes to (explicit || (b.withChanges(changes).issues()-b.issues().toSet()).isNotEmpty())
             }
             if(chosen.value!=b.trip.id || screen!=source)return@runAction
+            if(diffs.isEmpty()){report("本站进度已记录");return@runAction}
             if(preview){review=Review(b,diffs,false);go("变更预览")}
             else commit(Review(b,diffs,false),done)
         }finally{preparingChange=false}
@@ -361,6 +384,19 @@ class MainViewModel @Inject constructor(
                 sequence=seq
             }
             withContext(Dispatchers.IO) { store.commit(r.book,r.changes,r.ai,record) }
+            if(r.routePackets.isNotEmpty()){
+                // PlanStore is authoritative. The encrypted comparison cache
+                // can be rebuilt independently after an interruption.
+                val updated=r.book.withChanges(r.changes)
+                for((id,packet) in r.routePackets){
+                    val row=updated.stop(id) ?: continue
+                    val from=updated.departureFor(row) ?: continue
+                    val segment=cloud.resources.segment(updated,from,row) ?: continue
+                    try{cloud.resources.retainSegment(segment,packet)}
+                    catch(e:CancellationException){throw e}
+                    catch(_:Exception){report("已保存日程，路线详情需重新核对")}
+                }
+            }
             if(submitted!=null)cloud.finishReview(submitted,label,checkNotNull(sequence))
             done()
             if(screen!="日程" || r.changes.any{it.kind=="stop" || it.kind=="day"}){
@@ -380,7 +416,7 @@ class MainViewModel @Inject constructor(
         require(!r.coupled || changes.size==r.changes.size) { "关联的日期、币种或换位需要一起采纳" }
         val submitted=cloud.reviewJob?.takeIf{r.ai}
         val label=if(changes.size==r.changes.size)"已采纳" else "部分采纳"
-        saveReview(r.copy(changes=changes),submitted,label) {
+        saveReview(r.copy(changes=changes,routePackets=r.routePackets.filterKeys{it in chosenIds}),submitted,label) {
             if(r.ai && submitted==null)studio.decision(label)
             back()
             if(screen in setOf("助手","编辑","改计划","改程历史")) back()
@@ -495,14 +531,15 @@ class MainViewModel @Inject constructor(
                     go("导入预览")
                 } else {
                     requireNotNull(b)
+                    val clockBook=if(q.mentionsDelay())cloud.resources.timed(b) else b
                     val result=withContext(Dispatchers.Default) {
                         val pointed=target.takeIf { range!="当天" || b.stop(it)?.dayId==d }
-                        b.local(q,pointed,d)
+                        clockBook.local(q,pointed,d)
                     }
                     ensureActive()
                     if(result.changes.isEmpty()) answer=result.answer.ifBlank { "未找到适用改动" }
                     else {
-                        val timing=q.clockRequest()!=null
+                        val timing=q.clockRequest()!=null || b.namedClock(q,d)!=null
                         if(timing && ids!=null && result.changes.any{it.id !in ids}){
                             answer=if(range=="此项")"这次调整还会影响后续站点。选择「当天」可查看连锁变化。" else "这次调整跨过当天，选择「全程」可查看影响。"
                             return@launch
@@ -587,12 +624,30 @@ class MainViewModel @Inject constructor(
         review=Review(b,changes,true,proposal.answer,grouped=true)
         go("变更预览")
     }
-    fun delayNow(b:Book,s:ItemEntity,minutes:Int)=runAction{
-        val plan=withContext(Dispatchers.Default){b.adjustDay(s,minutes)}
+    fun delayNow(b:Book,s:ItemEntity,minutes:Int,extraStay:Boolean=false)=runAction{
+        val page=screen
+        val clockBook=cloud.resources.timed(b)
+        val plan=try{
+            withContext(Dispatchers.Default){clockBook.adjustDay(s,minutes,extraStay=extraStay)}
+        }catch(blocked:DelayConflict){
+            if(blocked.options.isEmpty())throw blocked
+            if(page==screen && chosen.value==b.trip.id && book.value==b){
+                locate(s,"改计划")
+                replanSeed=ClockRequest(minutes,extraStay)
+            }
+            return@runAction
+        }
+        if(page!=screen || chosen.value!=b.trip.id || book.value!=b)return@runAction
         if(plan.ops.isEmpty()){report(plan.message);return@runAction}
-        val changes=withContext(Dispatchers.Default){b.delayChanges(s,minutes)}
+        val changes=withContext(Dispatchers.Default){
+            b.propose(plan.ops,true).also{
+                b.requirePlannerSafe(it)
+                val issue=(b.withChanges(it).issues()-b.issues().toSet()).firstOrNull()
+                require(issue==null){issue.orEmpty()}
+            }
+        }
         val proposal=Review(b,changes,true,plan.message,grouped=true)
-        if(plan.needsReview || plan.shortened>0){
+        if(extraStay || plan.needsReview || plan.shortened>0){
             cloud.reviewJob=null
             review=proposal
             go("变更预览")

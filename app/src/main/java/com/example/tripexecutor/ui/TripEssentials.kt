@@ -73,7 +73,7 @@ internal fun ItemEntity.nextTicket()=ticketOrDeparture() &&
             if(row.service!=null && row.sourceVisit==null && row.title!=start && !row.title.contains("→")){
                 Gap(5);Caption(row.title)
             }
-            val foot=listOfNotNull(row.approach?.takeIf{it>0}?.let{"路上约 $it 分"},
+            val foot=listOfNotNull(b.currentApproach(b.departureFor(row),row)?.displayMinutes?.takeIf{it>0}?.let{"路上约 $it 分"},
                 row.gate?.takeIf{it>0}?.let{"提前 $it 分进站"},
                 row.actualCostMinor?.let{"实付 "+moneyAmount(it,row.currency ?: b.trip.baseCurrency)+" "+(row.currency ?: b.trip.baseCurrency)})
             if(foot.isNotEmpty()){Gap(5);Caption(foot.joinToString("  ·  "))}

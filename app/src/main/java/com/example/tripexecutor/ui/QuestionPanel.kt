@@ -126,7 +126,24 @@ private fun PlanQuestion.inputLabel()=when(kind){
         reveal=true
         change()
     }
+    val suggestion=state.suggested(raw.value)
+    var customise by androidx.compose.runtime.saveable.rememberSaveable(state){mutableStateOf(false)}
     AiFrame(Modifier.testTag("questions:panel")){
+        if(!customise && !writing && !review && suggestion!=null && held.isBlank() &&
+            state.summary().isBlank() && raw.value.isBlank() && questions.all{it.canDelegate()}){
+            Head("按你的偏好顺路安排",17)
+            Gap(5)
+            Caption("未指定的玩法和口味交给 AI 选择，之后可以修改。")
+            Gap(9)
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                TripCapsule("自己选",null,height=44,enabled=!sending){customise=true}
+                Space(10)
+                TripCapsule(if(sending)"正在提交" else "按建议继续",null,
+                    Modifier.weight(1f).testTag("questions:suggested"),black=true,height=44,
+                    enabled=enabled && !sending){focus.clearFocus();send(suggestion)}
+            }
+            return@AiFrame
+        }
         if(multi){
             Row(Modifier.fillMaxWidth().bringIntoViewRequester(anchor),verticalAlignment=Alignment.CenterVertically){
                 Text(when{review->"核对回答";writing->"一起回答";state.revising->"修改第 "+(i+1)+" 项";else->"第 "+(i+1)+" 项  /  "+n},
@@ -197,7 +214,8 @@ private fun PlanQuestion.inputLabel()=when(kind){
         if(!review) {
             Gap(10)
             if(state.manual && multi && state.summary().isNotEmpty()){
-                Caption("只提交下方填写的内容，切回逐项回答可继续修改。")
+                Caption("已选答案会一起提交，可切回逐项修改。")
+                Text(state.summary(),fontSize=15.sp,lineHeight=22.sp,color=coal)
                 Gap(8)
             }
             key(i,writing){
@@ -208,11 +226,21 @@ private fun PlanQuestion.inputLabel()=when(kind){
                     })) { v->if(writing)raw.value=v else state.write(i,v) }
             }
         }
-        val answer=when{writing->raw.value.trim();review || !multi->state.message();else->state.answer(i)}
+        if(review && raw.value.isNotBlank()){
+            Caption("补充说明 · 有冲突时优先使用")
+            Text(raw.value.trim(),fontSize=15.sp,lineHeight=22.sp,color=coal)
+        }
+        val answer=when{writing || review || !multi->state.combined(raw.value);else->state.answer(i)}
         val valid=answer.validPlanningReply()
         val submit=writing || review || !multi
         if(answer.isNotBlank() && !valid){
             Gap(6);Caption(if(answer.length>4096)"请将回答控制在 4096 字内" else "请去掉联系方式、订单号、凭据或链接",C.error)
+        }
+        if(suggestion!=null && held.isBlank() && !review && !state.revising){
+            Action("其余偏好交给 AI",enabled=enabled && !sending){
+                focus.clearFocus()
+                send(suggestion)
+            }
         }
         Gap(12)
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){

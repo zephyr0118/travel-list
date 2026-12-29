@@ -93,7 +93,7 @@ private fun GuideText.styled()=buildAnnotatedString{
     }
 }
 
-@Composable private fun GuideParagraph(block:GuideBlock,index:Int,reading:CloudReadingState,links:List<CloudSource>){
+@Composable private fun GuideParagraph(block:GuideBlock,index:Int,reading:CloudReadingState,links:List<CloudSource>,compactTitle:Boolean){
     val value=block.text
     Column(Modifier.fillMaxWidth().testTag("cloud:block-"+index)){
         if(block.kind==GuideType.TABLE)GuideTable(block.table,index,reading)
@@ -103,7 +103,8 @@ private fun GuideText.styled()=buildAnnotatedString{
                 when(block.kind){
                     GuideType.HEADING->Column(Modifier.fillMaxWidth().semantics{heading()}){
                         if(block.level<=2 && index>0)Gap(7)
-                        GuideLine(value,when(block.level){1->23;2->20;3->18;else->16},FontWeight.SemiBold)
+                        if(compactTitle)GuideLine(value,16,FontWeight.Medium)
+                        else GuideLine(value,when(block.level){1->23;2->20;3->18;else->16},FontWeight.SemiBold)
                     }
                     GuideType.QUOTE->Row(Modifier.fillMaxWidth().clip(Curve).background(chalk).padding(14.dp)){
                         Text("“",fontSize=24.sp,color=muted,fontWeight=FontWeight.Bold)
@@ -170,6 +171,11 @@ private fun GuideText.styled()=buildAnnotatedString{
     val cloud=vm.cloud
     val state=remember(job.resultKey){cloud.reading(job.resultKey)}
     val blocks=result.blocks
+    val compactTitle=remember(result){
+        val draft=result.draft
+        draft!=null && draft.days.isNotEmpty() && blocks.compactTripTitle(draft.tripName)
+    }
+    val notices=remember(result.notices){result.notices.guideNotices()}
     // The optional forecast sits between the introduction and the article.
     val firstBlock=if(result.weather.isEmpty())1 else 2
     val panes=remember(job.resultKey,blocks){
@@ -185,6 +191,7 @@ private fun GuideText.styled()=buildAnnotatedString{
     var expanded by rememberSaveable(job.resultKey){mutableStateOf(false)}
     var visited by rememberSaveable(job.resultKey){mutableStateOf(false)}
     var stations by rememberSaveable(job.resultKey){mutableStateOf(false)}
+    var comparing by rememberSaveable(job.resultKey){mutableStateOf(false)}
     val context=LocalContext.current
     val focus=LocalFocusManager.current
     val scope=rememberCoroutineScope()
@@ -300,6 +307,11 @@ private fun GuideText.styled()=buildAnnotatedString{
                                 Caption("规划中断，计费结果未知。以下为已保存的内容，未自动重试。",Blue)
                                 Gap(8)
                             }
+                            notices.lead?.let{note->
+                                Text(note,fontSize=14.sp,lineHeight=21.sp,
+                                    color=if(note.startsWith("未自动落点"))Blue else C.error)
+                                Gap(8)
+                            }
                             CloudLead(vm,job,result,state,readingTop){day->
                                 state.day=day
                                 state.offsets.remove(Pane.MAP.name)
@@ -320,20 +332,20 @@ private fun GuideText.styled()=buildAnnotatedString{
                             }
                             if(job.sensitive || job.imported)
                                 Caption("个人笔记只作体验参考。票价、预约和营业安排请再核对运营方公告。")
-                            if(result.notices.isNotEmpty()){
+                            if(notices.more.isNotEmpty()){
                                 Gap(9)
                                 Row(Modifier.fillMaxWidth().clip(Curve).clickable{expanded=!expanded}
                                     .background(chalk).heightIn(min=48.dp).padding(horizontal=12.dp,vertical=9.dp),
                                     verticalAlignment=Alignment.CenterVertically){
-                                    Text("出发前再核对 "+result.notices.size+" 项",Modifier.weight(1f),color=Ink,fontSize=14.sp)
+                                    Text("出发前再核对 "+notices.more.size+" 项",Modifier.weight(1f),color=Ink,fontSize=14.sp)
                                     Caption(if(expanded)"收起" else "查看",Blue)
                                 }
-                                if(expanded)result.notices.forEach{Gap(5);Caption(it)}
+                                if(expanded)notices.more.forEach{Gap(5);Caption(it)}
                             }
                         }
                         if(result.weather.isNotEmpty())item("weather"){WeatherPanel(result.weather)}
                         itemsIndexed(blocks,key={i,_->"guide-"+i}){i,block->
-                            GuideParagraph(block,i,state,result.sources)
+                            GuideParagraph(block,i,state,result.sources,i==0 && compactTitle)
                         }
                         item{
                             FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
@@ -357,6 +369,24 @@ private fun GuideText.styled()=buildAnnotatedString{
                             Gap(6)
                             Caption("个人笔记仅作体验参考，营业时间与临时变更以运营方公告为准。")
                             Gap(9)
+                        }
+                        if(result.reading.isNotEmpty()){
+                            val conflicts=result.reading.count{it.conflicting}
+                            item{
+                                Menu("多份资料对照 · "+result.reading.size+" 处",
+                                    if(comparing)"收起" else if(conflicts>0)conflicts.toString()+" 处有不同说法，点开比对"
+                                        else "按原资料序号和段落回看"){comparing=!comparing}
+                                if(comparing)Caption("按选中的资料定位线索。日期取自原文，不代表核实日期，截图按识别后的段落编号。")
+                            }
+                            if(comparing)items(result.reading){subject->
+                                Gap(12)
+                                Head(subject.title,16)
+                                if(subject.conflicting)Caption("不同资料提到开放和关闭，请核对适用日期和官方公告。",C.error)
+                                for(ref in subject.references){Gap(4);Caption(ref.label())}
+                                Gap(8)
+                            }
+                        }
+                        item{
                             if(result.sources.isNotEmpty())Head("攻略引用 · "+result.sources.size,17)
                             else Caption("这份攻略没有附直接引用的公开网页。")
                         }

@@ -60,6 +60,8 @@ def package(root, geography):
         tables.update({"resource", "dispatch", "breaker", "dispatch_stats"})
     if (root / "travel" / "album.py").is_file():
         tables.update({"albums", "album_snapshots", "art_calls"})
+    if (root / "travel" / "preflight.py").is_file():
+        tables.add("preflight")
     with TemporaryDirectory(prefix="along-preflight-") as sandbox:
         store = Store(sandbox, Fernet.generate_key())
         store.init()
@@ -97,22 +99,40 @@ def rollback(path, now):
     with read_only(path) as db:
         db.execute("BEGIN")
         active = db.execute("""SELECT count(*) FROM plans
-            WHERE state NOT IN ('completed','cancelled','failed','unknown') OR lease IS NOT NULL""").fetchone()[0]
+            WHERE state IS NULL OR state NOT IN ('completed','cancelled','failed','unknown') OR lease IS NOT NULL""").fetchone()[0]
         outbox = db.execute("""SELECT count(*) FROM turns
-            WHERE state IN ('queued','sending','running')""").fetchone()[0]
+            WHERE state IS NULL OR state NOT IN ('completed','failed','aborted','unknown')""").fetchone()[0]
         held = 0
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "dispatch" in tables:
-            held = db.execute("SELECT count(*) FROM dispatch WHERE outcome='sent' AND expires>?",
+            held = db.execute("SELECT count(*) FROM dispatch WHERE outcome IS NULL OR outcome='sent' AND (expires IS NULL OR expires>?)",
                               (now,)).fetchone()[0]
         # 8.0 has no worker for 8.5 photos. A paused album is resumable,
         # and a cancelled album may still have a request in flight.
         if "albums" in tables:
             held += db.execute("""SELECT count(*) FROM albums
-                WHERE state NOT IN ('done','cancelled','failed') OR lease IS NOT NULL OR auth IS NOT NULL
+                WHERE state IS NULL OR state NOT IN ('done','cancelled','failed') OR lease IS NOT NULL OR auth IS NOT NULL
                 """).fetchone()[0]
         if "art_calls" in tables:
-            held += db.execute("SELECT count(*) FROM art_calls WHERE state='sent'").fetchone()[0]
+            held += db.execute("""SELECT count(*) FROM art_calls
+                WHERE state IS NULL OR state NOT IN ('ready','rejected','removed','unknown')""").fetchone()[0]
+        if "album_snapshots" in tables:
+            # Undo can restore a paused, authorized queue whose priority
+            # policy a legacy album worker would interpret as unlimited.
+            held += db.execute("""SELECT count(*) FROM album_snapshots
+                WHERE state IS NULL OR state NOT IN ('done','cancelled','failed')
+                   OR authorized IS NOT 0""").fetchone()[0]
+        if "art_controls" in tables:
+            # A completed album can still be refilled. Older workers ignore
+            # the plan cap and remove dispatch markers while the plan lives.
+            held += db.execute("""SELECT count(*) FROM art_controls c
+                WHERE c.cap IS NOT NULL OR EXISTS
+                  (SELECT 1 FROM art_calls a WHERE a.job=c.job)""").fetchone()[0]
+        # Older executors cannot resume an opted-in review even when the
+        # original plan and its album are already complete.
+        if "preflight" in tables:
+            held += db.execute("""SELECT count(*) FROM preflight
+                WHERE state IS NOT 'done' OR lease IS NOT NULL""").fetchone()[0]
     require(not (active or outbox or held), "rollback_requires_idle_queue")
 
 

@@ -187,8 +187,8 @@ fun TripEntity.span():String {
                 CurrentTripRow(vm,b,today,live,pinned==main.id)
                 TravelHint(vm,b)
                 if(live) {
-                    val ticket=b.route.dropWhile{it.id!=current.id}.firstOrNull { it.type in setOf(ItemType.TRANSIT,ItemType.TRANSPORT) && it.status in setOf(ItemStatus.ACTIVE,ItemStatus.PLANNED) }
-                    val guide=ticket?.let { b.guide(current,it,now) }
+                    val ticket=b.dependentRows(current).firstOrNull { it.departureAnchor() && it.status in setOf(ItemStatus.ACTIVE,ItemStatus.PLANNED) }
+                    val advice=remember(b,current,now){b.departureAdvice(current,now)}
                     Row(Modifier.fillMaxWidth().clickable { vm.locate(current,"跟走") }.padding(vertical=15.dp),verticalAlignment=Alignment.CenterVertically) {
                         StationPhoto(current,main,day?.primaryCity,current.stationView(0),Modifier.size(66.dp))
                         Space(14)
@@ -200,9 +200,9 @@ fun TripEntity.span():String {
                     }
                     if(ticket!=null) Row(Modifier.fillMaxWidth().background(chalk,Curve).clickable {vm.locate(ticket,"票宿")}.padding(14.dp),verticalAlignment=Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Head(guide?.margin?.let {"最晚 "+guide.clock(it.leave)+" 出发"} ?: "确认出发时间",18,Blue)
+                            Head(advice?.latest?.let {"最晚 "+advice.clock(now.atZone(it.zone).toLocalDate())+" 动身"} ?: "确认出发时间",18,Blue)
                             Caption(listOfNotNull(ticket.startLocalTime,ticket.boarding ?: ticket.title).joinToString("   "),Ink)
-                            guide?.margin?.takeIf {guide.live}?.let { Caption(if(it.slack>=0)"可用 "+humanMinutes(it.slack) else "缓冲不足，请核对检票时间",if(it.slack<0)C.error else Ink) }
+                            advice?.let { Caption(it.detail,if((it.remaining ?: 0)<0)C.error else Ink) }
                         }
                         Caption("看票",Blue)
                     }

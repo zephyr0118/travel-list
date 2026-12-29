@@ -16,9 +16,24 @@ class Review(NamedTuple):
     source_id: str
     sha1: str
     date: str = "2026-12-27"
+    alternatives: tuple[tuple[str, str, str], ...] = ()
+
+    @property
+    def views(self):
+        return ((self.title, self.source_id, self.sha1), *self.alternatives)
 
 
 PHOTOS: dict[str, Review] = {
+    # Historic arcade view. Applies to the pedestrian street, never a shop.
+    "w520336814": Review("佛山市","华盖路步行街","Huagai Pedestrian Street, Daliang, Shunde.JPG",
+                        "M26726080","77ca64d8bbf2073205b57f0a0a31cbf720f427cc","2026-12-29"),
+    # A view of the 进士牌坊 in the village, never a navigation or entry pin.
+    "w1248796466": Review("佛山市", "逢简水乡", "ZeonSiPaaiFong.jpg", "M104729303",
+                        "b4d1cdd9265e226dc32cc6995174f3b4e119f300", "2026-12-29"),
+    "Q11609487": Review("南京市", "国民政府主席官邸旧址", "Mei-ling Villa, Nov 2017 (1).jpg",
+                        "M64439493", "f3c33b26b6c6fe160f79ac3131f54d3ba8b26839", "2026-12-29", (
+                            ("Meiling Gong 2.jpg", "M113456632", "469d62b04bdf8c66029f15f1d97cbb47e0d23be4"),
+                            ("Mei-ling Villa, Nov 2017 (2).jpg", "M64439495", "66e4b3ca7abdcae976a3df9ce81fd19da495dc8f"))),
     "w91997119": Review("南京市", "愚园", "漢服を着る大学生たちは小舟に乗る.jpg",
                         "M107621156", "e2d98096ee733dc82f4766ec5a830297c20b3dfd","2026-12-28"),
     "w852229507": Review("東京", "すみだリバーウォーク", "すみだリバーウォークと東京スカイツリー20240407-IMG 0575.jpg",
@@ -141,6 +156,14 @@ def binding(known: dict) -> Review | None:
 
 
 def matches(reviewed: Review, item: dict) -> bool:
-    return (item.get("title") == reviewed.title and item.get("sourceId") == reviewed.source_id
-            and item.get("originalSha1") == reviewed.sha1)
+    return (item.get("title"), item.get("sourceId"), item.get("originalSha1")) in reviewed.views
+
+
+def approved_aspect(width, height, title, source, sha):
+    if .85 <= width/height <= 2.6:
+        return True
+    # This portrait's roof and plaque have been checked together in the
+    # narrow, square and wide crops. Do not admit arbitrary tall frames.
+    return ((width, height) == (960, 1280) and
+            (title, source, sha) in PHOTOS["w1248796466"].views)
 

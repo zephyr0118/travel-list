@@ -9,6 +9,34 @@ from .store import Obsolete, Problem, busy
 from .plan import readable, source_list
 
 
+def queued_compose(store, row, body):
+    """Rescope an unsent 8.5 user item and withdraw stale source declarations."""
+    from .input import LEGACY_PREFERENCES, SOURCE_TOOLS, scope_preferences
+    items = body.get("input")
+    if (not isinstance(items, list) or not items or not isinstance(items[0], dict)
+            or items[0].get("role") != "user" or not isinstance(items[0].get("content"), str)):
+        raise Problem(422, "invalid_saved_request")
+    content = items[0].get("content")
+    if LEGACY_PREFERENCES not in content:
+        return body
+    with store.db() as db:
+        record = db.execute("SELECT payload,context FROM plans WHERE id=? AND version=?",
+                            (row["plan"], row["version"])).fetchone()
+    if not record:
+        return body  # The existing send gate rejects obsolete turns.
+    raw, ctx = store.open(record["payload"]), store.open(record["context"])
+    scoped = scope_preferences(raw, ctx)
+    if scoped is raw:
+        return body
+    from .design import make_request
+    user = make_request(scoped, ctx, "compose")["input"][0]
+    request = dict(body, input=[user, *items[1:]])
+    if body.get("tools"):
+        blocked = {name for name in SOURCE_TOOLS if not ctx.get("capabilities", {}).get(name)}
+        request["tools"] = [t for t in body["tools"] if t.get("name") not in blocked]
+    return request
+
+
 class Executor:
     def __init__(self, store, gateway):
         self.store, self.gateway = store, gateway
@@ -62,11 +90,9 @@ class Executor:
             return False
         store = self.store
         pid, tid = r["plan"], r["id"]
-        data, auth = store.open(r["request"]), store.open(r["auth"])
-        body = data["body"]
+        data = {}
         started = time.monotonic()
-        entry = {"model": body["model"], "effort": body["reasoning"]["effort"],
-                 "endpoint": "responses", "stage": r["step"], "sent": False, "searches": 0}
+        entry = {"endpoint": "responses", "stage": r["step"], "sent": False, "searches": 0}
         if r["meter"]:
             older = store.open(r["meter"])
             entry["previous"] = older.pop("previous", []) + [older]
@@ -141,6 +167,20 @@ class Executor:
         out, error, state = None, None, "completed"
         wait = 0
         try:
+            try:
+                saved = store.open(r["request"])
+                if (not isinstance(saved, dict) or type(saved.get("tries", 0)) is not int
+                        or not isinstance(saved.get("session"), str) or not isinstance(saved.get("label"), str)):
+                    raise Problem(422, "invalid_saved_request")
+                data, auth = saved, store.open(r["auth"])
+                body = data["body"]
+                entry.update(model=body["model"], effort=body["reasoning"]["effort"])
+                if r["step"] == "compose":
+                    body = queued_compose(store, r, body)
+            except (KeyError, IndexError, ValueError, TypeError, AttributeError, RecursionError, OverflowError):
+                # Local adaptation failed before the send gate. Never send an
+                # ambiguous legacy request or strand its claim in 'sending'.
+                raise Problem(422, "invalid_saved_request") from None
             out = self.gateway.invoke(auth, data["session"], body, update, before)
             entry.update(out.get("usage", {}))
             entry.update(searches=out.get("searches", 0), first=out.get("first"))

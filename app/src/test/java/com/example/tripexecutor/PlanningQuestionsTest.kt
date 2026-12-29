@@ -5,6 +5,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlanningQuestionsTest {
+    @Test fun defaultOnlyWhenEveryOpenQuestionIsOptional(){
+        val meal=PlanQuestion("早茶还是晚茶？","one",listOf("早茶","晚茶"))
+        val a=QuestionAnswers(PlanningQuestions(listOf(PlanQuestion("从哪出发？","place"),meal)))
+        assertNull(a.suggested(""))
+        a.write(0,"广州")
+        assertTrue(a.suggested("希望少走路")!!.contains("广州"))
+        a.choose(1,"早茶")
+        assertNull(a.suggested(""))
+        val merged=a.combined("改成晚茶")
+        assertTrue("广州" in merged && "早茶" in merged && "改成晚茶" in merged)
+        assertTrue(meal.canDelegate())
+        assertFalse(meal.copy(hint="是否允许上传定位").canDelegate())
+        assertFalse(meal.copy(options=listOf("代订并付款")).canDelegate())
+        assertFalse(meal.copy(title="餐饮偏好或过敏禁忌？").canDelegate())
+    }
+
     @Test fun previousReceiptsKeepSelectionsWithoutAskingAboutHeadings(){
         val form=legacyQuestions("""请补充
 从广州还是深圳出发？

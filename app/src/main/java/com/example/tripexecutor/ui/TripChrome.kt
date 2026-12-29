@@ -355,7 +355,7 @@ internal fun DayEntity.brief(items: List<ItemEntity>): DayBrief {
                 Spacer(Modifier.weight(1f))
                 val next=stops.getOrNull(pager.currentPage+1)
                 if(next!=null){
-                    if (current.status != ItemStatus.SKIPPED) b.plannedApproach(next)?.let { minutes ->
+                    if (current.status != ItemStatus.SKIPPED) b.currentApproach(current,next)?.displayMinutes?.takeIf{it>0}?.let { minutes ->
                         Text("预计 " + shortMinutes(minutes.toLong()), fontSize=10.sp, color=Sub,
                             maxLines=1, overflow=TextOverflow.Ellipsis, modifier=Modifier.widthIn(max=90.dp))
                     }

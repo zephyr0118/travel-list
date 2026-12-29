@@ -61,7 +61,8 @@ internal class CloudIdentity(val client:String,val account:String?=null,val toke
 @Serializable internal data class CloudOptions(
     val localOnly:Boolean=false,val model:String="auto",val approvedSessions:Set<String> = emptySet(),
     val revoked:Boolean=false,val revoking:Boolean=false,val approvedScopes:Map<String,String> = emptyMap(),
-    val memory:String="",val alertEpoch:String="",val autoArt:Boolean=false,val fillSights:Boolean?=null
+    val memory:String="",val alertEpoch:String="",val autoArt:Boolean=false,val fillSights:Boolean?=null,
+    val priorityArt:Boolean=false,val artLimit:Int?=null
 ){
     override fun toString()="CloudOptions(redacted)"
 }
@@ -114,6 +115,15 @@ internal class CloudVault private constructor(
         if(f.isFile){check(f.delete());dir.syncCloudDirectory()}
     }
     private fun exists(name:String)=file(name).isFile
+
+    @Synchronized fun departures():List<DepartureGrant> = if(exists("departure-90"))
+        cloudCodec.decodeFromString(bytes("departure-90").decodeToString()) else emptyList()
+    @Synchronized fun departures(grants:List<DepartureGrant>) {
+        val prefs=options()
+        check(!prefs.revoking && !prefs.revoked && hasSegmentAuthorization)
+        if(grants.isEmpty())remove("departure-90")
+        else save("departure-90",cloudCodec.encodeToString(grants).encodeToByteArray())
+    }
 
     fun options():CloudOptions=if(exists("options"))cloudCodec.decodeFromString(bytes("options").decodeToString()) else CloudOptions()
     @Synchronized fun options(value:CloudOptions){
@@ -225,6 +235,29 @@ internal class CloudVault private constructor(
         return current
     }
 
+    fun claimStoredCheck(job:CloudJob,key:String):Boolean=synchronized(CloudVault::class.java){
+        val current=requireSegment(job)
+        require(current.mayFillStored(System.currentTimeMillis()) && key.matches(Regex("[0-9a-f]{64}")))
+        val name=current.resultKey+"-checks"
+        val items=if(exists(name))bytes(name).decodeToString().lines() else emptyList()
+        if(key in items || items.size>=512)return@synchronized false
+        save(name,(items+key).joinToString("\n").encodeToByteArray())
+        true
+    }
+
+    @Synchronized fun keepNewerSegment(job:CloudJob,packet:JsonObject){
+        val newRoute=packet["route"] as? JsonObject ?: return
+        val mode=newRoute.cloudString("mode")
+        if(segments(job).any{old->
+            val route=old["route"] as? JsonObject ?: return@any false
+            route.cloudString("legId")==newRoute.cloudString("legId") &&
+                route.cloudString("mode")==mode && route.cloudString("basedOn")==newRoute.cloudString("basedOn") &&
+                (mode in setOf("walk","bike") || route.cloudString("departureAt")==newRoute.cloudString("departureAt")) &&
+                route.stamp()>=newRoute.stamp()
+        })return
+        keepSegment(job,packet)
+    }
+
     @Synchronized fun keepSegment(job:CloudJob,packet:JsonObject):List<JsonObject>{
         val current=requireSegment(job)
         require(current.remote==packet.cloudString("id") && current.brief?.digest==packet.cloudString("digest") &&
@@ -242,11 +275,12 @@ internal class CloudVault private constructor(
         val jobs=list()
         val keep=jobs.filter{it.legacy}.mapTo(hashSetOf()){it.key}
         retained=keep
+        remove("departure-90")
         if(identity!=null)persistIdentity(null)
         jobs.filterNot{it.legacy}.forEach(::discard)
         // A kill before writing a job marker leaves an encrypted payload
         // without a row. Only remove v7 UUID files owned by this vault.
-        val abandoned=Regex("""([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32})-(?:base|request|v\d+(?:-[0-9a-f]{16})?-(?:result|edits|segments|album|art-[0-9a-f]{64}))""")
+        val abandoned=Regex("""([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32})-(?:base|request|v\d+(?:-[0-9a-f]{16})?-(?:result|edits|segments|checks|album|art-[0-9a-f]{64}))""")
         dir.listFiles().orEmpty().filter{it.isFile}.forEach{f->
             val id=abandoned.matchEntire(f.name)?.groupValues?.get(1) ?: return@forEach
             if(id !in keep && !exists(id+"-job"))remove(f.name)
@@ -307,6 +341,8 @@ internal class CloudVault private constructor(
                 remove(name)
             if(abandoned && "-art-" in name && name.substringBefore("-art-") !in referenced)remove(name)
             if(abandoned && name.endsWith("-segments") && name.removeSuffix("-segments") !in referenced)
+                remove(name)
+            if(abandoned && name.endsWith("-checks") && name.removeSuffix("-checks") !in referenced)
                 remove(name)
             if(name.endsWith("-request")){
                 val job=byKey[name.removeSuffix("-request")]

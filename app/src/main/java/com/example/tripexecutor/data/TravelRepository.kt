@@ -164,17 +164,27 @@ class TravelRepository @Inject constructor(
     }
     suspend fun setDayView(dayId: String, mode: DayViewMode) { dao.getDay(dayId)?.let { dao.upsertDay(it.copy(viewMode = mode)) } }
 
-    suspend fun completeItem(itemId: String): ItemEntity {
-        val old = requireNotNull(dao.getItem(itemId)); saveItem(old.copy(status = ItemStatus.COMPLETED, actualCompletedAt = now(), skippedAt = null)); return old
+    suspend fun completeItem(itemId: String): ItemEntity = db.withTransaction {
+        val old = requireNotNull(dao.getItem(itemId))
+        if (old.status != ItemStatus.COMPLETED)
+            saveItem(old.copy(status = ItemStatus.COMPLETED, actualCompletedAt = now(), skippedAt = null))
+        old
     }
     suspend fun activateItem(itemId: String): ItemEntity = db.withTransaction {
-        val old = requireNotNull(dao.getItem(itemId)); val timestamp = now(); dao.clearActiveItems(old.tripId, timestamp)
-        dao.upsertItem(old.copy(status = ItemStatus.ACTIVE, actualCompletedAt = null, skippedAt = null, updatedAt = timestamp)); old
-    }
-    suspend fun skipItem(itemId: String, moveToPool: Boolean): ItemEntity {
         val old = requireNotNull(dao.getItem(itemId))
-        if (moveToPool) moveItem(itemId, null) else saveItem(old.copy(status = ItemStatus.SKIPPED, skippedAt = now(), actualCompletedAt = null))
-        return old
+        if (old.status == ItemStatus.ACTIVE) return@withTransaction old
+        val timestamp = now()
+        dao.clearActiveItems(old.tripId, timestamp)
+        dao.upsertItem(old.copy(status = ItemStatus.ACTIVE, arrivedAt = timestamp, actualCompletedAt = null,
+            skippedAt = null, updatedAt = timestamp))
+        old
+    }
+    suspend fun skipItem(itemId: String, moveToPool: Boolean): ItemEntity = db.withTransaction {
+        val old = requireNotNull(dao.getItem(itemId))
+        if (moveToPool) moveItem(itemId, null)
+        else if (old.status != ItemStatus.SKIPPED)
+            saveItem(old.copy(status = ItemStatus.SKIPPED, skippedAt = now(), actualCompletedAt = null))
+        old
     }
     suspend fun restoreItem(snapshot: ItemEntity) = dao.upsertItem(snapshot)
 

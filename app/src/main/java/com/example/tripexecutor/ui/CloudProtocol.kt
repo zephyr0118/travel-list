@@ -52,7 +52,8 @@ private val processEpoch=UUID.randomUUID().toString().take(8)
     val traces:List<CloudTrace> = emptyList(),val sessionTrip:String?=trip,
     val allowArt:Boolean=false,val albumState:String="",val albumSerial:Long=0,
     val albumSaved:Long=0,val albumFailures:Int=0,
-    val clarification:PlanningQuestions?=null,val albumPending:Int=0
+    val clarification:PlanningQuestions?=null,val albumPending:Int=0,
+    val routeEdition:Int=0,val priorityArt:Boolean=false,val artLimit:Int?=null
 ) {
     val accepted get()=remote!=null
     val pendingAppend get()=appendTo?.takeIf{imported && trip==null && adopted==null}
@@ -97,7 +98,7 @@ private val processEpoch=UUID.randomUUID().toString().take(8)
             "supplement"->"正在提交补充"
             "undo"->"正在撤回补充"
             "delete"->"正在删除"
-            "albumPause","albumResume","albumCancel","albumFill"->"正在确认配图操作"
+            "albumPause","albumResume","albumCancel","albumFill","albumCached"->"正在确认配图操作"
             else->"正在确认操作"
         }
         status=="sending" -> "尚未确认接收，请保持联网"
@@ -144,6 +145,7 @@ internal fun CloudAction.actionLabel()=when(name){
     "delete"->"删除规划"
     "albumPause"->"暂停补图"
     "albumFill"->"为缺图景点补图"
+    "albumCached"->"只补缓存实景"
     "albumResume"->"继续补图"
     "albumCancel"->"停止补图"
     else->"操作"
@@ -290,15 +292,22 @@ internal fun freezeSubmission(seed:CloudJob,date:LocalDate,preferences:String,ba
     if(media.slices.size>48 || media.visualPixels>75_000_000L)
         throw CloudFailure("截图展开后超出本次处理范围，请分批导入",true)
     val payload=buildJsonObject{
-        put("question",seed.question+preferences.trim().takeIf{it.isNotEmpty() && safeText(it)}
-            ?.let{"\n本会话偏好（本次要求优先） "+it}.orEmpty())
+        val reference=preferences.trim().takeIf{it.isNotEmpty() && safeText(it)}
+        if(seed.legacy && reference!=null)put("question",seed.question+"\n本会话偏好（本次要求优先） "+reference)
+        else{
+            put("question",seed.question)
+            if(reference!=null)put("preferences",reference)
+        }
         put("date",date.toString());put("sessionId",seed.session)
         seed.trip?.let{put("tripId",it)}
         seed.baseVersion?.let{put("baseVersion",it)}
         put("search",seed.search);put("routes",seed.routes && seed.search)
-        if(seed.routes && seed.search && !seed.legacy)
-            put("media",if(seed.allowArt && !seed.sensitive && base==null && seed.trip==null &&
-                seed.intent=="plan")"complete" else "real")
+        if(seed.routes && seed.search && !seed.legacy){
+            val authorized=seed.allowArt && !seed.sensitive && base==null && seed.trip==null &&
+                seed.baseVersion==null && seed.intent=="plan" && notesOnly.isEmpty() && media.slices.isEmpty()
+            put("media",when{!authorized->"real";seed.priorityArt->"priority";else->"complete"})
+            if(authorized)seed.artLimit?.let{require(it in 1..999);put("artLimit",it)}
+        }
         put("refresh",refresh);put("model",seed.model);put("intent",seed.intent)
         base?.let{put("base",it)}
         if(notesOnly.isNotEmpty())put("notes",cloudCodec.encodeToJsonElement(notesOnly))

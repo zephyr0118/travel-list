@@ -2,6 +2,8 @@ package com.example.tripexecutor.ui
 
 import com.example.tripexecutor.data.*
 import com.example.tripexecutor.provider.stationAlbumKey
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import java.time.LocalDate
 import java.util.Base64
 import javax.crypto.spec.SecretKeySpec
@@ -15,6 +17,24 @@ import org.junit.rules.TemporaryFolder
 class CloudAlbum85Test {
     @get:Rule val folder=TemporaryFolder()
     private fun disk()=CloudVault.at(folder.root,SecretKeySpec(ByteArray(32){it.toByte()},"AES"))
+
+    @Test fun portraitKeepsRoofAndPlaqueInAllThreeLayoutsAndBothDirections(){
+        val uri="preview-village"
+        PhotoFraming.remember(uri,.5f,.5f,listOf(.5f,.35f,.5f,.22f,.5f,.20f))
+        val frame=PhotoFraming.alignment(uri)
+        val source=IntSize(960,1280)
+        val offsets=mutableSetOf<Int>()
+        for(height in listOf(960,600,440)){
+            val dest=IntSize(960,height)
+            val offset=frame.align(source,dest,LayoutDirection.Ltr)
+            assertEquals(offset,frame.align(source,dest,LayoutDirection.Rtl))
+            offsets.add(offset.y)
+            assertTrue(202+offset.y>=0 && 546+offset.y<=height)
+        }
+        assertEquals(3,offsets.size)
+        PhotoFraming.remember(uri,.5f,.5f,listOf(Float.NaN))
+        assertEquals(-420,PhotoFraming.alignment(uri).align(source,IntSize(960,440),LayoutDirection.Ltr).y)
+    }
     private fun create(job:CloudJob,base:JsonObject?=null)=freezeSubmission(job,LocalDate.parse("2027-04-27"),
         "",base,emptyList(),PreparedImages(),false)
     private fun frozen(job:CloudJob,base:JsonObject?=null)=Json.parseToJsonElement(
@@ -58,6 +78,77 @@ class CloudAlbum85Test {
         assertEquals("real",frozen(yes.copy(sensitive=true)))
         assertEquals("real",frozen(yes.copy(intent="revise",trip="trip-test")))
         assertEquals("real",frozen(yes,plan))
+    }
+
+    @Test fun anOldConsentKeepsItsScopeAndOnlyExplicitValidLimitsAreSent(){
+        assertEquals(ArtMode.REAL,CloudOptions().artChoice().mode)
+        assertEquals(ArtMode.PRIORITY,CloudOptions(autoArt=true).artChoice().mode)
+        val old=CloudOptions(autoArt=true,fillSights=true)
+        assertEquals(ArtMode.ALL,old.artChoice().mode)
+        assertNull(old.artChoice().cap)
+        assertEquals(ArtMode.REAL,old.copy(fillSights=false).artChoice().mode)
+        val focus=ArtChoice(ArtMode.PRIORITY,"2")
+        assertEquals(focus,focus.save(old).artChoice())
+        for(text in listOf("0","-1","3.5","  ","1000"))assertFalse(focus.copy(amount=text).valid)
+        val job=testJob().copy(allowArt=true,artLimit=2,priorityArt=true)
+        fun data(seed:CloudJob)=Json.parseToJsonElement(create(seed).body.decodeToString()).jsonObject
+        assertEquals("priority",frozen(job))
+        assertEquals(2L,data(job).cloudLong("artLimit"))
+        for(seed in listOf(job.copy(sensitive=true),job.copy(baseVersion="earlier"),job.copy(allowArt=false))){
+            assertEquals("real",frozen(seed))
+            assertFalse("artLimit" in data(seed))
+        }
+        assertTrue(runCatching{data(job.copy(artLimit=1000))}.isFailure)
+    }
+
+    @Test fun cacheOnlyDoesNotGrantIllustrationRightsOrTransmitPlaceDetails(){
+        val (saved,result)=finalJob()
+        val job=saved.copy(albumSaved=3,allowArt=false)
+        val pending=job.withAction("albumCached")
+        val request=Json.parseToJsonElement(pending.command!!.body).jsonObject
+        assertEquals(setOf("version","digest","action"),request.keys)
+        assertEquals("cached",request.cloudString("action"))
+        val received=pending.acknowledgeAction(job.snapshot("queued",4))
+        assertFalse(received.allowArt)
+        assertTrue(received.albumRunning)
+        assertTrue(runCatching{job.copy(sensitive=true).withAction("albumCached")}.isFailure)
+        assertTrue(runCatching{job.withAction("albumCached",limit=3)}.isFailure)
+        assertTrue(runCatching{received.withAction("albumCached")}.isFailure)
+        val gap=buildJsonObject{
+            put("layout","landscape-3x2-1");put("pointId","w299409723")
+            put("kind","missing");put("code","unverified");putJsonArray("rows"){add("first")}
+        }
+        val empty=JsonObject(packet()+("entries" to JsonArray(listOf(gap))))
+        val old=result.albumContent(job,empty){false}
+        assertTrue(old.cacheEligible)
+        assertTrue(old.missingPhotos.single().reason.contains("同一地点"))
+        assertTrue(old.missingPhotos.single().sight)
+        // A receipt with an imprecise point must not enter either group.
+        val imprecise=JsonObject(gap+mapOf("pointId" to JsonPrimitive("123"),
+            "rows" to JsonArray(listOf(JsonPrimitive("second")))))
+        val mixed=JsonObject(empty+("entries" to JsonArray(listOf(imprecise,gap))))
+        val details=result.albumContent(job,mixed){false}
+        assertEquals(old.missing,details.missing)
+        assertEquals(old.missingPhotos,details.missingPhotos)
+        assertEquals(0,details.dispatched)
+        val known=JsonObject(empty+("cacheEligible" to JsonPrimitive(false)))
+        assertFalse(result.albumContent(job,known){false}.cacheEligible)
+    }
+
+    @Test fun aRefillCannotRaiseTheLimitOrCountCachedImagesAsNew(){
+        val (saved,result)=finalJob()
+        val job=saved.copy(albumSaved=3,artLimit=2)
+        val request=job.withAction("albumFill",limit=7)
+        assertEquals(2L,Json.parseToJsonElement(request.command!!.body).jsonObject.cloudLong("artLimit"))
+        assertTrue(runCatching{job.withAction("albumFill",limit=0)}.isFailure)
+        val packet=JsonObject(packet()+mapOf("artLimit" to JsonPrimitive(3),"dispatched" to JsonPrimitive(2),
+            "estimatedNew" to JsonPrimitive(7),"unconfirmed" to JsonPrimitive(1)))
+        val album=result.albumContent(job,packet){true}
+        assertEquals(1,album.unconfirmed)
+        assertEquals(0,album.estimate)
+        assertEquals(0,album.maxNew(4))
+        assertEquals(1,album.reused)
+        assertEquals(0,album.generated)
     }
 
     @Test fun encryptedOptionalGetSurvivesRestartWithoutResubmitting()=runBlocking{

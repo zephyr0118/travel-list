@@ -46,7 +46,7 @@ import com.example.tripexecutor.domain.*
     }
 }
 
-private class VisitPage(val row: ItemEntity, val reading: SiteReading,
+private class VisitPage(val row: ItemEntity, val reading: SiteReading, val book:Book,
     val pictures:@Composable ()->List<Photo>) {
     val title get()=reading.parentName ?: row.title
 }
@@ -77,7 +77,7 @@ private class VisitPage(val row: ItemEntity, val reading: SiteReading,
     for (row in rows) key(row.id) {
         if (row.id !in grouped) currentVisit(vm,b,row,job,dayPanel=true)?.let {
             val group=it.scheduledIds
-            pages += VisitPage(row,it) {
+            pages += VisitPage(row,it,b) {
                 val images=mutableListOf<Photo>()
                 for(place in if(group.isEmpty())listOf(row) else rows.filter{p->p.id in group})key(place.id){
                     vm.cloud.resources.preview(job,place,place.city ?: b.day(place.dayId)?.primaryCity)
@@ -99,7 +99,7 @@ private class VisitPage(val row: ItemEntity, val reading: SiteReading,
     if (open) VisitPanel(pages) { open=false }
 }
 
-@Composable internal fun VisitEntrance(s: ItemEntity, visit: SiteReading, compact: Boolean = false,
+@Composable internal fun VisitEntrance(s: ItemEntity, visit: SiteReading, book:Book, compact: Boolean = false,
     pictures:List<Photo> = emptyList()) {
     var open by rememberSaveable(s.id,s.title) { mutableStateOf(false) }
     val map = visit.walk!=null || visit.reference?.steps.orEmpty().any { it.point!=null }
@@ -151,7 +151,7 @@ private class VisitPage(val row: ItemEntity, val reading: SiteReading,
             }
         }
     }
-    if (open) VisitPanel(listOf(VisitPage(s,visit){pictures})) { open=false }
+    if (open) VisitPanel(listOf(VisitPage(s,visit,book){pictures})) { open=false }
 }
 
 @Composable private fun VisitPanel(pages: List<VisitPage>, close: () -> Unit) {
@@ -245,9 +245,28 @@ private enum class Layer(val title: String) { PLAN("看点"), PATH("步道"), SE
     val ctx=LocalContext.current
     val optional=v.choices.any { it.optional } && v.choices.any { !it.optional }
     var shorter by rememberSaveable { mutableStateOf(false) }
-    val brief=optional && shorter
-    val order=remember(v,brief) { v.choices.filterNot { brief && it.optional } }
-    val plan=remember(v,brief) { v.locationMap(brief) }
+    val eligible=v.choices.size>=2 && v.scheduledIds.size<=1
+    val stopKeys=remember(s,v){v.stopKeys(s)}
+    val prefs=remember(ctx){ctx.getSharedPreferences("visit_progress_90",0)}
+    val progressKey=remember(s){listOf(s.tripId,s.id).joinToString("/").encodeToByteArray().fingerprint()}
+    val persistent=s.tripId!="preview"
+    var completed by remember(progressKey){mutableStateOf(
+        if(persistent)prefs.getStringSet(progressKey,emptySet()).orEmpty().toSet() else emptySet())}
+    val done=stopKeys.indices.filterTo(mutableSetOf()){stopKeys[it] in completed}
+    var timing by rememberSaveable{mutableStateOf(false)}
+    var limit by rememberSaveable(s.id,stopKeys,stateSaver=androidx.compose.runtime.saveable.listSaver<VisitLimit?,Any>(
+        save={l->if(l==null)emptyList() else listOf(l.budget,l.reserve ?: 0,l.door,l.pace.name,l.began)+l.chosen},
+        restore={if(it.isEmpty())null else VisitLimit(it[0] as Int,(it[1] as Int).takeIf{n->n>0},it[2] as String,
+            VisitPace.valueOf(it[3] as String),it[4] as Long,it.drop(5).filterIsInstance<String>())})){mutableStateOf(null)}
+    val now=if(timing || limit!=null)visitTick() else 0L
+    val timed=limit?.takeIf{stopKeys.containsAll(it.chosen)}?.let{l->
+        v.tripWindow(l.minutes(now,page.book.visitLimit(s,now)),l.reserve,l.door,l.pace,done,s.durationMinutes,
+            stopKeys.indices.filterTo(mutableSetOf()){stopKeys[it] in l.chosen})
+    }
+    val brief=optional && shorter && timed==null
+    val indexes=timed?.indexes ?: v.choices.indices.filterNot{brief && v.choices[it].optional}
+    val order=indexes.map{v.choices[it]}
+    val plan=remember(v,brief,indexes){v.locationMap(brief)?.let{if(timed!=null)it.forWindow(indexes) else it}}
     val path=remember(v,plan) { v.walk?.takeIf { it.measured && plan?.measured!=true }?.routeMap(v.reference?.map) }
     val services=remember(v) { v.services() }
     val maps=listOfNotNull(plan?.let { Layer.PLAN to it },path?.let { Layer.PATH to it },
@@ -263,6 +282,18 @@ private enum class Layer(val title: String) { PLAN("看点"), PATH("步道"), SE
     val data=current?.second
     val showingPlan=current==null || current.first==Layer.PLAN || plan==null
     val scroll=rememberScrollState()
+    if(timing)VisitTimeSheet(s,page.book,v,limit,done,now,{timing=false}){value->
+        val focus=plan?.markers?.getOrNull(chosen)
+        val selected=value?.let{v.tripWindow(it.minutes(now,page.book.visitLimit(s,now)),it.reserve,it.door,it.pace,done,s.durationMinutes)}
+        val original=v.locationMap()
+        val target=if(selected==null)original else original?.forWindow(selected.indexes)
+        chosen=target?.indexOfPoint(focus) ?: 0
+        planChoice=chosen
+        layer=Layer.PLAN
+        shorter=false
+        limit=value
+        timing=false
+    }
     if (data!=null && full) FullVisitMap(page.title,data,chosen,{chosen=it}) {
         if(current.first==Layer.PLAN && parentFocus!=null)
             data.markers.getOrNull(chosen)?.let(parentFocus.select)
@@ -273,9 +304,28 @@ private enum class Layer(val title: String) { PLAN("看点"), PATH("步道"), SE
         tabs()
         Column(Modifier.fillMaxWidth().weight(1f).testTag("visit:body").verticalScroll(scroll)
             .padding(top=3.dp,bottom=24.dp)) {
-        VisitFacts(page,order.size)
-        v.intro?.let { ArticleParagraph(it,s.id+"-visit-intro",3); Gap(10) }
-        VisitPhotos(page.pictures())
+        if(timed==null)VisitFacts(page,order.size)
+        if(eligible){
+            Row(Modifier.fillMaxWidth().clip(Curve).testTag("visit:time")
+                .clickable(role=Role.Button){timing=true}.heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
+                Icon(Icons.Outlined.Schedule,null,Modifier.size(18.dp),journeyBlue)
+                Space(8)
+                Text(timed?.let{"剩 "+it.budget+" 分钟 · "+it.summary} ?: "按剩余时间走",
+                    Modifier.weight(1f),color=journeyBlue,fontSize=15.sp,lineHeight=22.sp,fontWeight=FontWeight.Medium)
+                Icon(Icons.Outlined.ChevronRight,null,Modifier.size(18.dp),muted)
+            }
+            if(timed!=null){
+                Caption(timed.breakdown)
+                val door=limit?.door.orEmpty()
+                if(door.isNotBlank())Caption("从"+door+"离开"+if(door!=s.visitNotes()?.leave)" · 重新核对下一段" else "",Ink)
+                if(timed.usable && timed.walking==null)Caption("步行和排队另计，通行以现场为准。")
+                if(completed.isNotEmpty())Action("已看 "+done.size+" 处 · 查看全部"){limit=null;chosen=0;layer=Layer.PLAN}
+            }
+        }
+        if(timed==null){
+            v.intro?.takeUnless{it==v.headline}?.let { ArticleParagraph(it,s.id+"-visit-intro",3); Gap(10) }
+            VisitPhotos(page.pictures())
+        }
         if (data!=null && maps.size>1) {
             Gap(8)
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup(),
@@ -309,7 +359,7 @@ private enum class Layer(val title: String) { PLAN("看点"), PATH("步道"), SE
             SightGroup(Modifier.testTag("visit:order")){
             Row(Modifier.fillMaxWidth().heightIn(min=32.dp),verticalAlignment=Alignment.CenterVertically) {
                 SightHeading(v.label,Modifier.weight(1f))
-                if (optional) {
+                if (optional && timed==null) {
                     Space(6)
                     Text(if (brief) "全部看点" else "只看重点",Modifier.testTag("visit:short")
                         .clickable(role=Role.Button) {
@@ -328,7 +378,14 @@ private enum class Layer(val title: String) { PLAN("看点"), PATH("步道"), SE
                     layer=Layer.PLAN
                     chosen=marker
                     full=true
-                }),last=index==order.lastIndex,active=marker>=0 && marker==chosen)
+                }),last=index==order.lastIndex,active=marker>=0 && marker==chosen,
+                    complete=if(eligible)indexes[index] in done else null,
+                    toggle={
+                        val key=stopKeys[indexes[index]]
+                        completed=if(key in completed)completed-key else (completed+key).intersect(stopKeys.toSet())
+                        if(persistent)prefs.edit().putStringSet(progressKey,completed).apply()
+                        if(timed!=null){chosen=index.coerceAtMost((order.size-2).coerceAtLeast(0));planChoice=chosen}
+                    })
             }
             }
         }
@@ -415,7 +472,8 @@ private enum class Layer(val title: String) { PLAN("看点"), PATH("步道"), SE
 }
 
 @Composable private fun VisitStep(step: VisitRead,index: Int,open: (() -> Unit)?,tag: String="step",
-    numbered:Boolean=true,last:Boolean=true,active:Boolean=false) {
+    numbered:Boolean=true,last:Boolean=true,active:Boolean=false,
+    complete:Boolean?=null,toggle:()->Unit={}) {
     val link=if (open==null) Modifier else Modifier.clickable(role=Role.Button,
         onClickLabel="在地图上查看"+step.name,onClick=open)
     Row(Modifier.fillMaxWidth().testTag("visit:$tag-$index").clip(Curve).then(link)
@@ -433,6 +491,17 @@ private enum class Layer(val title: String) { PLAN("看点"), PATH("步道"), SE
             }
             val label=listOfNotNull(step.time,if(step.optional)"时间够再去" else null).joinToString(" · ")
             if(label.isNotBlank()){Gap(7);SightPill(label)}
+            if(complete!=null){
+                Row(Modifier.testTag("visit:done-"+index).clip(Curve).clickable(
+                    role=Role.Button,onClickLabel=if(complete)"撤销看过"+step.name else "标记看过"+step.name,
+                    onClick=toggle).heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
+                    Icon(if(complete)Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                        null,Modifier.size(17.dp),if(complete)journeyBlue else muted)
+                    Space(6)
+                    Text(if(complete)"已看过" else "标为看过",fontSize=14.sp,color=if(complete)journeyBlue else muted)
+                    Space(12)
+                }
+            }
         }
         if (open!=null) {
             Space(6)

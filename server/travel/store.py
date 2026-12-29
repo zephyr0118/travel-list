@@ -162,12 +162,22 @@ class Store:
             """)
         from .quota import SCHEMA
         from .album import SCHEMA as ALBUM
+        from .preflight import SCHEMA as PREFLIGHT
         with self.db(True) as db:
-            db.executescript("BEGIN IMMEDIATE;" + SCHEMA + ALBUM + "COMMIT;")
+            db.executescript("BEGIN IMMEDIATE;" + SCHEMA + ALBUM + PREFLIGHT + "COMMIT;")
         # Pre-release clients may need to rediscover jobs after a power loss.
         # Backfill consent using the original encrypted request only.
         with self.db(True) as db:
             for row in db.execute("SELECT id,meta FROM plans").fetchall():
+                # 8.5 albums predate art_controls. Keep the dispatch marker
+                # while their plan exists, including a snapshot pending undo.
+                # This never grants permission or changes an existing limit.
+                db.execute("""INSERT INTO art_controls(plan,job)
+                              SELECT ?1,?2 WHERE EXISTS(SELECT 1 FROM art_calls WHERE job=?2)
+                              OR EXISTS(SELECT 1 FROM albums WHERE plan=?1 AND auth IS NOT NULL)
+                              OR EXISTS(SELECT 1 FROM album_snapshots WHERE plan=?1 AND authorized=1)
+                              ON CONFLICT(plan) DO NOTHING""",
+                           (row["id"], self.scope("art-plan",row["id"])))
                 meta = self.open(row["meta"])
                 if "search" not in meta:
                     payload = db.execute("SELECT payload FROM plans WHERE id=?", (row["id"],)).fetchone()[0]
@@ -262,9 +272,19 @@ class Store:
         require(isinstance(images, list) and len(images) == count, 503, "missing_attachment")
         return images
 
-    def recover_prose(self, reply, version):
+    def recover_prose(self, reply, version, *, completed=False):
         """Recover public prose only. This is never an adoptable plan."""
         saved = self.open(reply, {})
+        if completed:
+            # The executor has replaced its excerpt with a final public reply.
+            # A tool call, clarification or unvalidated schedule is not a draft.
+            from .gateway import public_source
+            from .plan import readable, source_list
+            text = readable(saved.get("text"))
+            if saved.get("calls") or not text or text.lstrip("* ").startswith("请补充"):
+                return None
+            refs = (ref for raw in saved.get("citations", ()) if (ref := public_source(raw)))
+            saved = dict(excerpt=text, citations=list(source_list(refs, [])))
         prose = saved.get("excerpt")
         if not prose:
             return None
@@ -342,7 +362,6 @@ class Store:
         t = self.clock()
         with self.db(True) as db:
             cleanup(db, t)
-            db.execute("DELETE FROM art_calls WHERE started<?", (t-RETENTION,))
             db.execute("DELETE FROM retired WHERE expires<?", (t,))
             for row in db.execute("""SELECT id FROM plans WHERE updated<? AND state NOT IN
                        ('running','queued','stopping','pause_requested')""", (t - RETENTION,)).fetchall():
@@ -351,6 +370,12 @@ class Store:
                           state NOT IN ('running','queued','stopping','pause_requested')""", (t + RETENTION, t - RETENTION))
             db.execute("""DELETE FROM plans WHERE updated<? AND state NOT IN
                        ('running','queued','stopping','pause_requested')""", (t - RETENTION,))
+            # Strip expired pictures and meters. Keep only an opaque dispatch
+            # marker while its plan can still be resumed or rolled back.
+            db.execute("""UPDATE art_calls SET asset=NULL,meter=NULL,state='removed'
+                          WHERE started<? AND state!='removed'""", (t-RETENTION,))
+            db.execute("""DELETE FROM art_calls WHERE started<? AND job NOT IN
+                          (SELECT job FROM art_controls)""", (t-RETENTION,))
             db.execute("DELETE FROM turns WHERE plan NOT IN (SELECT id FROM plans)")
             for r in db.execute("""SELECT id,state FROM plans WHERE state IN ('pause_requested','stopping')
                           AND (lease IS NULL OR expires<?)
@@ -383,25 +408,28 @@ class Store:
                 pause = action == "pause"
                 interrupt = not pause or params.get("interrupt") is True
                 if interrupt:
-                    if not r["result"]:
-                        excerpt = db.execute("SELECT reply FROM turns WHERE plan=? AND version=? AND step='compose'"
-                                             " AND state='running' AND reply IS NOT NULL LIMIT 1",
-                                             (pid, r["version"])).fetchone()
-                        draft = self.recover_prose(excerpt[0], r["version"]) if excerpt else None
-                        if draft:
-                            db.execute("UPDATE plans SET result=?,digest=? WHERE id=?",
-                                       (self.seal(draft), draft["digest"], pid))
+                    draft = None
+                    if not r["result"] and ctx.get("phase") == "compose":
+                        # Match Step.turn exactly. A cancel may land after the
+                        # executor's commit but before the planner reads it.
+                        seq = ctx.get("turn", 0) + ctx.get("retry", 0)
+                        turn = db.execute("""SELECT state,reply FROM turns WHERE plan=? AND version=?
+                               AND step='compose' AND seq=? AND reply IS NOT NULL
+                               AND state IN ('running','unknown','failed','completed')""",
+                                          (pid, r["version"], seq)).fetchone()
+                        if turn:
+                            draft = self.recover_prose(turn["reply"], r["version"],
+                                                       completed=turn["state"] == "completed")
                     # No replacement dispatch while a previous charge remains in flight.
                     interrupted = db.execute("""UPDATE turns SET state='aborted',request=NULL,reply=NULL
                                   WHERE plan=? AND state IN ('queued','sending','running')""", (pid,)).rowcount
-                    # A stopped fragment or a previous partial result may omit
-                    # the last, interrupted request. The bill cannot be undone.
-                    if interrupted:
-                        latest = db.execute("SELECT result FROM plans WHERE id=?", (pid,)).fetchone()[0]
-                        if latest:
-                            result = self.open(latest)
-                            result["usage"] = snapshot(self, db, pid)
-                            db.execute("UPDATE plans SET result=? WHERE id=?", (self.seal(result), pid))
+                    # Record a terminal receipt even when no running turn
+                    # remains to abort. Preserve existing tool accounting.
+                    if draft or r["result"] and (interrupted or not pause):
+                        result = draft or self.open(r["result"])
+                        result["usage"] = {**(result.get("usage") or {}), **snapshot(self, db, pid)}
+                        db.execute("UPDATE plans SET result=?,digest=? WHERE id=?",
+                                   (self.seal(result), result["digest"], pid))
                     if pause and interrupted:
                         ctx["replayWarning"] = True
                         # Explicit restart of only the unconfirmed call, with a fresh call id.
@@ -410,7 +438,7 @@ class Store:
                 if pause:
                     state = "pause_requested" if busy else "paused"
                     msg = ("已阻止后续步骤，仍有 1 个请求在收尾" if busy else
-                           "已中断，恢复时会重做未完成的步骤，可能重复计费" if interrupt else "已暂停，进度已保存")
+                           "已中断，恢复时会重做未完成的步骤，可能重复计费" if interrupt and interrupted else "已暂停，进度已保存")
                 else:
                     state, msg = "cancelled", "已停止新调用，保留已生成部分。上游已发生的费用可能无法撤销。"
                 db.execute("""UPDATE plans SET state=?,context=?,auth=CASE WHEN ? THEN auth ELSE NULL END,

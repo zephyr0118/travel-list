@@ -159,6 +159,14 @@ internal fun CloudJob.questionForm():PlanningQuestions? {
         events.lastOrNull{it.version==version && it.type=="waiting"}?.message.orEmpty() })
 }
 
+private val ordinaryPreference=Regex("喜欢|偏好|早茶|晚茶|口味|美食|拍照|步行量|节奏|玩法|想体验|住宿档次|少折返|预算|想看哪些|感兴趣|交通方式")
+private val neverDelegate=Regex("地点|地址|从哪|出发地|目的地|日期|时间|几点|车次|航站|已购|已订|预[约订]|票面|付款|支付|改签|取消|同意|允许|授权|上传|分享|定位|隐私|账号|证件|订单|过敏|禁忌|病史|无障碍|轮椅|是否接受")
+internal fun PlanQuestion.canDelegate():Boolean {
+    val all=(listOf(title,hint)+options).joinToString(" ")
+    return kind in setOf("many","one","text","budget") && ordinaryPreference.containsMatchIn(title) &&
+        !neverDelegate.containsMatchIn(all) && !blockedQuestion.containsMatchIn(all) && all.validPlanningReply()
+}
+
 internal class QuestionAnswers(val form:PlanningQuestions) {
     var index by mutableIntStateOf(0)
     var manual by mutableStateOf(false)
@@ -211,6 +219,20 @@ internal class QuestionAnswers(val form:PlanningQuestions) {
         val body=summary()
         val proposed=form.schedule.takeIf { body.isNotBlank() && it.isNotEmpty() } ?: return body
         return "待核对的安排\n"+proposed.joinToString("\n"){it.day+"  "+it.activity}+"\n我的回答\n"+body
+    }
+    fun suggested(raw:String):String?{
+        val open=form.questions.indices.filter{answer(it).isBlank()}
+        if(open.isEmpty() || open.any{!form.questions[it].canDelegate()})return null
+        val default="未选的偏好交给 AI 按顺路、少折返安排，有冲突以我这次写的为准。不代订、不改票。"
+        return listOf(combined(raw),default).filter(String::isNotBlank).joinToString("\n")
+            .takeIf{it.validPlanningReply()}
+    }
+    fun combined(raw:String):String {
+        val notes=raw.trim()
+        val selected=message()
+        if(notes.isEmpty() || selected==notes)return selected
+        if(selected.isEmpty())return notes
+        return selected+"\n补充说明（如有冲突，以此为准）\n"+notes
     }
 }
 

@@ -22,6 +22,25 @@ PUBLIC_CODE = {"flight": re.compile(r"(?:[A-Z][A-Z0-9]|[0-9][A-Z])[0-9]{1,4}[A-Z
 TEST = re.compile(r"示例|演练|样例|测试|样张|假设|参考图|非真实|未购|还没买|没有买|非本人|模拟")
 
 
+UNCONFIRMED = re.compile(
+    r"(?:尚未|并未|还没|假如|假设|如果|要是|并非|不|未|没|没有|否认|取消|不是|是否|有无|"
+    r"若|如|示例|样例|样票|比如|举例|假定)(?:[，,:：\s]*(?:我(?:们)?|您|你(?:们)?|本人|已经|还|真的|实际))?[，,:：\s]*$")
+# "车票已购吗" asks about the purchase. "已购的票还能改吗" asks about
+# a different action, so the already confirmed constraint must survive.
+QUESTION = re.compile(r"^(?:了|的)?(?:出发|发车|开车|起飞|离港)?(?:的)?(?:返程|回程)?"
+                      r"(?:车票|动车票?|高铁票?|火车票?|机票|船票|票)?(?:了|成功)?(?:吗|么|没有[?？])"
+                      r"|^[^\n。，,！？?]{0,22}(?:[，,]\s*(?:现|但|目前|现在)?)?已(?:经)?(?:退票|取消|作废)")
+
+
+def asserted(text, start, end):
+    """Only the passenger can confirm a purchase. A condition is not an assertion."""
+    return not (UNCONFIRMED.search(text[max(0, start-20):start]) or QUESTION.search(text[end:end+32]))
+
+
+def confirms_payment(text):
+    return any(asserted(text, hit.start(), hit.end()) for hit in PAID.finditer(text))
+
+
 def endpoint(label, kind):
     if not public(label, 65):
         return ""
@@ -51,7 +70,7 @@ def load(question, excerpt):
                 continue
             item = dict(kind=kind, date=day, boarding=a, dropoff=b, time=plan.clock(hour),
                         end=plan.clock(row["end"]), service=flight,
-                        purchased=bool(PAID.search(question) and row.get("status")=="paid" and
+                        purchased=bool(confirms_payment(question) and row.get("status")=="paid" and
                                        not TEST.search(question+"\n"+excerpt)))
             ed = row.get("endDate")
             if ed:

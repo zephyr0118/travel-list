@@ -3,39 +3,59 @@ from datetime import timedelta, timezone
 import re
 
 from atlas.common import coords, key, locality, metres
-from . import plan
+from . import plan, tickets
 from .discovery import Window, active_point, public_point, scoped_waypoint
 from .localities import GATE, gate_equivalent, public
 from .store import fingerprint
 
-TRAIN = re.compile(r"(?:已购(?:买)?(?:了)?|买好了?|已订(?:好)?|订好了?|已锁定|固定|已出票)"
-                   r"(?:的)?(?:返程|回程|车票|火车票|高铁票|动车票|火车|高铁|动车|是|从|\s|[，、：:])*"
-                   r"([\u3400-\u9fffA-Za-z·]{2,14}(?:站|机场|码头|航站楼))\s*(\d{1,2}[:：]\d\d)"
+_BOOKING = r"(?:已购(?:买)?(?:了)?|买好了?|已订(?:好)?|订好了?|已锁定|固定|已出票)"
+_PREFIX = _BOOKING + r"(?:的)?(?:返程|回程|车票|火车票|高铁票|动车票|火车|高铁|动车|是|从|\s|[，、：:]){0,10}"
+_STATION = r"(?P<station>[\u3400-\u9fffA-Za-z·]{2,14}(?:站|机场|码头|航站楼))"
+_AT = r"(?P<clock>(?<!\d)\d{1,2}[:：]\d\d(?!\d))"
+_LEAVES = r"\s*(?:准时)?(?:发车|出发|开车|起飞|开航|启航|离港)"
+# A time before a stop might mean a booking time or an arrival. Require a
+# departure verb, attached to the place, when interpreting that order.
+TRAIN = re.compile(_PREFIX + _STATION + r"\s*[，,：:]?\s*" + _AT +
+                   r"(?!\s*(?:到达|到站|抵达|进站|落地|降落))"
                    r"(?=[^\n。]{0,28}(?:发|开|票|航班|高铁|动车|车次|火车|乘车|起飞))")
+TIME_FIRST = re.compile(_PREFIX + _AT + r"\s*(?:的)?(?:从|在)?\s*" + _STATION + _LEAVES)
+BEFORE_PURCHASE = re.compile(_AT + r"\s*" + _PREFIX + _STATION + _LEAVES)
+AFTER_PURCHASE = re.compile(r"(?:^|(?<=[\s，,。；;]))(?:(?:周|星期)[一二三四五六日天])?(?:从)?" +
+                            _STATION + r"\s*" + _AT + _LEAVES +
+                            r"(?:的)?(?:返程|回程)?(?:车票|高铁票|火车票|动车票|机票|船票)" + _BOOKING)
 RESERVE = re.compile(r"(?:至少)?提前\s*(\d{1,3})\s*(分钟|小时|分)\s*(?:到|进|抵|办理)")
 TIME = re.compile(r"(?<!\d)([01]?\d|2[0-3])[:：]([0-5]\d)(?!\d)")
 
 
 def commitments(question):
     """Ground only explicit passenger instructions. Do not mine suggested stops or notes."""
+    hits = sorted((m for rule in (TRAIN, TIME_FIRST, BEFORE_PURCHASE, AFTER_PURCHASE)
+                   for m in rule.finditer(question)), key=lambda m: (m.start(), -m.end()))
     out = []
-    for hit in TRAIN.finditer(question):
-        if re.search(r"(?:尚未|并未|还没|假如|如果|并非|不|未|没有|否认|取消|不是)\s*$",
-                     question[max(0, hit.start()-6):hit.start()]):
+    end = -1
+    for n, hit in enumerate(hits):
+        if hit.start() < end or not tickets.asserted(question, hit.start(), hit.end()):
             continue
-        name, time = hit.groups()
-        if not public(name) or not plan.clock(time):
+        name, hour = hit["station"], plan.clock(hit["clock"])
+        if not hour or not public(name) or name.startswith(("到达", "抵达", "到站", "开往", "前往", "途经")):
             continue
-        reserve = RESERVE.search(question[hit.end():hit.end()+100])
-        gate = (int(reserve[1]) * (60 if reserve[2]=="小时" else 1)) if reserve else 0
+        end = hit.end()
+        limit = min(end + 100, hits[n+1].start()) if n+1 < len(hits) else end + 100
+        tail = question[end:limit]
+        reserve = RESERVE.search(tail)
+        gate = (int(reserve[1]) * (60 if reserve[2] == "小时" else 1)) if reserve else 0
         if gate > 720:
             continue
-        booked = not hit[0].startswith(("固定","已锁定")) or bool(re.search(
-            r"已购|已订|买好|已出票", question[hit.end():hit.end()+32]))
-        anchor = dict(name=name, time=plan.clock(time), reserve=gate, purchased=booked)
+        fixed = hit[0].startswith(("固定", "已锁定")) or hit[0].endswith(("固定", "已锁定"))
+        if hit.re is BEFORE_PURCHASE:
+            fixed = question[hit.end("clock"):end].lstrip().startswith(("固定", "已锁定"))
+        booked = not fixed or tickets.confirms_payment(tail[:32])
+        anchor = dict(name=name, time=hour, reserve=gate, purchased=booked)
         if anchor not in out:
             out.append(anchor)
-    return out[:16]
+            if len(out) == 16:
+                break
+    return out
 
 
 def anchor_tickets(data, question):
@@ -127,6 +147,20 @@ def gate_point(tools, label, core, city, direction, access):
         return named[0]
     if correct(core) and match(core):
         return core
+    if station_exit and core.get("kind") in ("metro", "metro_station", "subway_station"):
+        from .approaches import station_doors, station_key
+        token = bare.removesuffix("口").removesuffix("号")
+        expected = station_key(core["name"]) + token
+        candidates = {p["id"]: p for p in station_doors(tools, core)
+                      if p.get("id") and p.get("parentId") and p.get("kind") == "subway_entrance"
+                      and p.get("role") in {"ENTRANCE", "GATE"} and correct(p)
+                      and p.get("district") == core.get("district") and core.get("district")
+                      and metres(coords(core), coords(p)) <= 550
+                      and key(p.get("name","")) in (expected+"出入口", expected+"号出入口")}
+        if len(candidates) == 1:
+            return next(iter(candidates.values()))
+        if candidates:
+            return None
     p = active_point(tools.place(label, city, near=core))
     return p if p and correct(p) and match(p) else None
 
@@ -255,11 +289,20 @@ def correction_notes(data):
     """A supplier total is an estimate, never a second ride in the schedule."""
     warnings = []
     for day in data["days"]:
-        for row in day["items"]:
+        for i, row in enumerate(day["items"]):
             route = row.get("route") or {}
             if route.get("nightCheck"):
                 warnings.append(f"第{day['dayIndex']}天到{row['title']}为夜间接驳，班次未核实，出发前查首末班并备好替代交通。")
             if row.get("fixedDeparture") and route.get("status")!="routed":
+                prev = day["items"][i-1] if i else {}
+                notes = prev.get("notes") or ""
+                if (prev.get("type") in ("FOOD", "ACTIVITY") and
+                        prev.get("title") == (row.get("boarding") or row["title"]) and
+                        prev["title"].endswith("站") and prev.get("city") == row.get("city") and
+                        re.search("候车层|候车厅|候车室|站内用餐|不出站", notes) and
+                        not re.search("站外|站旁|车站附近|再进站|(?<!不)出站", notes)):
+                    warnings.append(f"{row['title']} {row['startTime']} 固定出发，站内步行与检票口待核。请按现场提示提前就位。")
+                    continue
                 warnings.append(f"{row['title']} {row['startTime']} 固定出发，路上时间未核实。"
                                 "请核对接驳，提前到站。")
     return warnings

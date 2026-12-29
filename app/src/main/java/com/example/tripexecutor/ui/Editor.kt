@@ -492,6 +492,8 @@ internal fun PlaceEntity.savedStop(day:String):Op {
                 val packed=b.checks.count {it.checked}
                 item {
                     Band(Icons.Rounded.Luggage,"出发前的准备",t.name)
+                    DeparturePanel(vm,b)
+                    Menu("旅行离线包","查看本机资料，按天或整趟保存",Icons.Rounded.OfflinePin){vm.go("旅行离线包")}
                     Gap();Head("$packed / ${b.checks.size} 已打包",23)
                     Gap();LinearProgressIndicator(progress={packed.toFloat()/b.checks.size.coerceAtLeast(1)},modifier=Modifier.fillMaxWidth().height(9.dp).clip(CircleShape),color=Blue,trackColor=Tint)
                     Gap();Action("添加物品",Icons.Rounded.Add,true){vm.edit("check")};Gap()
@@ -557,6 +559,7 @@ internal fun PlaceEntity.savedStop(day:String):Op {
                         Head("走过 ${summary.completed} 站",25)
                         if(summary.completed==0)Caption("在路上确认完成后，足迹会留在这里。")
                         Caption("${summary.visitedCities} 座城市    /    ${if(summary.unconvertedActual.isEmpty())"实付" else "已折算部分"} ${moneyAmount(summary.actualBaseMinor,t.baseCurrency)} ${t.baseCurrency}")
+                        if(summary.completed>0)JournalEntry(vm,b)
                         if(summary.completed==0){
                             Gap(14)
                             b.current?.let{next->

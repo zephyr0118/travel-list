@@ -387,7 +387,7 @@ internal fun messageRows(turns:List<Exchange>,jobs:List<CloudJob>)=
                 val suggestions=listOf(
                     Triple("安排顺路的日程","先去重，再按顺路程度排每天的行程，标出无法兼顾的地点。",JourneyIcons.route),
                     Triple("挑拍照机位","标出机位、适合的时段、到达方式和备选角度。",Icons.Outlined.PhotoCamera),
-                    Triple("找附近的美食","按路段列出招牌菜、排队风险和附近替代。",Icons.Outlined.Restaurant),
+                    Triple("找附近的美食","按路段核对顺路餐厅、招牌菜、营业时段和价格。排队未知请标注，备选要留足往返和赶车时间。",Icons.Outlined.Restaurant),
                     Triple("核对避坑提醒","区分个人感受与可核实的信息，列出预约、闭馆和绕行风险。",Icons.AutoMirrored.Outlined.FactCheck)
                 )
                 suggestions.forEach{(label,text,icon)->

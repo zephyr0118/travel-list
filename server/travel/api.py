@@ -99,6 +99,15 @@ class Service:
         path = PATH.fullmatch(u.path)
         require(path, 404, "not_found")
         pid, action = path.groups()
+        if action == "preflight" and pid:
+            from .preflight import command
+            require(not u.query)
+            if method == "GET":
+                return 200, command(store, owner, pid)
+            require(method == "POST", 405, "method")
+            idem = http.one("Idempotency-Key")
+            require(KEY.fullmatch(idem), 400, "idempotency_required")
+            return 200, command(store, owner, pid, idem, http.json(1024))
         if action == "album" and pid:
             from .album import album, artwork, control
             if u.query:
@@ -137,7 +146,17 @@ class Service:
                 valid = validate_request(body)
                 require(self.ready(), 503, "worker_unavailable")
                 if valid["routes"] and self.atlas is not None:
-                    require(self.atlas.health()["status"] == "ready", 503, "atlas_unavailable")
+                    try:
+                        usable = self.atlas.health().get("status") == "ready"
+                    except Exception:
+                        usable = False
+                    if not usable:
+                        # Keep the wire signature and original model permission.
+                        # A later index recovery cannot opt this job back into
+                        # paid imagery or silently start another request.
+                        valid.update(routes=False, indexUnavailable=True)
+                        valid.pop("media", None)
+                        valid.pop("artLimit", None)
                 return store.new(owner, auth, idem, valid, sig)
             finally:
                 self.decoders.release()

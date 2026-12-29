@@ -16,6 +16,58 @@ DOOR = re.compile(r"(?:旅游区|风景区|景区)?(?:正大?门|主门|[东南�
 VISIT_STREET = re.compile(r"(?:步行街|文化街|商业街|老街|古街|街区|夜市)$")
 
 
+def station_key(name):
+    return re.sub(r"(?:地铁站|地鐵站|地下鉄駅|站|駅)$", "", key(name))
+
+
+def station_doors(tools, core):
+    """Find entrances attached to the named metro, not nearby buildings.
+    Multiple platforms may refer to the same station. The caller still needs
+    an exact, unique door number. Do not geocode the number in isolation.
+    """
+    from atlas import places
+    from .discovery import scoped_waypoint
+    database = getattr(getattr(tools, "atlas", None), "db_file", None)
+    label = station_key(core.get("name", ""))
+    if (not isinstance(database, Path) or not callable(getattr(tools, "local", None))
+            or not core.get("district") or not core.get("city") or len(label) < 2
+            or not public(label) or core.get("kind") not in ("metro", "metro_station", "subway_station")
+            or not coords(core) or core.get("role") != "STATION" or core.get("confidence") != "high"):
+        return []
+
+    def read(seconds):
+        deadline = time.monotonic() + min(1., seconds)
+        hits, seen = {}, set()
+        try:
+            with readonly(database) as db:
+                for query in (label, label+"站"):
+                    for row in places._query(db, query, False):
+                        if time.monotonic() >= deadline:
+                            return dict(status="missing")
+                        if (row["id"] in seen or row["kind"] != "metro" or row["district"] != core["district"]
+                                or locality(row["city"]) != locality(core["city"])
+                                or station_key(row["name"]) != label):
+                            continue
+                        parent = places.point(row)
+                        if metres(coords(core), coords(parent)) > 350:
+                            continue
+                        seen.add(row["id"])
+                        if len(seen) > 8:
+                            return dict(status="ambiguous")
+                        for gate in places.access(db, row["id"]):
+                            if gate.get("parentId") == row["id"] and gate.get("kind") == "subway_entrance":
+                                hits[gate["id"]] = gate
+            if 0 < len(hits) <= 64:
+                return dict(status="matched", access=list(hits.values()))
+        except (OSError, sqlite3.Error, KeyError, ValueError):
+            pass
+        return dict(status="missing")
+
+    params = dict(metroDoors=1, site=scoped_waypoint(core), name=label,
+                  city=core["city"], district=core["district"], snapshot=core.get("snapshotAt"))
+    return tools.local("place", params, read).get("access", [])
+
+
 def requires_entry(point):
     return point and point.get("role") in LARGE and point.get("kind") != "walkway"
 

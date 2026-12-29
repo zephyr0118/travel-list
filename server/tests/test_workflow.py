@@ -637,6 +637,46 @@ class Workflow(unittest.TestCase):
                              (row["point"]["id"], row["point"]["precision"]))
             self.assertFalse(any(k in row for k in ("facts","photos","route")))
 
+    def test_meal_explicitly_upstairs_uses_the_immediate_hotel_only(self):
+        body = itinerary()
+        stay, meal = body["days"][0]["items"]
+        stay.update(type="HOTEL", title="江南江畔园林酒店(内城店)")
+        meal.update(title=stay["title"], notes="楼内花园轩饮早茶，先向前台确认楼层。")
+        original = self.atlas.place
+        calls = []
+
+        def record(title, *args, **kwargs):
+            calls.append(kwargs["kind"])
+            if kwargs["kind"] == "FOOD":
+                return {"status": "suggested", "code": "similar"}
+            return original(title, *args, **kwargs)
+
+        self.atlas.place = record
+        self.gateway.replies = [reply(body)]
+        self.run_queue()
+        host, breakfast = self.result()["plan"]["days"][0]["items"]
+        self.assertNotIn("FOOD", calls)
+        self.assertEqual(host["point"]["id"], breakfast["point"]["id"])
+        self.assertEqual("building", breakfast["point"]["precision"])
+        self.assertNotIn("precision", host["point"])
+        self.assertFalse(any(key in breakfast for key in ("facts", "photos", "route", "location")))
+
+    def test_floor_mention_alone_cannot_bind_a_branch_or_cross_another_stop(self):
+        from travel.workflow import lodging_anchor
+        hotel = dict(type="HOTEL", title="江边园林酒店(古城店)", point={"id":"h"})
+        room = dict(type="FOOD", title=hotel["title"], notes="在楼内花园轩吃晚餐。")
+        plan = dict(days=[dict(city="古城", items=[hotel, room])])
+        self.assertEqual("h", lodging_anchor(plan, "古城", room, hotel, explicit=True)["id"])
+        for change in (dict(notes="楼内集合，步行前往旁边小店"), dict(notes="不在楼内吃饭"),
+                       dict(title="江边园林酒店(新城店)"), dict(address="外街十号"),
+                       dict(notes="约在商场楼内"), dict(exitName="北门"), dict(type="ACTIVITY")):
+            self.assertIsNone(lodging_anchor(plan, "古城", dict(room, **change), hotel, explicit=True))
+        for previous in (None, dict(hotel, type="ACTIVITY"), dict(hotel, point={"id":"j"}),
+                         dict(hotel, title="另一家店"), dict(hotel, city="别处")):
+            self.assertIsNone(lodging_anchor(plan, "古城", room, previous, explicit=True))
+        plan["days"][0]["items"].append(dict(hotel, point={"id":"z"}))
+        self.assertIsNone(lodging_anchor(plan, "古城", room, hotel, explicit=True))
+
     def test_lodging_anchor_is_not_confirmation_of_a_separate_restaurant(self):
         from travel.workflow import lodging_anchor
         hotel = dict(type="HOTEL", title="江边园林酒店(古城店)", point={"id":"h"})
@@ -713,6 +753,36 @@ class Workflow(unittest.TestCase):
         self.assertFalse(self.result()["complete"])
         self.assertEqual(self.result()["usage"]["unknown"], 1)
         self.assertIsNone(self.result()["usage"]["charge"])
+
+    def test_optional_questions_continue_offline_without_a_client_command(self):
+        form = dict(questions=[["one", "早茶还是晚茶？", ["早茶", "晚茶"]], ["budget", "餐饮预算？"]])
+        self.gateway.replies = [reply(text="请补充 "+json.dumps(form, ensure_ascii=False)), reply()]
+        self.run_queue()
+        self.start()
+        self.run_queue()
+        self.assertEqual("completed", self.state())
+        self.assertEqual(2, len(self.gateway.sent))
+        self.assertIn("可修改", str(self.result()["notes"]))
+        self.assertNotIn("请补充", str(self.gateway.sent[1]["input"]))
+        self.assertEqual(1, self.result()["version"])
+        with self.assertRaises(Problem):
+            self.cmd("supplement", text="其实想吃晚茶", answerTo=1)
+
+    def test_ambiguous_return_or_weekend_is_conditional_but_no_implicit_consent(self):
+        from travel.clarification import decidable, parse
+        for text in ("请补充 周末具体是哪天？", "请补充 你更喜欢逛街还是拍照？",
+                     "请补充 返程时间是几点？", "请补充 从哪座城市出发？"):
+            self.assertTrue(decidable(parse(text), "周末南京两天，当地游，返程未定"), text)
+        for text in ("请补充 是否同意上传定位？", "请补充 去哪座城市旅行？", "请补充 从哪里出发？",
+                     "请补充 是否允许改签已购高铁？", "请补充 请选择已购机票的方向"):
+            self.assertFalse(decidable(parse(text), "从家到机场，赶已购航班"), text)
+
+    def test_repeated_preferences_have_bounded_dispatch(self):
+        self.gateway.replies = [reply(text="请补充 偏好哪些景点？")] * 9
+        self.run_queue()
+        self.assertNotEqual("waiting", self.state())
+        self.assertLessEqual(len(self.gateway.sent), 3)
+        self.assertTrue(self.s.read(self.who, self.pid)["error"])
 
     def test_questions_survive_restart_and_answers_apply_only_once(self):
         form = dict(questions=[["place","从哪里出发？"],["many","想体验什么？",["老街","园林"]]],

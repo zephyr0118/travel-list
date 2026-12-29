@@ -11,6 +11,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
+import com.example.tripexecutor.data.ItemEntity
+import com.example.tripexecutor.domain.ApproachEvidence
+import com.example.tripexecutor.domain.Book
+import com.example.tripexecutor.domain.approachEvidence
 import com.example.tripexecutor.domain.shortMinutes
 import kotlinx.coroutines.delay
 import java.time.Instant
@@ -24,6 +28,14 @@ import java.time.format.DateTimeFormatter
         value=true
     }
     expired
+}
+
+/** A visible ticket or guide must retire the estimate even if the user
+ * never leaves this screen. No lookup or database write is triggered. */
+@Composable internal fun Book.currentApproach(from:ItemEntity?,to:ItemEntity):ApproachEvidence? {
+    val evidence=approachEvidence(from,to) ?: return null
+    val until=evidence.proof?.validUntil
+    return if(until!=null && rememberReceiptExpired(until))null else evidence
 }
 
 @Composable internal fun TaxiCaption(estimate:TaxiReference,zone:String?) {
@@ -114,7 +126,7 @@ import java.time.format.DateTimeFormatter
     Column(Modifier.fillMaxWidth().testTag("leg:proof")){
         proof.meetingNote?.let{Caption(it,journeyBlue)}
         if(proof.night)Caption("夜间班次待核对，先确认首末班再出发。",C.error)
-        val limit=proof.latest
+        val limit=proof.latest.takeIf{leg.frontage.isEmpty() && !expired}
         if(proof.deadline && limit!=null){
             Gap(4)
             val day=when{
@@ -175,7 +187,7 @@ import java.time.format.DateTimeFormatter
             Caption(if(leg.key.mode=="驾车")"按查询时路况估算，停车另计。" else "按路网估算，停留和排队另计。")
         }
         leg.limit?.let{Caption(it,journeyBlue)}
-        if(leg.advice!=null)Caption(leg.advice,journeyBlue)
+        if(leg.advice!=null && leg.frontage.isEmpty() && !expired)Caption(leg.advice,journeyBlue)
         if(proof.partial)Caption("部分路段无完整轨迹，地图仅显示已核对的部分。")
         Gap(3)
         Caption(leg.line.source+" · "+checked+" 当地时间查询"+if(expired)" · 已过期，出发前请复核" else "")

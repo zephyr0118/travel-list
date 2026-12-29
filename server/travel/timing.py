@@ -19,8 +19,8 @@ _STAY = re.compile(r"休息|取票|拍照|排队|楼梯|登山|入场|检票|徒
 
 
 def movable(row):
-    return (row["type"] in _ACTIVITY and not any(row.get(k) for k in
-            ("locked", "fixedDeparture", "purchased", "mustGo", "service", "arrivalTimezoneId",
+    return (row["type"] in _ACTIVITY and not plan.has_commitment(row) and not any(row.get(k) for k in
+            ("mustGo", "service", "arrivalTimezoneId",
              "actualCompletedAt", "arrivedAt", "bufferLocked", "travelWindow", "inside"))
             and row.get("actualCostMinor") is None and row.get("status") in (None, "PLANNED")
             and row.get("priority") != "MUST_GO" and row.get("fixedLevel") in (None, "FLEXIBLE")

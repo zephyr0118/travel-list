@@ -63,6 +63,44 @@ class RealCatalogue(unittest.TestCase):
         self.assertEqual(("ENTRANCE","gate_side",True),(north["role"], north["precision"], north["pedestrianOnly"]))
         self.assertIn("未核实",north["reason"])
 
+    def test_named_arcade_and_saved_street_marker_keep_separate_evidence(self):
+        for kind in ("FOOD","SIGHTSEEING"):
+            street=self.point("佛山市","大良华盖路商业步行街",kind)
+            self.assertEqual(("w520336814","walkway",True),(street["id"],street["kind"],street["pedestrianOnly"]))
+        self.assertNotEqual("matched",self.a.place("大良华盖路商业步行街","广州市",kind="FOOD")["status"])
+
+    def test_saved_street_gets_a_true_walk_node_only(self):
+        from atlas.common import readonly
+        from atlas.media import nearby_subject
+        from atlas.curated import binding
+        start=self.point("佛山市","清晖园博物馆","SIGHTSEEING")
+        old=dict(id="ext_"+"a"*24,city="佛山市",district="顺德区",name="大良华盖路商业步行街",role="STREET",
+                 kind="street",confidence="high",crs="WGS84",provider="amap",precision="street",lat=22.83918,lon=113.24737)
+        with readonly(self.a.db_file) as db:
+            known=nearby_subject(db,old)
+            self.assertTrue(known)
+            self.assertTrue(binding(known))
+            self.assertEqual("w520336814",known["id"])
+            for diff in (dict(city="广州市"),dict(district="禅城区"),dict(lat=22.88),dict(role="BRANCH"),
+                         dict(confidence="low"),dict(name="华盖里直街"),dict(name="华盖路商业步行街餐厅"),
+                         dict(kind="restaurant"),dict(precision="building"),dict(crs="GCJ02")):
+                self.assertIsNone(nearby_subject(db,dict(old,**diff)),diff)
+                self.assertNotEqual("routed",self.a.route(start,dict(old,**diff),"walk")["status"],diff)
+        original=dict(old)
+        for a,b,field,offset in ((start,old,"toPoint","endOffsetM"),(old,start,"fromPoint","startOffsetM")):
+            route=self.a.route(a,b,"walk")
+            self.assertEqual(route["status"],"routed",route)
+            node=route[field]
+            self.assertEqual((node["parentId"],node["role"]), (old["id"],"STREET_POINT"))
+            self.assertTrue(node["url"].startswith("https://www.openstreetmap.org/node/"))
+            self.assertTrue(1<metres(coords(node),coords(old))<=35)
+            self.assertLessEqual(route[offset],1)
+            self.assertGreater(route["distanceM"],route["airDistanceM"])
+            self.assertIn("未含",route["assumption"])
+        for mode in ("drive","bike"):
+            self.assertNotEqual("routed",self.a.route(start,old,mode)["status"])
+        self.assertEqual(original,old)
+
     def test_pedestrian_street_and_station_concourse_are_not_shops(self):
         street = self.point("顺德","华盖路步行街","SHOPPING")
         self.assertEqual(("w520336814","STREET",True),(street["id"],street["role"],street["pedestrianOnly"]))

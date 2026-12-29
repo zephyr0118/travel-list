@@ -17,7 +17,7 @@ import time
 import zlib
 
 from .common import OSM, OSM_DATE, COPYRIGHT, coords, metres, reference
-from .places import access, canonical
+from .places import access, canonical, reviewed_walkway
 
 XY = tuple[float, float]
 KINDS = ("SIGHT", "GATE", "WC", "REST", "WHARF", "LIFT", "STATION", "LOOKOUT", "HELP", "WATER")
@@ -367,7 +367,32 @@ def endpoint(db, root, supplied, other, departure, mode, deadline, avoid_steps):
         return None
     current = canonical(db, supplied)
     if not current:
-        return None if supplied.get("role") in {"AREA", "STREET", "PEAK"} else supplied
+        if mode == "walk" and supplied.get("role") == "STREET":
+            # The older receipt must retain its original coordinates.
+            # Use an actual node of the reviewed way for the walk only.
+            way = reviewed_walkway(db, supplied)
+            if way:
+                from .streets import component, marker_at
+                nodes, edges = component(root, way, deadline, avoid_steps)
+                xy = coords(supplied)
+                if edges:
+                    ref = min(nodes, key=lambda n: (metres(nodes[n], xy),n))
+                    if 0 < metres(nodes[ref], xy) <= 35 and metres(nodes[ref], other) >= 25:
+                        return dict(marker_at(supplied, ref, nodes[ref]),pedestrianOnly=True,
+                                    anchorFor=supplied["name"],anchorSourceUrl=way["url"],
+                                    precision="street_frontage")
+        return None if (supplied.get("role") in {"AREA", "STREET", "PEAK"} or
+                        supplied.get("precision") == "street") else supplied
+    if (mode == "walk" and departure and current["id"] == "w195061277" and current["name"] == "清晖园"
+            and current["city"] == "佛山市" and current["district"] == "顺德区"):
+        # Wall 1312414999 and footway 1489129222 intersect at the mapped
+        # exit. Not the emergency door or an entrance in the opposite direction.
+        node = "n12147674447"
+        return dict(id=node, name="清晖园 · 出口旁步道",city=current["city"],district=current["district"],
+                    kind="street_point",role="STREET_POINT",precision="street_frontage",pedestrianOnly=True,
+                    anchorFor=current["name"],anchorSourceUrl=reference("w1489129222")[1],parentId=current["id"],
+                    lat=22.838456,lon=113.250508,crs="WGS84",source=OSM,url=reference(node)[1],
+                    snapshotAt=OSM_DATE,confidence="high")
     if mode == "drive" and (current["kind"] == "street" or current["id"] == "w190203443"):
         from .streets import road_endpoint
         return road_endpoint(root, current, other, departure, deadline)
@@ -522,7 +547,7 @@ def route(db, root, origin, destination, mode="walk", *, avoid_steps=False, dead
                         (first, "startOffsetM"), (last, "endOffsetM"))):
                     return fallback(start, end, mode, "street", "临街点未接入步行路网，未绘制通行路径")
                 path["assumption"] = ("步行只核算到附近临街路段，未含前往实际入口的路程。"
-                                      "请沿人行道通行，按现场指引过街和进出")
+                                      "进出、逛街请另留时间，沿人行道通行，按现场指引过街")
             if mode == "drive" and (first.get("role") in {"GATE", "PICKUP"} or last.get("role") == "GATE"):
                 path["assumption"] = ("以标注出租车候车点附近道路为起点，按现场指引上车"
                                       if first.get("role") == "PICKUP" else

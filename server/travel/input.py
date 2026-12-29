@@ -84,10 +84,87 @@ def decode_images(images):
     return cleaned
 
 
+LEGACY_PREFERENCES = "本会话偏好（本次要求优先） "
+
+
+SOURCE_TOOLS = ("flight", "read_note", "air_options", "air_fares")
+
+
+def _limit_sources(caps, grant):
+    """Keep provider availability separate from passenger authorization."""
+    filtered = dict(caps)
+    for name, kind in (("flight", str), ("read_note", int)):
+        values, allowed = caps.get(name), grant.get(name)
+        if isinstance(values, list) and isinstance(allowed, list):
+            keep = [v for v in values if type(v) is kind and v in allowed]
+            if keep:
+                filtered[name] = keep
+                continue
+        filtered.pop(name, None)
+    for name in ("air_options", "air_fares"):
+        if grant.get(name) is not True:
+            filtered.pop(name, None)
+    return filtered
+
+
+def capability_refresh(accepted, scoped, ctx, live):
+    if accepted is scoped:
+        return live
+    # Snapshot only the old, already filtered source permissions. An 8.5
+    # job that had not started yet has no saved permissions to intersect.
+    # Its selected screenshots can still supply a number after extraction.
+    if "legacySourceBounds" not in ctx:
+        saved = ctx.get("capabilities")
+        ctx["legacySourceBounds"] = ({k: saved[k] for k in SOURCE_TOOLS if k in saved}
+                                     if isinstance(saved, dict) else None)
+    bounds = ctx["legacySourceBounds"]
+    if bounds is not None:
+        return _limit_sources(live, bounds)
+    check = dict(capabilities=live, excerpt=ctx.get("excerpt", ""))
+    scope_preferences(accepted, check)
+    return check["capabilities"]
+
+
+def scope_preferences(payload, ctx=None):
+    """Reapply the old wire boundary to already accepted 8.5 jobs in memory."""
+    if "preferences" in payload:
+        return payload
+    text, marker, reference = payload["question"].partition("\n"+LEGACY_PREFERENCES)
+    if not marker or not text.strip() or not reference.strip():
+        return payload
+    scoped = dict(payload, question=text)
+    if len(reference) <= 4096 and not INJECTION.search(reference) and not PRIVATE.search(reference):
+        scoped["preferences"] = reference.strip()
+    if ctx is not None:
+        from . import itinerary, tickets
+        constraints = "\n".join([text, *scoped.get("supplements", [])])
+        if "commitments" in ctx:
+            ctx["commitments"] = itinerary.commitments(constraints)
+        if "ticketFacts" in ctx:
+            ctx["ticketFacts"] = tickets.load(constraints, ctx.get("excerpt", ""))
+        # Old checkpoints could have promoted preference text into a
+        # source grant. Only retain explicitly requested AND previously
+        # available numbers/indices. This performs no external lookup.
+        caps = ctx.get("capabilities", {})
+        if not isinstance(caps, dict):
+            ctx["capabilities"] = caps = {}
+        if any(name in caps for name in SOURCE_TOOLS):
+            from .advisories import NO_FLIGHT, NO_READ, requested_sources
+            raw = "\n".join([payload["question"], *payload.get("supplements", [])])
+            flight = not NO_FLIGHT.search(raw)
+            valid = requested_sources(scoped, ctx, constraints,
+                                      flight=flight and bool(caps.get("flight")),
+                                      read_note=bool(caps.get("read_note")) and not NO_READ.search(raw))
+            if flight and not NO_FLIGHT.search(constraints) and scoped.get("routes") and scoped.get("search"):
+                valid.update(air_options=True, air_fares=True)
+            ctx["capabilities"] = _limit_sources(caps, valid)
+    return scoped
+
+
 def validate_request(obj):
     require(isinstance(obj, dict))
     fields = {"sessionId", "question", "date", "intent", "model", "search", "routes", "refresh",
-              "tripId", "baseVersion", "notes", "base", "images", "media"}
+              "tripId", "baseVersion", "notes", "base", "images", "media", "artLimit", "preferences"}
     require(not set(obj) - fields)
     q = obj.get("question")
     require(isinstance(q, str) and 1 <= len(q.strip()) <= 125000 and not PRIVATE.search(q))
@@ -101,13 +178,23 @@ def validate_request(obj):
     for key in ("search", "routes", "refresh"):
         require(type(obj.get(key, False)) is bool)
     body = dict(obj)
+    if "preferences" in body:
+        reference = body["preferences"]
+        require(isinstance(reference, str) and 0 < len(reference.strip()) and len(reference) <= 4096
+                and not PRIVATE.search(reference) and not INJECTION.search(reference))
+    else:
+        body = scope_preferences(body)
     body["routes"] = bool(body.get("routes") and body.get("search"))
+    if "artLimit" in body:
+        require(body.get("media") in ("priority", "complete") and type(body["artLimit"]) is int
+                and 1 <= body["artLimit"] <= 999)
     if "media" in body:
-        require(body["routes"] and body["media"] in ("real", "illustrated", "complete"))
+        require(body["routes"] and body["media"] in ("real", "illustrated", "priority", "complete"))
         # Editing an existing trip never implicitly authorises a new artwork.
         if (body.get("intent", "plan") != "plan" or
                 any(key in body for key in ("tripId", "baseVersion", "base", "images", "notes"))):
             body["media"] = "real"
+            body.pop("artLimit", None)
     if "base" in body:
         base = body["base"]
         require(isinstance(base, dict) and isinstance(base.get("days"), list) and 0 < len(base["days"]) <= 366)

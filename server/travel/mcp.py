@@ -13,6 +13,7 @@ import socket
 import time
 from urllib.parse import urlsplit
 
+from . import __version__
 from .input import INJECTION, PRIVATE
 from .quota import Demand, Failure
 from .store import Obsolete, encode
@@ -195,7 +196,7 @@ class Session:
 
     def connect(self):
         init = self.request("initialize", dict(protocolVersion="2025-11-25", capabilities={},
-            clientInfo=dict(name="along-travel", version="8.5.4")))
+            clientInfo=dict(name="along-travel", version=__version__)))
         info = init.get("serverInfo")
         check(isinstance(info, dict) and (info.get("name"), info.get("version")) == EXPECTED[self.provider])
         check(isinstance(init.get("protocolVersion"),str) and init["protocolVersion"] in PROTOCOLS and

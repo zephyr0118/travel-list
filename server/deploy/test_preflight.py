@@ -116,6 +116,72 @@ class DeploymentTests(unittest.TestCase):
         preflight.rollback(self.state, 100)
         self.assertEqual(self.state.read_bytes(), before)
 
+    def test_legacy_rollback_refuses_scheduled_paused_or_leased_reviews(self):
+        self.sql("""create table plans(state,lease);create table turns(state);
+                    create table preflight(state,lease);
+                    insert into plans values('completed',null);
+                    insert into preflight values('active',null);""")
+        for fields in ("state='active'", "state='paused'", "state='done',lease='worker'"):
+            with self.subTest(fields=fields):
+                self.sql("update preflight set " + fields)
+                before = self.state.read_bytes()
+                with self.assertRaisesRegex(preflight.CheckFailed, "idle_queue"):
+                    preflight.rollback(self.state, 100)
+                self.assertEqual(self.state.read_bytes(), before)
+        self.sql("update preflight set state='done',lease=null")
+        preflight.rollback(self.state, 100)
+
+    def test_legacy_rollback_preserves_caps_and_active_plan_dispatch_markers(self):
+        self.sql("""create table plans(state,lease);create table turns(state);
+                    create table art_calls(state,job);create table art_controls(job,cap);
+                    insert into plans values('completed',null);
+                    insert into art_controls values('kept',1);""")
+        # An old fill would ignore the per-plan cap, even before the first send.
+        with self.assertRaisesRegex(preflight.CheckFailed, "idle_queue"):
+            preflight.rollback(self.state, 100)
+        self.sql("update art_controls set cap=null;")
+        preflight.rollback(self.state, 100)
+        for state in ("ready","rejected","unknown","removed"):
+            with self.subTest(state=state):
+                self.sql(f"delete from art_calls;insert into art_calls values('{state}','kept');")
+                before = self.state.read_bytes()
+                with self.assertRaisesRegex(preflight.CheckFailed, "idle_queue"):
+                    preflight.rollback(self.state, 100)
+                self.assertEqual(self.state.read_bytes(),before)
+        # A deleted plan no longer owns the billing marker.
+        self.sql("delete from art_controls;")
+        preflight.rollback(self.state, 100)
+
+    def test_legacy_rollback_checks_an_album_hidden_behind_undo(self):
+        self.sql("""create table plans(state,lease);create table turns(state);
+                    create table album_snapshots(state,authorized);
+                    insert into plans values('completed',null);""")
+        for state,authorized in (("queued",1),("paused",1),("working",0),("done",1)):
+            with self.subTest(state=state,authorized=authorized):
+                self.sql(f"delete from album_snapshots;insert into album_snapshots values('{state}',{authorized});")
+                before = self.state.read_bytes()
+                with self.assertRaisesRegex(preflight.CheckFailed, "idle_queue"):
+                    preflight.rollback(self.state, 100)
+                self.assertEqual(self.state.read_bytes(),before)
+        self.sql("update album_snapshots set state='done',authorized=0;")
+        preflight.rollback(self.state, 100)
+
+    def test_legacy_rollback_rejects_unrecognized_or_missing_states(self):
+        self.sql("""create table plans(state,lease);create table turns(state);
+                    create table albums(state,lease,auth);create table art_calls(state);
+                    create table dispatch(outcome,expires);""")
+        for table,values in (("turns","null"),("turns","'reserving'"),("plans","null,null"),
+                             ("albums","null,null,null"),("art_calls","'preparing'"),
+                             ("dispatch","'sent',null")):
+            with self.subTest(table=table,values=values):
+                self.sql(f"insert into {table} values({values});")
+                with self.assertRaisesRegex(preflight.CheckFailed, "idle_queue"):
+                    preflight.rollback(self.state, 100)
+                self.sql(f"delete from {table};")
+        self.sql("""insert into turns values('completed'),('failed'),('aborted'),('unknown');
+                    insert into art_calls values('removed'),('unknown');""")
+        preflight.rollback(self.state, 100)
+
     def test_only_both_new_worker_heartbeats_can_admit_the_api(self):
         self.sql("create table beats(role,stamp);insert into beats values('executor',98),('planner',101);")
         for since, now in ((100, 101), (95, 145), (95, 92)):

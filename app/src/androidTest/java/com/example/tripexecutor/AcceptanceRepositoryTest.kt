@@ -6,6 +6,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.example.tripexecutor.data.AppDatabase
 import com.example.tripexecutor.data.FixedLevel
+import com.example.tripexecutor.data.ItemEntity
 import com.example.tripexecutor.data.ItemStatus
 import com.example.tripexecutor.data.ItemType
 import com.example.tripexecutor.data.PoolState
@@ -57,6 +58,25 @@ class AcceptanceRepositoryTest {
         val after = database.dao().getItem(itemId)!!
         assertEquals(ItemStatus.COMPLETED, after.status)
         assertNotNull(after.actualCompletedAt)
+    }
+
+    @Test fun repeatedCheckInPreservesTheFirstObservation() = runBlocking {
+        val tripId = repository.createTrip("打卡")
+        val dayId = repository.addDay(tripId)
+        val itemId = repository.newItem(tripId,dayId,"园林",ItemType.SIGHTSEEING,"09:00",60)
+        val dao=database.dao()
+        val mark=listOf<suspend ()->ItemEntity>({repository.activateItem(itemId)},{repository.completeItem(itemId)})
+        for((index,change) in mark.withIndex()) {
+            change()
+            val first=requireNotNull(dao.getItem(itemId))
+            assertNotNull(first.arrivedAt)
+            if(index==1) assertNotNull(first.actualCompletedAt)
+            val past="2020-02-02T02:02:00Z"
+            val recorded=first.copy(arrivedAt=past,actualCompletedAt=past.takeIf{index==1},updatedAt=past)
+            dao.upsertItem(recorded)
+            change()
+            assertEquals(recorded,dao.getItem(itemId))
+        }
     }
 
     @Test fun AC08_local_edits_work_without_any_network_provider() = runBlocking {

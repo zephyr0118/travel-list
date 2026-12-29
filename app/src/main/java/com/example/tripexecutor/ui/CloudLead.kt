@@ -45,7 +45,7 @@ internal fun Book.dayPriority(rows:List<ItemEntity>,route:(ItemEntity,ItemEntity
     for((a,b) in rows.zipWithNext()){
         val r=route(a,b)
         val fresh=r?.takeIf{it.proof?.expired(System.currentTimeMillis())==false}
-        val timing=legTiming(a,b,fresh?.line?.durationMinutes)
+        val timing=legTiming(a,b,fresh?.line?.durationMinutes,streetOnly=r?.frontage?.isNotEmpty())
         if(timing.conflict){
             return DayPriority(b.title+" · "+(timing.margin ?: timing.limitLabel ?: "时间重叠"),true)
         }

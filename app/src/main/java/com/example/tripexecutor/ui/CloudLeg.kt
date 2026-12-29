@@ -425,6 +425,14 @@ internal fun JsonObject.planningClock(row:JsonObject):ConnectionClock? {
     }
     val seconds=positive("durationSeconds",864000) ?: return null
     if((seconds+59)/60!=positive("durationMinutes",14400))return null
+    val checked=stamp()
+    val until=stamp("validUntil")
+    val stamped=checked>0 && until-checked in 1..86_400_000L
+    val metres=positive("distanceM",20_000_000)
+    val walking=cloudLong("walkingDistanceM")?.takeIf{mode=="公交" && it in 0L..(metres ?: 20_000_000).toLong()}
     return ConnectionClock(mode,("along-visit/"+prior).encodeToByteArray().fingerprint(),
-        dateTime("departureAt")?.toEpochSecond(),seconds).takeIf{it.valid()}
+        dateTime("departureAt")?.toEpochSecond(),seconds,checked.takeIf{stamped},until.takeIf{stamped},
+        metres,walking?.toInt(),streetOnly=listOf("fromPoint","toPoint").any{
+            (get(it) as? JsonObject)?.cloudString("precision")=="street_frontage"
+        }).takeIf{it.valid()}
 }

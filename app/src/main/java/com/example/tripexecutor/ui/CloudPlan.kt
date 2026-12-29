@@ -3,6 +3,8 @@ package com.example.tripexecutor.ui
 import androidx.compose.runtime.*
 import androidx.lifecycle.viewModelScope
 import com.example.tripexecutor.data.*
+import com.example.tripexecutor.domain.Book
+import com.example.tripexecutor.platform.DepartureChecks
 import com.example.tripexecutor.provider.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -54,6 +56,10 @@ internal class CloudPlan(val vm:MainViewModel) {
         history.firstOrNull{it.active || it.unread || it.command!=null}
     val selectedJob get()=get(selected)
     val resources=CloudResources(vm)
+    var departures by mutableStateOf(emptyList<DepartureGrant>())
+        private set
+    var reviewBusy by mutableStateOf(false)
+        private set
     private var owner:String?=null
     fun chatApproval(session:String)=if(ready && !privateMode)instantChatGrant(owner,session) else null
     private var service:CloudSync?=null
@@ -71,6 +77,12 @@ internal class CloudPlan(val vm:MainViewModel) {
     private var nextWithdrawal=0L
     private val nextPoll=mutableMapOf<String,Long>()
     private val localPref=vm.context.getSharedPreferences("travel-local-v1",0)
+    var offerHabits by mutableStateOf(localPref.getBoolean("offerHabits",true))
+        private set
+    fun showHabitControl(visible:Boolean){
+        offerHabits=visible
+        localPref.edit().putBoolean("offerHabits",visible).apply()
+    }
     var privateMode by mutableStateOf(localPref.getBoolean("offline",false))
         private set
     val canSync get()=!privateMode && !options.revoked && !options.revoking && !withdrawing
@@ -130,6 +142,7 @@ internal class CloudPlan(val vm:MainViewModel) {
 
     private fun clearMemory(){
         owner=null;service=null
+        departures=emptyList();reviewBusy=false
         hideCloudViews(keepLegacy=false)
         options=CloudOptions();ready=false;authorized=false
         warning=""
@@ -147,6 +160,7 @@ internal class CloudPlan(val vm:MainViewModel) {
 
     fun credentialsChanged(){
         CloudAlerts.stop(vm.context)
+        DepartureMonitor.dismissAll(vm.context)
         resetWork()
         clearMemory()
         launchWork{load()}
@@ -243,10 +257,13 @@ internal class CloudPlan(val vm:MainViewModel) {
             privateMode=true
             vm.studio.accountChanging()
             vm.cancelDraftMedia();vm.researchQueue(emptyList())
+            if(departures.isNotEmpty())vm.report("本机已停用行前复核。恢复云端同步后会确认停止，已接收的任务可能继续。")
         }
         // Do not re-enable network access until its privacy preference is
         // durable. This infrequent switch also must survive abrupt power-off.
-        val saved=localPref.edit().putBoolean("offline",enabled).commit()
+        val saved=localPref.edit().putBoolean("offline",enabled).apply{
+            if(enabled)putLong("reviewEpoch",localPref.getLong("reviewEpoch",0)+1)
+        }.commit()
         privateMode=enabled || !saved
         if(!saved){
             localPref.edit().putBoolean("offline",true).apply()
@@ -257,6 +274,7 @@ internal class CloudPlan(val vm:MainViewModel) {
 
     private suspend fun markRevoked(){
         val client=service ?: return
+        departures=emptyList();DepartureMonitor.dismissAll(vm.context)
         CloudAlerts.stop(vm.context)
         val settings=CloudOptions(revoked=true)
         options=settings
@@ -289,6 +307,7 @@ internal class CloudPlan(val vm:MainViewModel) {
     fun revoke(){
         val client=service ?: return
         if(withdrawing || privateMode || options.revoked || !ready)return
+        departures=emptyList();DepartureMonitor.dismissAll(vm.context)
         CloudAlerts.stop(vm.context)
         // Cancel local subscriptions and data transfers immediately. This
         // is an explicit account action, never called by a lifecycle event.
@@ -326,9 +345,63 @@ internal class CloudPlan(val vm:MainViewModel) {
         }
     }
 
+    fun review(book:Book,action:String,job:CloudJob?=null,alerts:Boolean=false){
+        if(reviewBusy || !canSync && action!="stop")return
+        reviewBusy=true
+        val tag=generation
+        launchWork(onError=vm::report){
+            try{
+                val client=requireService()
+                val before=departures.singleOrNull{it.trip==book.trip.id}
+                val selected=when(action){
+                    "start"->{
+                        val current=job?.takeIf{get(it.key)==it && vm.context.reviewAllowed()} ?: return@launchWork
+                        val consent=vm.context.reviewConsent()
+                        current.grant(book,client.read(current),alerts,System.currentTimeMillis()).copy(consent=consent)
+                    }
+                    "sync"->before ?: return@launchWork
+                    else->before?.command(action) ?: return@launchWork
+                }
+                if(action=="sync")DepartureMonitor.refresh(vm.context,client,vm.db.dao(),selected.grant)
+                else DepartureMonitor.submit(vm.context,client,selected,vm.db.dao())
+                val fresh=DepartureMonitor.read(client.vault)
+                if(tag==generation)updateDepartures(client,fresh)
+            }finally{if(tag==generation)reviewBusy=false}
+        }
+    }
+
+    private suspend fun updateDepartures(client:CloudSync,list:List<DepartureGrant>){
+        val previous=departures
+        departures=list
+        for(grant in list){
+            if(service!==client)return
+            if(grant.facts.none{it.kind=="route"} || previous.any{it.grant==grant.grant && it.synced==grant.synced})continue
+            val job=get(grant.key)?.takeIf{grant.matches(it)} ?: continue
+            resources.reloadSegments(job,client)
+        }
+    }
+
+    private suspend fun monitorReviews(){
+        combine(vm.book,DepartureChecks.changes,DepartureMonitor.changed,
+            snapshotFlow{listOf(ready,connected,privateMode,authorized,options.revoking,options.revoked,
+                history.map{it.key to it.resourceTrip})}){_,_,_,_->Unit}.conflate().collect{
+            val client=service ?: return@collect
+            if(!ready || !authorized || options.revoking || options.revoked)return@collect
+            try{
+                val before=DepartureMonitor.read(client.vault)
+                if(before.isNotEmpty())DepartureMonitor.refresh(vm.context,client,vm.db.dao())
+                val list=if(before.isEmpty())before else DepartureMonitor.read(client.vault)
+                if(service===client)updateDepartures(client,list)
+            }catch(c:CancellationException){throw c}
+            catch(_:Exception){if(service===client)warning="行前复核尚未同步，请稍后在清单查看。"}
+        }
+    }
+
     suspend fun observe()=coroutineScope{
         CloudAlerts.visible=true
         CloudAlerts.dismiss(vm.context)
+        val reviews=launch{monitorReviews()}
+        val storedRoutes=launch{observeStoredRoutes()}
         var entering=true
         val monitor=launch{
             vm.context.cloudConnectivity().collect{online->
@@ -346,6 +419,8 @@ internal class CloudPlan(val vm:MainViewModel) {
             }
         }
         try{observeForeground()}finally{
+            reviews.cancel()
+            storedRoutes.cancel()
             monitor.cancel()
             CloudAlerts.visible=false
             if(canSync && options.alertEpoch.isNotEmpty())
@@ -478,7 +553,8 @@ internal class CloudPlan(val vm:MainViewModel) {
         }
     }
 
-    fun command(key:String,name:String,text:String="",interrupt:Boolean=false,replyTo:CloudJob?=null,accepted:()->Unit={}){
+    fun command(key:String,name:String,text:String="",interrupt:Boolean=false,replyTo:CloudJob?=null,
+        artLimit:Int?=null,accepted:()->Unit={}){
         if(!canSync || key in controls)return
         if(name=="supplement" && (text.personalTravelData() || forbiddenCredential.containsMatchIn(text))){
             vm.report("请移除补充中的联系方式、订单号或登录凭据。本次未发送。")
@@ -497,7 +573,7 @@ internal class CloudPlan(val vm:MainViewModel) {
                 lock(key).withLock{
                     val current=get(key) ?: return@withLock
                     if(!canSync || current.command!=null)return@withLock
-                    if(name=="albumFill" && (replyTo==null || !current.sameReceipt(replyTo) ||
+                    if(name in setOf("albumFill","albumCached") && (replyTo==null || !current.sameReceipt(replyTo) ||
                             current.version!=replyTo.version || current.albumSerial!=replyTo.albumSerial)){
                         vm.report("配图已更新，请重新核对");return@withLock
                     }
@@ -506,7 +582,7 @@ internal class CloudPlan(val vm:MainViewModel) {
                         vm.report("问题已更新，请核对后再提交")
                         return@withLock
                     }
-                    val action=runCatching{current.withAction(name,text,interrupt)}.getOrNull()
+                    val action=runCatching{current.withAction(name,text,interrupt,artLimit)}.getOrNull()
                     if(action==null){vm.report("任务状态已改变，请核对最新进度与补充内容");return@withLock}
                     persist(action)
                     accepted()

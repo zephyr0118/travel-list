@@ -9,12 +9,12 @@ internal data class ClockRequest(val minutes:Int,val stay:Boolean=false)
 private val clockRequest=Regex(
     """(?:我|我们|这站|这里|现在|已经|想|再|预计|临时|刚刚|刚|要|还想|这次|当前站|本站|在这儿|在这里|需要|，|,|\s)*(晚了|延误了?|晚到|迟到|推迟|多逛|多待|多玩|多停留|延长|早了|早到|提前到达|提前到了?|提前)\s*(?:了|约)?\s*(半小时|一刻钟|(?:\d{1,4}|[一二两三四五六七八九十]{1,3})\s*(?:分钟|分|小时))\s*(到达了?|到了)?[。!！]?$"""
 )
-private val timingWords=Regex("晚了|延误|晚到|迟到|多逛|多待|多玩|多停留|早了|早到|提前到")
+private val timingWords=Regex("晚了|延误|晚到|迟到|多逛|多待|多玩|多停留|多游览|早了|早到|提前到")
 internal fun String.mentionsDelay()=timingWords.containsMatchIn(this)
 
 internal fun String.clockRequest():ClockRequest? {
     if(length !in 3..64)return null
-    val (verb,amount,arrived)=clockRequest.matchEntire(trim())?.destructured ?: return null
+    val (verb,amount,arrived)=clockRequest.matchEntire(trim().replace("多游览","多逛"))?.destructured ?: return null
     if(verb=="提前" && arrived.isEmpty() || verb!="提前" && arrived.isNotEmpty())return null
     val value=when(amount){
         "半小时"->30
@@ -39,6 +39,25 @@ internal fun String.clockRequest():ClockRequest? {
     }
     return ClockRequest(if(verb.startsWith("早") || verb.startsWith("提前"))-value else value,
         verb in setOf("多逛","多待","多玩","多停留","延长"))
+}
+
+/** A named visit must resolve to one scheduled identity. Never guess which
+ * of two visits to the same place should be extended. */
+internal fun Book.namedClock(words:String,dayId:String?=null):Pair<ItemEntity,ClockRequest>? {
+    if(words.length !in 5..96 || words.previewOnly())return null
+    val verb=timingWords.find(words) ?: return null
+    val name=words.take(verb.range.first).trim().removePrefix("在").trim()
+    if(name.length !in 2..50 || name.any{it in "？?！!，,、。\n"})return null
+    val request=words.substring(verb.range.first).clockRequest() ?: return null
+    val visits=route.filter{(dayId==null || dayId==it.dayId) && it.status in setOf(ItemStatus.PLANNED,ItemStatus.ACTIVE)}
+    // A branch named "旅馆（古城店）" is not a second visit to 古城.
+    // Genuine repeated stops stay ambiguous, including repeated exact names.
+    val exact=visits.filter{it.title.trim()==name}
+    val matches=exact.ifEmpty{visits.filter{
+        val site=it.title.substringBefore('(').substringBefore('（').trim()
+        name.length>=3 && name in site && !it.handlesBags() && !it.departureAnchor()
+    }}
+    return (matches.singleOrNull() ?: return null) to request
 }
 
 private val labelRequest=Regex("""(?:把)?(?:这站|这里|这个|这一站|该站|本站|当前站)?(?:的)?(?:改名|更名|名字改|名称改|修改标题|标题改|改叫)(?:为|成|叫|是)?\s*([^，。；！、,;!?？\n]{1,80})[。！!]?$""")

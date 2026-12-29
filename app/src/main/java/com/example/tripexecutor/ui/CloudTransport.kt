@@ -23,11 +23,13 @@ internal class CloudRequest(
         if("/album?" in path)require(method=="GET" && idem==null && session==null)
         if(path.endsWith("/album"))require(!legacy && (method=="GET" ||
             method=="POST" && idem!=null && body!=null && body.size<=256))
+        if(path.endsWith("/preflight"))require(!legacy && session==null && (method=="GET" && idem==null ||
+            method=="POST" && idem!=null && body!=null && body.size<=1024))
         if(path=="/places")require(method=="POST" && !legacy && body!=null && body.size<=1024)
         if(path.endsWith("/segment"))require(method=="POST" && idem!=null && body!=null && body.size<=1024)
     }
     companion object {
-        private val pathPattern=Regex("""/(?:enroll|revoke|places|plans(?:\?before=\d+(?:\.\d+)?|/pln_[0-9a-f]{32}(?:/(?:result|pause|resume|cancel|supplement|undo|segment|album(?:\?image=[0-9a-f]{64}&digest=[0-9a-f]{64})?|events\?after=\d+))?)?)""")
+        private val pathPattern=Regex("""/(?:enroll|revoke|places|plans(?:\?before=\d+(?:\.\d+)?|/pln_[0-9a-f]{32}(?:/(?:result|pause|resume|cancel|supplement|undo|segment|preflight|album(?:\?image=[0-9a-f]{64}&digest=[0-9a-f]{64})?|events\?after=\d+))?)?)""")
         private val legacyPath=Regex("""/tasks(?:/tsk_[0-9a-f]{32}(?:/(?:result|pause|resume|cancel|events\?after=\d+))?)?""")
     }
 }

@@ -3,8 +3,26 @@ package com.example.tripexecutor.domain
 import com.example.tripexecutor.data.*
 import java.time.LocalTime
 
+// Display-only, in the order supplied for this station. The empty clock
+// must never be persisted as an edited step, routed, or used for departure math.
+private val timedOrRouted=Regex("""导航|已核路线|路线已核|(?:\d+|[一二两三四五六七八九十半]+)\s*(?:分钟|小时|点钟|时许|分后|公里|米)""")
+private val serviceOnly=Regex("寄存|寄放|取行李|取包|托运|宅配|手荷物|行李柜|退房|取票柜台")
+private fun ItemEntity.followTips():List<Beat>{
+ if(editedSteps!=null || sourceVisit!=null || sourceType?.substringBefore("｜")!=ParserType.ALONG.name ||
+    poolState==PoolState.TRIP_POOL || type==ItemType.ACTIVITY && serviceOnly.containsMatchIn(title))return emptyList()
+ val tips=visitNotes()?.tips?.takeIf{it.isNotEmpty()} ?: return emptyList()
+ if(stationSources()?.restored!=false || tips.any{timedOrRouted.containsMatchIn(it.name)})return emptyList()
+ return tips.mapIndexed{i,point->
+  val detail=point.tip.takeIf{it.length<=48 && !timedOrRouted.containsMatchIn(it)}
+  val hint=listOfNotNull(point.name,detail).joinToString(" · ")
+  Beat("look.$i","",hint,"AI 看点建议 · 以现场为准")
+ }
+}
+
 /** Local pacing suggestions. Never infer an entrance, opening hour or booked service. */
 fun ItemEntity.pacing(day:DayEntity?=null,defaultZoneId:String?=null):List<Beat>{
+ val tips=followTips()
+ if(tips.isNotEmpty())return tips
  val base=clockStart(day,defaultZoneId) ?: return emptyList()
  val n=durationMinutes?.takeIf{it in 6..1440} ?: return emptyList()
  val station=dropoff ?: title

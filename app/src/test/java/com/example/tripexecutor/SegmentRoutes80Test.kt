@@ -1,11 +1,13 @@
 package com.example.tripexecutor.ui
 
 import com.example.tripexecutor.data.*
-import com.example.tripexecutor.domain.Book
+import com.example.tripexecutor.domain.*
 import java.io.File
 import java.time.OffsetDateTime
 import java.util.UUID
 import javax.crypto.spec.SecretKeySpec
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
@@ -349,6 +351,35 @@ class SegmentRoutes80Test {
         assertNull(fallback.patch("code",JsonPrimitive("interchange")).segmentLink(prior,next,null))
     }
 
+    @Test fun refreshedTaxiBelongsOnlyToRevisedDepartureAndSurvivesReload(){
+        val target=second.copy(sourceType="ALONG｜抵达打车",approach=10)
+        val original=book.copy(items=listOf(first,target))
+        val edits=original.propose(listOf(Op("stop",first.id,mapOf("durationMinutes" to "45"))),false)
+        val draft=Review(original,edits,false)
+        val revised=original.withChanges(edits)
+        val affected=original.connectionChanges(revised).routeQueue().single()
+        assertEquals(ConnectionCause.DEPARTURE,affected.cause)
+        val taxi=packet(road("taxi","2027-05-01T10:15+08:00"))
+        fun check(raw:JsonObject):ReviewedRoad{
+            val approach=requireNotNull(link.decode(job,raw))
+            return ReviewedRoad(affected,"打车",approach.line,LegRevision(0,0),null,null,
+                accessVersion=0,cloud=approach,packet=raw)
+        }
+        val accepted=draft.withRoads(listOf(check(taxi)))
+        val saved=original.withChanges(accepted.changes)
+        assertEquals(10,saved.stop(target.id)?.approach)
+        assertEquals(taxi,accepted.routePackets[target.id])
+        assertTrue(saved.stop(target.id)!!.sourceType!!.contains("不含等车"))
+        assertTrue(original.connectionChanges(saved).routeQueue().isEmpty())
+        val clock=checkNotNull(saved.stop(target.id)?.row()?.entity<ItemEntity>()?.connectionClock())
+        assertEquals(1120,clock.metres)
+        assertTrue(clock.fresh(System.currentTimeMillis()))
+        assertEquals(saved.departureSeconds(saved.stop(first.id)!!),clock.departure)
+        assertTrue(runCatching{draft.withRoads(listOf(check(packet(road("taxi")))))}.isFailure)
+        assertNull(revised.stop(target.id)?.approach)
+        assertEquals(target,original.stop(target.id))
+    }
+
     @Test fun comparisonsDoNotChangeTheSavedModeAndExpireOnTimeOrEndpointEdits() {
         val car=requireNotNull(link.decode(job,packet(road("drive"))))
         val changed=second.copy(sourceType="ALONG｜抵达驾车",approach=10)
@@ -574,6 +605,173 @@ class SegmentRoutes80Test {
         recovered.completeRevocation()
         assertFalse(encrypted.exists())
         assertTrue(runCatching{recovered.keepSegment(job,packet)}.isFailure)
+    }
+
+    @Test fun oldApprovedTripsOnlyCheckMissingOrImminentCriticalLegs(){
+        val applied=job.copy(adopted=book.trip.id,adoptedVersion=job.version)
+        val absent=link.copy(original=null)
+        fun check(j:CloudJob,b:Book,l:SegmentLink,whenMs:Long=now*1000L)=
+            b.storedChecks(j,mapOf(l.stamp to l),emptyMap(),whenMs)
+        val task=check(applied,book,absent).single()
+        assertEquals("步行",task.mode)
+        assertEquals(64,task.key.length)
+        assertTrue(check(applied,book,link).isEmpty())
+        for(other in listOf(applied.copy(routeEdition=90),applied.copy(approved=false),applied.copy(sensitive=true),
+            applied.copy(routes=false),applied.copy(userCopy=true),applied.copy(adopted=null),
+            applied.copy(decision="已撤销"),applied.copy(editedVersion=3),applied.copy(intent="revise"))){
+            assertTrue(check(other,book,absent).isEmpty())
+        }
+        for(changed in listOf(second.copy(status=ItemStatus.COMPLETED),second.copy(sourceType="手动｜抵达驾车"),
+            second.copy(title="同城另一家"),second.copy(latitude=39.89),second.copy(travelEvidence=null))){
+            assertTrue(check(applied,book.copy(items=listOf(first,changed)),absent).isEmpty())
+        }
+        val recorded=book.copy(items=listOf(first.copy(notes="个人游记"),second))
+        assertEquals(task.key,check(applied,recorded,absent).single().key)
+        val scheduled=OffsetDateTime.parse(departure).toInstant().toEpochMilli()
+        val freshJob=applied.copy(updated=scheduled/1000L-3600,created=scheduled-3_600_000L)
+        val critical=book.copy(items=listOf(first,second.copy(purchased=true)))
+        assertTrue(check(freshJob,book,link,scheduled-60_000).isEmpty())
+        assertTrue(check(freshJob,critical,link,scheduled-10_801_000).isEmpty())
+        assertEquals(0,check(freshJob,critical,link,scheduled-60_000).single().priority)
+        assertTrue(check(freshJob,critical,link,scheduled+1000).isEmpty())
+    }
+
+    @Test fun missingRouteClaimSurvivesProcessDeathAndCannotRaceOrResurrect(){
+        val applied=job.copy(adopted=book.trip.id,adoptedVersion=job.version)
+        val key=SecretKeySpec(ByteArray(32){it.toByte()},"AES")
+        val disk=CloudVault.at(folder.root,key)
+        disk.persistIdentity(CloudIdentity(disk.ensureIdentity().client,"usr_"+"2".repeat(32),"4".repeat(64)))
+        disk.stageResult(applied,buildJsonObject{put("digest",stamp)})
+        val check=book.storedChecks(applied,mapOf(link.stamp to link.copy(original=null)),emptyMap(),now*1000L).single()
+        val handles=(1..6).map{CloudVault.at(folder.root,key)}
+        val pool=java.util.concurrent.Executors.newFixedThreadPool(6)
+        try{
+            val results=handles.map{other->pool.submit<Boolean>{other.claimStoredCheck(applied,check.key)}}
+            assertEquals(1,results.count{it.get()})
+        }finally{pool.shutdownNow()}
+        assertFalse(CloudVault.at(folder.root,key).claimStoredCheck(applied,check.key))
+        val marker=File(folder.root,applied.resultKey+"-checks")
+        assertFalse(marker.readBytes().decodeToString().contains(check.key))
+        disk.options(CloudOptions(revoked=true))
+        disk.completeRevocation()
+        assertFalse(marker.exists())
+        assertTrue(runCatching{handles.first().claimStoredCheck(applied,check.key)}.isFailure)
+    }
+
+    private val reviewAt=OffsetDateTime.parse(departure).minusHours(1).toEpochSecond()
+    private val adopted=job.copy(adopted=book.trip.id,adoptedVersion=job.version,
+        created=reviewAt*1000,updated=reviewAt)
+    private val roadFact=DepartureFact("route","2027-05-01",zone,"步行约 10 分钟",1,
+        row="second",checkedAt=reviewAt,validUntil=reviewAt+900)
+    private val review=DepartureGrant(requireNotNull(adopted.remote),adopted.key,adopted.version,stamp,
+        book.trip.id,book.departureStamp(),"7".repeat(32),(reviewAt+3600)*1000,state="active",
+        facts=listOf(roadFact),stops=mapOf("first" to first.id,"second" to second.id))
+
+    /** Exercise the real leg decoder with an independent clock and an already
+     * received packet. No network transport or Android runtime is involved. */
+    private suspend fun retained(
+        grant:DepartureGrant=review,at:String=departure,
+        latest:suspend ()->Book?={book},allowed:()->Boolean={true},onWrite:(JsonObject)->Unit={}
+    ):List<JsonObject>{
+        val leg=road(whenAt=at).patch("checkedAt",JsonPrimitive(reviewAt))
+            .patch("validUntil",JsonPrimitive(reviewAt+900))
+        val answer=packet(leg)
+        val reply=buildJsonObject{
+            put("state",grant.state);put("version",grant.version);put("digest",grant.digest);put("grant",grant.grant)
+            put("facts",buildJsonArray{add(buildJsonObject{
+                put("kind","route");put("row","second");put("day","2027-05-01");put("zone",zone)
+                put("checkedAt",reviewAt);put("validUntil",reviewAt+900);put("receipt",answer)
+            })})
+        }
+        val written=mutableListOf<JsonObject>()
+        grant.retainCurrentRoads(adopted,reply,{listOf(link)},latest,allowed,
+            {onWrite(it);written.add(it)},{reviewAt*1000})
+        assertTrue(written.all{it==answer})
+        return written
+    }
+
+    @Test fun savedPreflightRequiresTheSameDirectionDayDepartureAndPermission()=runBlocking{
+        assertEquals(1,retained().size)
+        assertEquals(1,retained(review.copy(state="done")).size)
+        assertTrue(retained(at="2027-05-01T10:01+08:00").isEmpty())
+        assertTrue(retained(review.copy(stops=review.stops+("first" to second.id))).isEmpty())
+        assertTrue(retained(review.copy(facts=listOf(roadFact.copy(day="2027-05-02")))).isEmpty())
+        assertTrue(retained(review.copy(expires=reviewAt*1000)).isEmpty())
+        assertTrue(retained(review.copy(state="paused")).isEmpty())
+        assertTrue(retained(review.command("pause")).isEmpty())
+        assertTrue(retained(review.command("stop")).isEmpty())
+        var permission=true
+        assertTrue(retained(latest={permission=false;book},allowed={permission}).isEmpty())
+    }
+
+    @Test fun preflightDropsLateRepliesAfterDeleteArchiveOrReschedule()=runBlocking{
+        val day=book.days.single()
+        for(latest in listOf(null,book.copy(trip=book.trip.copy(archived=true)),
+            book.copy(days=listOf(day.copy(date="2027-05-02"))),
+            book.copy(items=listOf(first.copy(durationMinutes=65),second)),
+            book.copy(items=listOf(first,second.copy(status=ItemStatus.COMPLETED))),
+            book.copy(items=listOf(first,second.copy(status=ItemStatus.SKIPPED))),
+            book.copy(items=listOf(first,second.copy(latitude=39.89))))){
+            assertTrue(retained(latest={latest}).isEmpty())
+        }
+        val journal=book.copy(items=listOf(first.copy(notes="私人日记"),second))
+        assertEquals(1,retained(latest={journal}).size)
+    }
+
+    @Test fun pauseOrStopWinsWhileTheEarlierGetOwnsTheMonitorLock()=runBlocking{
+        val pending=PendingReviewStops()
+        for(command in listOf("pause","stop")){
+            val reading=CompletableDeferred<Unit>()
+            val resume=CompletableDeferred<Unit>()
+            val worker=launch{
+                val writes=retained(latest={reading.complete(Unit);resume.await();book},
+                    allowed={!pending.waiting(review.grant)})
+                assertTrue(writes.isEmpty())
+            }
+            kotlinx.coroutines.withTimeout(5000){reading.await()}
+            pending.submitting(review.command(command)){
+                assertTrue(pending.waiting(review.grant))
+                assertFalse(pending.waiting("other-grant"))
+                resume.complete(Unit)
+                worker.join()
+            }
+            assertFalse(pending.waiting(review.grant))
+        }
+    }
+
+    @Test fun storedRouteClaimCannotAttachAfterAChangeOfWindow(){
+        val missing=link.copy(original=null)
+        fun queue(b:Book)=b.storedChecks(adopted,mapOf(link.stamp to missing),emptyMap(),reviewAt*1000)
+        val task=queue(book).single()
+        val later=book.copy(days=listOf(book.days.single().copy(date="2027-05-02")))
+        assertTrue(task.bound(book))
+        assertFalse(task.bound(null))
+        assertFalse(task.bound(later))
+        assertFalse(task.bound(book.copy(items=listOf(first,second.copy(sourceType="手动｜抵达驾车")))))
+        assertNotEquals(task.key,queue(later).single().key)
+    }
+
+    @Test fun onlyTheCurrentPreflightRoadSurvivesARealVaultReopen()=runBlocking{
+        val key=SecretKeySpec(ByteArray(32){it.toByte()},"AES")
+        fun reopen()=CloudVault.at(folder.root,key)
+        val vault=reopen()
+        val stored=adopted.copy(created=job.created,updated=job.updated)
+        val original=buildJsonObject{put("digest",stamp)}
+        vault.persistIdentity(CloudIdentity(vault.ensureIdentity().client,"usr_"+"2".repeat(32),"4".repeat(64)))
+        vault.stageResult(stored,original)
+        val keep:(JsonObject)->Unit={vault.keepNewerSegment(stored,it)}
+        retained(latest={null},onWrite=keep)
+        retained(review.command("pause"),onWrite=keep)
+        retained(at="2027-05-01T10:01+08:00",onWrite=keep)
+        assertTrue(reopen().segments(stored).isEmpty())
+        val accepted=retained(onWrite=keep)
+        retained(onWrite=keep)
+        val disk=reopen()
+        val receipts=disk.segments(stored)
+        assertEquals(1,receipts.size)
+        assertEquals(accepted,receipts)
+        assertEquals(original,disk.readResult(stored))
+        assertEquals(1,decodeSegments(stored,listOf(link),receipts)[link.stamp]?.size)
     }
 
     @Test fun acceptedSyntheticReceiptsProvideMatchingVisitAndMode() {

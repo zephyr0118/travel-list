@@ -32,6 +32,7 @@ internal data class ScopeSwitch(val turn:Exchange,val day:DayOption,val question
  * or attachment is placed in the system saved-instance-state bundle. */
 internal class CloudDisclosure(val request:CloudPrompt,val permissions:PlannerPermissions){
     var includePreferences by mutableStateOf(request.preferences.isNotBlank())
+    var justThisTime by mutableStateOf("")
 }
 internal fun interface PlannerCall {
     suspend fun run(client:Chat,body:JsonObject,turn:Exchange,book:Book?,draw:Boolean,progress:(String)->Unit):Pair<Exchange,String>

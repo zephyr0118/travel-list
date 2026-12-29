@@ -142,6 +142,8 @@ class CloudProtocol70Test {
         val submission=freezeSubmission(seed,LocalDate.of(2026,12,27),"不赶车",null,
             notes+notes,PreparedImages(slices=listOf("abc","abc"),proof="receipt",text="截图正文"),false)
         val body=Json.parseToJsonElement(submission.body.decodeToString()).jsonObject
+        assertEquals(seed.question,body.cloudString("question"))
+        assertEquals("不赶车",body.cloudString("preferences"))
         assertEquals(2,body.cloudList("notes").size)
         assertEquals(1,body.cloudList("images").size)
         assertEquals(false,body.cloudBool("routes"))

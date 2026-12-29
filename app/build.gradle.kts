@@ -18,8 +18,8 @@ android {
         applicationId = "com.example.tripexecutor"
         minSdk = 26
         targetSdk = 35
-        versionCode = 26
-        versionName = "8.5.4"
+        versionCode = 28
+        versionName = "9.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
     }
@@ -50,7 +50,7 @@ android {
 // Isolated upgrade rehearsal only. Release numbering never follows a test flag.
 androidComponents.onVariants(androidComponents.selector().withBuildType("debug")) { variant ->
     if (providers.gradleProperty("upgradeFixture").orNull == "true") {
-        variant.outputs.forEach { it.versionCode.set(27); it.versionName.set("8.5.5") }
+        variant.outputs.forEach { it.versionCode.set(29); it.versionName.set("9.0.1") }
     }
 }
 

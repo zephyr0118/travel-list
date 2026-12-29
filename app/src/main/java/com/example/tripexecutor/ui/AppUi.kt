@@ -50,6 +50,7 @@ import java.io.File
     LaunchedEffect(id,vm.cloud.ready){
         if(vm.cloud.ready)vm.cloud.resources.resume(id)
     }
+    if(b!=null)RefreshSavedDays(vm,b)
     val page=vm.screen
     val rootTab=vm.atHomeTab
     val snack=remember { SnackbarHostState() }
@@ -162,6 +163,7 @@ import java.io.File
                     "编辑" -> EditorPage(vm,b,title)
                     else -> if(b==null) Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){ CircularProgressIndicator() }
                     else when(page) {
+                        "旅行离线包" -> OfflineTravel(vm,b)
                         "总览" -> Overview(vm,b)
                         "日程" -> Schedule(vm,b)
                         "跟走" -> Now(vm,b,true)

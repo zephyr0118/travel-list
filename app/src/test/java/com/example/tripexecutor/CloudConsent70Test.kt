@@ -13,6 +13,20 @@ class CloudConsent70Test {
         notes=emptyList(),images=emptyList(),imported=false,refresh=false,preferences="",additional=false)
     private val minimal=false to false
 
+    @Test fun oneTimeSuggestionsCannotReuseAStandingApprovalOrChangeMemory(){
+        val request=ordinary.copy(preferences="少折返")
+        val settings=CloudOptions(memory=request.preferences).allow(request,minimal)
+        val choice=checkNotNull(request.withPreferences(false,"开门后早点去"))
+        assertEquals("仅这次参考 开门后早点去",choice.preferences)
+        assertFalse(settings.permits(choice,minimal))
+        assertTrue(settings.permits(request,minimal))
+        assertEquals("少折返",settings.memory)
+        assertEquals(request,request.withPreferences(true,""))
+        assertEquals("",request.withPreferences(false,"")?.preferences)
+        assertNull(request.withPreferences(false,"用户电话 12345678900"))
+        assertNull(request.withPreferences(true,"file:///local"))
+    }
+
     @Test fun optInMemoryIsExplicitScopedAndRevocable(){
         val saved=CloudOptions(memory="爱拍日落，少换酒店")
         val restored=cloudCodec.decodeFromString<CloudOptions>(cloudCodec.encodeToString(saved))

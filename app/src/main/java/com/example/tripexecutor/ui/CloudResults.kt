@@ -24,7 +24,8 @@ internal data class CloudResult(
     val stationLinks:List<CloudSource> = emptyList(),
     val blocks:List<GuideBlock> = guide.cloudGuide(sources),
     val movedToPool:Set<String>?=null,
-    val weather:List<WeatherSnapshot> = emptyList()
+    val weather:List<WeatherSnapshot> = emptyList(),
+    val reading:List<ReadingSubject> = emptyList()
 )
 
 internal fun JsonObject.cloudRows():List<JsonObject> =
@@ -163,7 +164,20 @@ private fun JsonObject.ticketPoints(row:ParsedItem,town:String?):Pair<AtlasPoint
     fun JsonObject?.station(name:String?,city:String?):AtlasPoint?{
         if(this==null || name.isNullOrBlank() || city.isNullOrBlank() || !ticketNameMatches(name,row.service) ||
             cloudString("city").isNullOrBlank() || cloudString("role") in atlasAreaRoles || anchorRole()!=null)return null
-        return receiptPoint(row.copy(city=city),city)
+        val stationRow=row.copy(city=city)
+        val parent=cloudString("city")
+        val district=cloudString("district")?.trim()
+        // A county-level city can be the printed locality of either end.
+        // Do not substitute it for the itinerary day's parent municipality.
+        // Keep a homonym unresolved without the complete two-level match.
+        if(!city.sameReceiptArea(parent) && district?.endsWith("市")==true && city.sameReceiptArea(district)){
+            if(!town.sameReceiptArea(parent) || district.length<3 ||
+                cloudString("role")!="STATION" || cloudString("kind") !in setOf("station","railway_station","train_station") ||
+                cloudString("name")?.trim()!=name.trim() || cloudString("id").isNullOrBlank() ||
+                cloudString("source").isNullOrBlank())return null
+            return receiptPoint(stationRow,town,this@ticketPoints)
+        }
+        return receiptPoint(stationRow,city)
     }
     val city=row.city ?: town
     val arrival=(get("arrivalPoint") as? JsonObject).station(row.dropoff,cloudString("arrivalCity"))
@@ -286,7 +300,7 @@ internal fun CloudJob.decodeResult(packet:JsonObject,stored:Boolean=false):Cloud
     }
     val rows=raw.cloudRows()
     val interrupted=!legacy && packet.cloudBool("complete")==false && raw.cloudList("days").isEmpty() &&
-        (if(stored)resultStatus else status) in setOf("unknown","partial","cancelled","failed")
+        (if(stored)resultStatus else status) in setOf("unknown","partial","cancelled","failed","paused")
     val checked=runCatching{if(interrupted)null else raw.checkedDraft(travelV1=!legacy)}
     val draft=checked.getOrNull()
     val title=(draft?.tripName ?: raw.cloudString("tripName"))?.cloudMessage(180)?.ifBlank{null} ?: "云端规划"
@@ -346,7 +360,7 @@ internal fun CloudJob.decodeResult(packet:JsonObject,stored:Boolean=false):Cloud
         throw CloudFailure("未收到可阅读的日程，已保留原版本。请重新取回",true)
     return CloudResult(brief,draft,guide.ifBlank{fallback},sources,(listOfNotNull(oldChange)+packet.texts("changes")).distinct(),warnings,
         raw,packet["usage"] as? JsonObject,checkedSources,stationLinks,
-        weather=packet.travelWeather(),
+        weather=packet.travelWeather(),reading=if(legacy)emptyList() else packet.readingIndex(rows),
         movedToPool=if("movedToPool" in packet)packet.cloudList("movedToPool").mapNotNull{
             (it as? JsonPrimitive)?.takeIf{value->value.isString}?.content?.takeIf(clientId::matches)
         }.toSet() else null)

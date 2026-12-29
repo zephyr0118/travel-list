@@ -242,7 +242,14 @@ private val draftSelectionSaver=listSaver<androidx.compose.runtime.snapshots.Sna
             }
             Row(Modifier.fillMaxWidth().padding(horizontal=20.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
                 Column(Modifier.weight(1f)){
-                    Text(draft.tripName,fontWeight=FontWeight.SemiBold,fontSize=22.sp,lineHeight=29.sp,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    var fullTitle by rememberSaveable(draft.tripName){mutableStateOf(false)}
+                    var clipped by remember(draft.tripName){mutableStateOf(false)}
+                    val toggle=if(!fullTitle && !clipped)Modifier else Modifier.clickable(
+                        onClickLabel="阅读完整标题"){fullTitle=true}
+                    Text(draft.tripName,toggle,fontWeight=FontWeight.SemiBold,fontSize=22.sp,lineHeight=29.sp,
+                        maxLines=2,overflow=TextOverflow.Ellipsis,onTextLayout={clipped=it.hasVisualOverflow})
+                    if(fullTitle)AiSheet(scrollBody=true,onDismissRequest={fullTitle=false},title={Head("旅行标题")},
+                        text={Text(draft.tripName)},confirmButton={Action("收起"){fullTitle=false}})
                     Gap(4)
                     Caption(listOfNotNull(if(vm.studio.credit==ParserType.LOCAL)"离线整理" else "AI 草案",
                         draft.people?.let{"$it 人"},draft.budgetMinor?.let{"总预算 ${moneyAmount(it,draft.currency)} ${draft.currency}"},
@@ -276,7 +283,9 @@ private val draftSelectionSaver=listSaver<androidx.compose.runtime.snapshots.Sna
                     confirmButton={Action("去设置",filled=true){retry=false;vm.studio.openPreviewSettings(day)}},
                     dismissButton={Action("继续离线编辑"){retry=false}})
             }
-            DraftTimeReview(draft,today,vm.studio.credit!=ParserType.LOCAL)
+            DraftTimeReview(draft,today,vm.studio.credit!=ParserType.LOCAL,preview.takeIf{cloudJob!=null}){
+                editEntry(day to it)
+            }
         }
     },rail={
         if(!guide){

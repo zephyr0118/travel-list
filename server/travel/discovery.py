@@ -478,6 +478,8 @@ class TravelTools:
 
     def _graph(self,a,b,mode,avoid,ctx,fresh):
         identity = dict(a=scoped_waypoint(a), b=scoped_waypoint(b), mode=mode, avoid=avoid)
+        if mode=="walk" and any(p.get("precision")=="street" or p.get("id")=="w195061277" for p in (a,b)):
+            identity["walkAccess"] = [1, *[[p.get(k) for k in ("city","district","name","kind")] for p in (a,b)]]
         def calculate(limit):
             return self.atlas.route(a,b,mode,avoid_steps=avoid)
         r = self.local("route", identity, calculate, AGE[mode], fresh=fresh, priority=ctx.priority)

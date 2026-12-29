@@ -13,10 +13,10 @@ import secrets
 import sqlite3
 import time
 
-from . import design, plan, itinerary, advisories, tickets, approaches
+from . import design, plan, itinerary, advisories, tickets, approaches, reading
 from .discovery import TravelTools, scoped_waypoint
 from .localities import GATE
-from .quota import Failure
+from .quota import Failure, LIMITS
 from .gateway import public_source
 from . import edge_audit, research, anchors
 from .ledger import totals
@@ -115,7 +115,14 @@ def lodging_anchor(data, city, row, previous, *, explicit=False):
     notes = row.get("notes") or ""
     if not city or OUTSIDE_HOTEL.search(room + notes) or row.get("entryName") or row.get("exitName"):
         return None
-    if explicit and (not IN_HOTEL.search(notes) or row.get("address") or len(named.strip()) < 5):
+    # "楼内" alone refers to the immediately preceding building. Bind it
+    # only to that exact branch, never to an earlier stay across town.
+    upstairs = re.match(r"^在?楼内", notes.strip()) is not None
+    if upstairs and (row.get("type") != "FOOD" or row.get("address") or not previous
+                     or previous.get("type") != "HOTEL" or previous.get("title") != title
+                     or (previous.get("city") or city) != city or len(title.strip()) < 5):
+        return None
+    if explicit and (not (IN_HOTEL.search(notes) or upstairs) or row.get("address") or len(named.strip()) < 5):
         return None
     attached = (sep and room and row["type"] == "FOOD" and previous and previous["type"] == "HOTEL"
                 and len(named.strip()) >= 5 and IN_HOTEL.search(notes))
@@ -137,7 +144,7 @@ def lodging_anchor(data, city, row, previous, *, explicit=False):
     if len(matches) != 1:
         return None
     anchor = next(iter(matches.values()))
-    if attached and (previous.get("point") or {}).get("id") != anchor["id"]:
+    if (attached or upstairs) and (previous.get("point") or {}).get("id") != anchor["id"]:
         return None
     host = dict(anchor, precision="building", anchorFor=title)
     if anchor.get("url"):
@@ -179,17 +186,74 @@ def route_mode(row, question, previous):
     return "walk"
 
 
-def enrichment_order(data):
-    points, critical, other, details = [], [], [], []
+def route_risk(row, before):
+    """Stable tiers, independent of vendor activity and without new lookups."""
+    text = " ".join(str(row.get(k) or "") for k in ("title", "subtype", "bookingNote", "notes"))
+    if (any(row.get(k) for k in ("locked", "purchased", "fixedDeparture", "gate"))
+            or row.get("subtype") in ("rail", "flight", "ferry")
+            or re.search(r"末班|末趟|最后一班|高铁|机场|航站楼|检票|轮渡|最終便|終電", text)):
+        return 0
+    if (any(row.get(k) for k in ("lastEntry", "closingTime", "bookingNote"))
+            or row.get("fixedLevel") == "HARD" or re.search("预约|最晚入|关门", text)):
+        return 1
+    start = before.get("arrivalCity") or before.get("city")
+    if (row.get("approachMode") in ("transit", "taxi") or row["type"] in ("TRANSPORT", "TRANSIT")
+            or start and row.get("city") and start != row["city"]):
+        return 2
+    return 3
+
+
+def enrichment_order(data, edit_day=None):
+    points, routes, details = [], [[], [], [], []], []
     for d, day in enumerate(data["days"]):
+        if edit_day is not None and day.get("dayIndex") != edit_day:
+            continue
         for i, row in enumerate(day["items"]):
             points.append([d, i, 0])
             if i:
-                urgent = (any(row.get(k) for k in ("locked", "fixedDeparture", "gate", "lastEntry", "closingTime"))
-                          or row.get("approachMode") in ("transit", "taxi") or row["type"] == "TRANSPORT")
-                (critical if urgent else other).append([d, i, 1])
+                routes[route_risk(row, day["items"][i-1])].append([d, i, 1])
             details.extend([d, i, j] for j in range(2, len(PREPARE)))
-    return points + critical + other + details
+    return points + [step for group in routes for step in group] + details
+
+
+def route_update(day, index, row, count):
+    """An event describes a saved fact, never model text or a private label."""
+    route = row.get("route") or {}
+    destination = {"flight": "去机场", "rail": "去车站", "ferry": "去码头"}.get(row.get("subtype"))
+    subject = f"第{day}天" + (destination or f"第{index}站")
+    mode = {"walk": "步行", "bike": "骑行", "drive": "驾车", "transit": "公共交通",
+            "taxi": "打车（不含等车）"}.get(route.get("mode"))
+    minutes = route.get("durationMinutes")
+    if route.get("status") == "routed" and mode and type(minutes) is int and 0 < minutes <= 14400:
+        return f"{subject} · {mode}约 {minutes} 分钟，已核对 {count} 段路程"
+    if route.get("code") == "interchange":
+        return f"{subject} · 站内换乘，请另留过闸时间"
+    if route.get("code") in ("area", "need_entry", "unresolved"):
+        return f"{subject} · 出入口待核，继续检查后续安排"
+    if "route" not in row and row.get("point"):
+        return f"{subject} · 同一地点，内部步行时间待核"
+    return f"{subject} · 接驳待核，保留原计划"
+
+
+LOCAL_TOOLS_NOTE = "外部增强服务暂不可用，本次保留本地地图和已有资料，未启动额外补图。"
+TOOL_NAMES = frozenset(spec["name"] for spec in (*design.FUNCTIONS, *design.SUPPLEMENTS))
+
+
+def _tool_group(name):
+    # Unknown names, including internal workflow phases, cannot start fresh
+    # groups just by changing their spelling after a rejected call.
+    return research.group(name) if isinstance(name, str) and name in TOOL_NAMES else "invalid"
+
+
+class _LocalTools:
+    """Fail closed for this revision without unwrapping an online Atlas."""
+    policy = {"enabled": False}
+    limits = {"atlas": LIMITS["atlas"]}
+    fingerprints = ("local-cache-only",)
+
+    @staticmethod
+    def enabled(provider, operation=None):
+        return provider == "atlas"
 
 
 class Planner:
@@ -249,17 +313,38 @@ class Step:
         self.store, self.atlas, self.lease = store, atlas, lease
         self.pid, self.version, self.owner = row["id"], row["version"], row["owner"]
         self.ctx, self.payload = store.open(row["context"]), store.open(row["payload"])
+        from .input import capability_refresh, scope_preferences
+        accepted = self.payload
+        self.payload = scope_preferences(self.payload, self.ctx)
         self.result = store.open(row["result"])
         self.avoid = design.avoid_stairs(self.payload)
         self.tools = None
         factory = getattr(atlas, "tools_registry", None)
-        if factory is not None and self.payload.get("routes"):
+        if (factory is not None or self.ctx.get("localToolsOnly")) and self.payload.get("routes"):
             data = (self.result or {}).get("plan") or self.payload.get("base") or {}
             expected = sum(max(0,len(day.get("items", []))-1) for day in data.get("days", []))
-            self.tools = TravelTools(atlas, factory(), store, self.owner, self.pid, self.version,
-                                     guard=self.current, routes=bool(self.payload.get("search")), reserve=max(10, expected*2))
+            def configure(caps, online):
+                return TravelTools(atlas, caps, store, self.owner, self.pid, self.version,
+                                   guard=self.current, routes=online, reserve=max(10, expected*2))
+
+            if not self.ctx.get("localToolsOnly"):
+                try:
+                    self.tools = configure(factory(), bool(self.payload.get("search")))
+                    live = advisories.permissions(self.tools, accepted, self.ctx)
+                    self.ctx["capabilities"] = capability_refresh(accepted, self.payload, self.ctx, live)
+                except (Failure, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, OverflowError):
+                    # Optional provider configuration can be unreadable or
+                    # invalid between two leases. Do not tear down all lanes,
+                    # log provider details or silently re-enable it on restart.
+                    self.ctx["localToolsOnly"] = True
+            if self.ctx.get("localToolsOnly"):
+                self.tools = configure(_LocalTools(), False)
+                self.ctx["capabilities"] = {}
+                self.payload.pop("media", None)
+                for target in (self.ctx, self.result):
+                    if target and "notes" in target and LOCAL_TOOLS_NOTE not in target["notes"]:
+                        target["notes"].append(LOCAL_TOOLS_NOTE)
             self.atlas = self.tools
-            self.ctx["capabilities"] = advisories.permissions(self.tools,self.payload,self.ctx)
         self.enhanced = bool(self.ctx.get("capabilities", {}).get("maps") and self.tools)
         self.edge_checks = self.tools is not None
 
@@ -353,7 +438,9 @@ class Step:
 
     def start(self):
         payload, ctx = self.payload, self.ctx
-        warnings = []
+        warnings = [LOCAL_TOOLS_NOTE] if ctx.get("localToolsOnly") else []
+        if payload.get("indexUnavailable"):
+            warnings.append("地图资料暂不可用，先完成基础日程。接驳、出入口和实景图待核，未启动补图。")
         ctx["commitments"] = itinerary.commitments(self.constraints())
         selected = payload.get("notes", [])
         if len(selected)>1 and self.tools and self.tools.active("notes","compare_selected"):
@@ -419,7 +506,11 @@ class Step:
                             VALUES(?,?,?,?,'queued',?,?,?,?,?)""",
                            ("trn_"+secrets.token_hex(16), pid, self.version, phase, seq, ts, ts,
                             store.seal(data), fingerprint(spec)))
-                db.execute("UPDATE plans SET lease=NULL,expires=NULL,due=? WHERE id=?", (ts+8, pid))
+                # The capability registry can fail on this lease alone. Commit
+                # the reduced permissions atomically with the queued request.
+                fallback = store.seal(ctx) if ctx.get("localToolsOnly") else None
+                db.execute("UPDATE plans SET lease=NULL,expires=NULL,due=?,context=coalesce(?,context) WHERE id=?",
+                           (ts+8, fallback, pid))
                 store.publish(db, pid, "model_wait", "已排队，等待本次模型请求", phase)
             return
         if t["state"] == "unknown":
@@ -465,6 +556,18 @@ class Step:
         ids = [c["call_id"] for c in pending]
         if any(len(encode(c)) > 4096 for c in pending) or len(ids) != len(set(ids)):
             self.halt("tool_malformed", "工具请求无法确认，已保留当前进度", resume=False)
+            return
+        paused = research.paused_groups(ctx)
+        if paused and all(_tool_group(c.get("name")) in paused for c in pending):
+            # The previous request already closed these groups and asked for
+            # a draft. A fresh call id must not cause another paid dispatch.
+            # Keep phase, history and closed groups for one explicit resume.
+            text = plan.readable(reply["text"])
+            if not self.result and len(text) >= 85 and not text.startswith("请补充"):
+                saved = dict(excerpt=text, citations=list(plan.source_list(ctx.get("citations", []), [])))
+                self.result = self.store.recover_prose(self.store.seal(saved), self.version)
+            self.save("paused", "相同查询无新增资料，模型仍要求重复查询。已暂停，继续时将用已有资料成稿，可能产生模型费用。",
+                      state="paused", error="repeated_tools", publish=self.result is not None)
             return
         ctx["fresh"] = False
         ctx["batch"] = {"total": len(pending), "matched": 0, "progress": {}, "mapGaps": 0}
@@ -529,6 +632,11 @@ class Step:
             if result.get("status")=="matched":
                 ctx["notes"]=[w for w in ctx["notes"] if not w.startswith(f"第{index}条只有分享链接")]
                 ctx.setdefault("readNotes",[]).append(index)
+                # Keep only the pre-screened excerpt for this revision until
+                # finish. The tool history itself is discarded before repair.
+                content = advisories.safe_excerpt(result.get("content"), 1050)
+                if content and result.get("index") == index:
+                    ctx.setdefault("noteExcerpts", {})[str(index)] = content
             elif result.get("code") in ("login_required","verification_required","limited","denied","budget","circuit"):
                 ctx["stopLinks"]=True
             return
@@ -551,10 +659,13 @@ class Step:
             self.halt("replayed_tool", "同一工具调用重复出现，为避免反复计费已暂停", resume=False)
             return
         new = False
-        group = research.group(op)
+        group = _tool_group(op)
         try:
             require(isinstance(op, str) and group not in research.paused_groups(ctx), 400, "tool_paused")
             args = design.check_call(call, ctx.get('capabilities'))
+            if op == "flight":
+                require(advisories.clean_flight(args["number"]) in ctx["capabilities"]["flight"],
+                        400, "tool_not_allowed")
             cache_args = [args, self.avoid] if op in ("route", "inside") else args
             gap = research.gap_key(op, args)
             if research.exhausted(ctx, gap):
@@ -580,7 +691,6 @@ class Step:
         if batch:
             batch["matched"] += int(ready)
             progress = batch.setdefault("progress", {})
-            group = group if isinstance(op, str) and op in NAMES else "invalid"
             progress[group] = progress.get(group, False) or new
             if group == "map" and not ready:
                 batch["mapGaps"] = batch.get("mapGaps", 0) + 1
@@ -610,13 +720,34 @@ class Step:
 
     def receive(self, text, phase):
         ctx = self.ctx
-        from .clarification import parse
+        from .clarification import decidable, parse
         request = parse(text)
         if request is not None:
+            if phase == "compose" and decidable(request, self.constraints()):
+                attempts = ctx.get("conditional", 0)
+                if attempts >= 2:
+                    self.save("paused", "已按默认偏好要求成稿，模型仍反复追问。已暂停，可补充要求或继续，继续可能产生模型费用。",
+                              state="paused", error="repeated_preferences", publish=self.result is not None)
+                    return
+                ctx["conditional"] = attempts + 1
+                note = "可修改的假设 · 未指定的偏好按顺路、少折返安排，未确认的往返和日期留待核实。"
+                if note not in ctx["notes"]:
+                    ctx["notes"].append(note)
+                self.save("assumption", note)
+                return
             prompt, self.clarification = request
             self.halt(None, prompt, False, "waiting")
             return
         guide, raw, correction = plan.parse_reply(text)
+        edit_day = design.edit_day(self.payload.get("base"))
+        if edit_day is not None and isinstance(raw, dict) and isinstance(raw.get("days"), list):
+            # A proposal outside the phone's explicit scope is never applied.
+            base = self.payload["base"]
+            raw = dict(raw, days=[day for day in raw["days"] if isinstance(day,dict)
+                                  and day.get("dayIndex") == edit_day])
+            for field in ("timezone", "currency", "startDate"):
+                if field in base:
+                    raw[field] = base[field]
         is_fix = phase == "repair"
         repairing_days = bool(is_fix and self.result and self.result["plan"].get("days"))
         previous = self.result["plan"] if repairing_days else ctx.get("prior") or self.payload.get("base")
@@ -725,8 +856,11 @@ class Step:
         if self.edge_checks:
             # Preserve any inherited pre-8 cursor. New drafts resolve public
             # places and time-critical edges before spending on pictures.
-            ctx["order"] = enrichment_order(data)
-            ctx["position"] = ctx["order"].pop(0)
+            ctx["order"] = enrichment_order(data, edit_day)
+            if ctx["order"]:
+                ctx["position"] = ctx["order"].pop(0)
+            else:
+                ctx["phase"] = "finish"
             ctx.pop("photo_retry", None)
         count = len(plan.readings(data))
         msg = f"{len(data['days'])} 天 {count} 站已成稿，" + ("正在核对地点与补图" if ctx["phase"] == "enrich" else "正在保存")
@@ -910,7 +1044,8 @@ class Step:
             from .album import eligible
             if eligible(row):
                 local = self.tools.atlas if self.tools else atlas
-                found = lookup([here["id"], "local"], lambda: local.photos(here, limit=3, local_only=True))
+                count = 5 if row["type"] == "SIGHTSEEING" else 3
+                found = lookup([here["id"], "local", count], lambda: local.photos(here, limit=count, local_only=True))
                 if found.get("photos"):
                     row["photos"] = found["photos"]
                 else:
@@ -971,14 +1106,14 @@ class Step:
             ctx["phase"] = "pictures" if ctx.get("photo_retry") else "finish"
             ctx.pop("order", None)
         if op == "place":
-            self.save("map", f"第{d+1}天 · 已核对第{i+1}站的位置", publish=changed)
+            row = data["days"][d]["items"][i]
+            status = "已定位" if row.get("point") else "位置待确认"
+            self.save("map", f"第{d+1}天 · 第{i+1}站{status}", publish=changed)
         elif op == "route":
             row = data["days"][d]["items"][i]
-            if row.get("route", {}).get("status") == "routed":
-                count = sum(s.get("route", {}).get("status") == "routed" for s in plan.readings(data))
-                self.save("finding", f"已核对 {count} 段路程，正在检查第{d+1}天的衔接", publish=changed)
-            else:
-                self.save("connection", f"第{d+1}天第{i+1}站 · 已检查进出位置", publish=changed)
+            count = sum(s.get("route", {}).get("status") == "routed" for s in plan.readings(data))
+            kind = "finding" if row.get("route", {}).get("status") == "routed" else "connection"
+            self.save(kind, route_update(d+1, i+1, row, count), publish=changed)
         elif nd != d or ns < 0:
             rows = data["days"][d]["items"]
             points = sum("point" in r for r in rows)
@@ -1055,6 +1190,13 @@ class Step:
             return
         rows = plan.readings(data)
         result["notes"].extend(itinerary.correction_notes(data))
+        # Attribute a successfully read link to its original selection. Never
+        # substitute a link's publication date for an in-text date or reopen it.
+        excerpts = ctx.get("noteExcerpts", {})
+        notes = [dict(note, text=excerpts[str(n)]) if str(n) in excerpts and note.get("url")
+                 and not note.get("text") else note for n, note in enumerate(self.payload.get("notes", []), 1)]
+        if index := reading.reading_index(data, notes, ctx.get("excerpt")):
+            result["readingIndex"] = index
         if self.payload.get("routes"):
             uncertain = [r["title"] for r in rows if r.get("location", {}).get("status") in ("suggested", "ambiguous")]
             if uncertain:

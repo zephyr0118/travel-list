@@ -180,7 +180,7 @@ internal fun Book.connectionView(from:ItemEntity, to:ItemEntity, routeMode:Strin
         routeMode=="驾车" && selected=="打车"->selected
         else->routeMode ?: selected
     }
-    val time=minutes ?: plannedApproach(to)
+    val time=minutes ?: approachEvidence(from,to)?.doorMinutes
     val distance=meters?.takeIf{it>0}?.let {
         if(it<1000)"${it} 米" else String.format(Locale.ROOT,"%.1f 公里",it/1000.0)
     }

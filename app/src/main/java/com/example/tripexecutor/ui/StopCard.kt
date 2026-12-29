@@ -90,10 +90,11 @@ internal fun StationView.icon():ImageVector = when(kind) {
         !pending && (!city.isNullOrBlank() || !s.city.isNullOrBlank()))
     val lookup=remember(s,city,canLoad){if(canLoad && !pending)s.lookupKey(city) else null}
     val revision=if (canLoad) s.galleryRevision(t, city, pending) else 0L
+    val access=photoAccessEpoch(s.photoUri.takeIf{canLoad})
     // Switching the entity must also switch the remembered bitmap immediately.
     // A refresh of the same gallery can retain its cover until the next decode.
     var photo by remember(t.id,s.id,s.title,s.photoUri,s.sourceVisit,s.sourceType,s.type,s.latitude,s.longitude,
-        s.datum,s.address,s.city,s.travelEvidence,city,lookup,ticket,pending){
+        s.datum,s.address,s.city,s.travelEvidence,city,lookup,ticket,pending,access){
         // Only reuse an in-memory, credited asset. Personal and online images
         // go through the current permission and cache checks on every bind.
         val bundled=if(!canLoad || s.photoUri!=null || pending)null else {
@@ -104,8 +105,8 @@ internal fun StationView.icon():ImageVector = when(kind) {
         mutableStateOf(bundled?.let{Album.peek("$it-false")?.asImageBitmap()})
     }
     val artwork=if(canLoad && !pending && s.attachments().isEmpty())preview ?: s.illustration(t,city) else null
-    var loadedUri by remember(s.id,s.photoUri,s.title,s.latitude,s.longitude){mutableStateOf<String?>(null)}
-    if(canLoad) LaunchedEffect(s,t,city,revision) {
+    var loadedUri by remember(s.id,s.photoUri,s.title,s.latitude,s.longitude,access){mutableStateOf<String?>(null)}
+    if(canLoad && access!=null) LaunchedEffect(s,t,city,revision,access) {
         val options=withContext(Dispatchers.IO) {
             val notes=s.attachments().toSet()
             s.loadGallery(context,t,city).filter { (it.specific || s.photoUri==it.uri) && it.uri !in notes }

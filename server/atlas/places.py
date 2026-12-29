@@ -224,6 +224,31 @@ def canonical(db, supplied):
     return None
 
 
+def reviewed_walkway(db, supplied):
+    """A reviewed pedestrian street may have a longer label in a saved plan.
+
+    Match only an explicit city/name binding, not names inferred from a
+    restaurant, another street in the same district or a landmark nearby.
+    Never silently replace the saved provider point with these coordinates.
+    """
+    if (not isinstance(supplied, dict) or supplied.get("confidence") != "high" or
+            supplied.get("crs") != "WGS84" or not coords(supplied) or
+            supplied.get("kind") != "street" or supplied.get("role") != "STREET" or
+            supplied.get("precision") != "street" or not re.fullmatch(r"ext_[a-f0-9]{24}",str(supplied.get("id"))) or
+            not all(isinstance(supplied.get(k),str) and supplied[k] for k in ("city","district","name"))):
+        return
+    city, district = locality(supplied["city"]), locality(supplied["district"])
+    ident = BINDINGS.get((city, key(supplied["name"])))
+    feature = as_row(ident) if ident else None
+    if (not feature or feature["kind"] != "walkway" or locality(feature["city"]) != city or
+            not district or locality(feature["district"]) != district):
+        return
+    current = canonical(db, point(feature))
+    if (current and current["kind"] == "walkway" and current.get("pedestrianOnly") and
+            metres(coords(current),coords(supplied)) <= 200):
+        return current
+
+
 def access(db, ident, *, known=None):
     if not CODE.fullmatch(ident):
         return []

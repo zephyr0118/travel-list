@@ -1,5 +1,6 @@
 package com.example.tripexecutor.ui
 
+import com.example.tripexecutor.domain.Book
 import com.example.tripexecutor.domain.safeText
 import java.util.UUID
 import kotlinx.coroutines.*
@@ -7,8 +8,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 
-internal fun CloudJob.withAction(name:String,text:String="",interrupt:Boolean=false):CloudJob {
+internal fun CloudJob.withAction(name:String,text:String="",interrupt:Boolean=false,limit:Int?=null):CloudJob {
     require(accepted && command==null && !localOnly)
+    require(limit==null || name=="albumFill" && limit in 1..999)
     val valid=when(name) {
         "supplement"->canAdd && text.isNotBlank() && text.length<=4096 &&
             !text.personalTravelData() && !forbiddenCredential.containsMatchIn(text) && text.lineSequence().all(::safeText)
@@ -18,6 +20,7 @@ internal fun CloudJob.withAction(name:String,text:String="",interrupt:Boolean=fa
         "resume"->status=="paused" || !legacy && status=="partial"
         "albumPause"->acceptsAlbum && albumRunning
         "albumFill"->canFillSights
+        "albumCached"->canFillSights && albumState=="done" && albumSerial>0
         "albumResume"->acceptsAlbum && albumState=="paused"
         "albumCancel"->acceptsAlbum && (albumRunning || albumState=="paused")
         "delete"->!legacy && !active
@@ -31,6 +34,9 @@ internal fun CloudJob.withAction(name:String,text:String="",interrupt:Boolean=fa
         if(name in albumActions){
             put("version",version);put("digest",requireNotNull(brief).digest)
             put("action",name.removePrefix("album").lowercase())
+            if(name=="albumFill")listOfNotNull(artLimit,limit).minOrNull()?.let{
+                require(it in 1..999);put("artLimit",it)
+            }
         }
     }.toString()
     val action=CloudAction(name,UUID.randomUUID().toString(),body)
@@ -49,6 +55,8 @@ internal fun CloudJob.acknowledgeAction(packet:JsonObject):CloudJob {
         else->supplements
     }
     return next.copy(command=null,supplements=extras,allowArt=allowArt || action.name=="albumFill",
+        artLimit=if(action.name=="albumFill")Json.parseToJsonElement(action.body).jsonObject
+            .cloudLong("artLimit")?.toInt() ?: artLimit else artLimit,
         heldSupplement=if(action.name=="supplement")"" else heldSupplement)
         .trace("已确认"+action.actionLabel())
 }
@@ -72,6 +80,24 @@ internal class CloudSync(
             withContext(Dispatchers.IO){vault.persistIdentity(confirmed)}
             confirmed
         }
+    }
+
+    suspend fun checkDeparture(task:DepartureGrant):JsonObject {
+        val identity=access()
+        val reply=transport.request(task.request(),identity)
+        currentCoroutineContext().ensureActive()
+        check(vault.identity===identity)
+        return reply
+    }
+
+    /** A preflight GET may already contain the road we need. Do not send
+     * another segment request. Use exactly the manual lookup's validation
+     * and cache, with an extra guard against older or replayed readings. */
+    suspend fun retainDepartures(job:CloudJob,grant:DepartureGrant,reply:JsonObject,
+                                 readBook:suspend ()->Book?,allowed:()->Boolean){
+        grant.retainCurrentRoads(job,reply,
+            links={read(job,edits=false).bundle(job).segments.values},
+            readBook=readBook,allowed=allowed,write={vault.keepNewerSegment(job,it)})
     }
 
     suspend fun searchPublicPlace(request:CloudRequest):JsonObject {
@@ -128,7 +154,7 @@ internal class CloudSync(
                 429 -> "本次查询繁忙或已到限额，请稍后再查。"
                 else -> throw error
             }
-            throw CloudFailure(reason,true)
+            throw CloudFailure(reason,true,error.code,error.retryAfter)
         }catch(_:java.io.IOException){
             throw CloudFailure("暂未连上行程服务，已保留原路线。")
         }
@@ -139,7 +165,8 @@ internal class CloudSync(
                 "budget","limited","exhausted","busy","circuit" -> "暂时无法补查这段交通，请稍后再试。"
                 else -> if(mode=="公交")"未取得可核实的换乘方案，请向运营方核对班次。" else "暂未查到这段路线，请在地图中确认。"
             }
-            throw CloudFailure(note)
+            val limited=route.cloudString("code") in setOf("budget","limited","exhausted","busy","circuit")
+            throw CloudFailure(note,code=if(limited)429 else 0)
         }
         return reply
     }
@@ -286,7 +313,10 @@ internal class CloudSync(
                 removed()
                 return
             }
-            if(state.command?.name in albumActions && e is CloudFailure && e.code in setOf(404,409)){
+            if(state.command?.name=="albumCached" && e is CloudFailure && e.code in setOf(400,404,409)){
+                recorded(state.copy(command=null,albumFailures=0,failure="实景缓存暂无可补内容，请核对最新行程。")
+                    .trace("缓存实景未更新，保留原配图"))
+            }else if(state.command?.name in albumActions && e is CloudFailure && e.code in setOf(404,409)){
                 recorded(state.copy(command=null,albumFailures=0,failure=if(state.command?.name=="albumFill")
                     "没有可补绘的景点，或云端原稿已更新、过期。" else "").trace("配图状态已变化，正在核对"))
             }else if(state.acceptsAlbum && state.command==null && state.needsSync &&
@@ -296,4 +326,3 @@ internal class CloudSync(
         }
     }
 }
-

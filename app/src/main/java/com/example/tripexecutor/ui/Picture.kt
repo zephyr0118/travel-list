@@ -169,7 +169,7 @@ internal object Album {
     suspend fun load(ctx:Context,art:Scene,large:Boolean,uri:String?):Bitmap?=withContext(work) {
         val key="${uri?:art.name}-$large"
         val artFile=uri?.startsWith("illustration://")==true
-        if(uri!=null && !uri.startsWith("asset://") && !(if(artFile)JourneyArt.visible(uri) else canRead(ctx,uri))) {pool.remove(key);return@withContext null}
+        if(uri!=null && !uri.startsWith("asset://") && !(if(artFile)JourneyArt.visible(uri) else canRead(ctx,uri))) {evict(uri);return@withContext null}
         val report = JourneyTrace.subscriber
         pool.get(key)?.let { cached ->
             report?.invoke("bitmap-hit", 0L)
@@ -223,27 +223,45 @@ internal object Album {
         return rotated
     }
 }
+/** An already rendered personal bitmap is not proof of continued access.
+ * Drop its presentation on pause and bind again after the next resume.
+ * A full pause/resume between two frames must also change the binding. */
+@Composable internal fun photoAccessEpoch(uri:String?,watchOther:Boolean=false):Int? {
+    if(uri==null || uri.startsWith("asset://"))return 0
+    val local=uri.startsWith("content://")
+    if(!local && !watchOther)return 0
+    val owner=androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var access by remember(owner,uri){mutableStateOf<Int?>(0)}
+    DisposableEffect(owner,uri) {
+        var left=false
+        var pass=0
+        val hook=androidx.lifecycle.LifecycleEventObserver { _,ev ->
+            if(ev==androidx.lifecycle.Lifecycle.Event.ON_PAUSE){
+                left=true
+                if(local)access=null
+            }
+            if(left && ev==androidx.lifecycle.Lifecycle.Event.ON_RESUME){
+                left=false
+                pass++
+                access=pass
+            }
+        }
+        owner.lifecycle.addObserver(hook)
+        onDispose {owner.lifecycle.removeObserver(hook)}
+    }
+    return access
+}
+
 @Composable fun Picture(art:Scene,modifier:Modifier,uri:String?=null,large:Boolean=false,mark:Boolean=false) {
     val ctx=LocalContext.current.applicationContext
     val key="${art.name}-$large"
     key(art,uri,large) {
         val bundled=uri?.startsWith("asset://")==true
-        var custom by remember {mutableStateOf(if(bundled) Album.peek("$uri-$large") else null)}
+        val epoch=photoAccessEpoch(uri,watchOther=true)
+        val local=uri?.startsWith("content://")==true
+        var custom by remember(if(local)epoch else 0){mutableStateOf(if(bundled) Album.peek("$uri-$large") else null)}
         var fallback by remember {mutableStateOf(if(uri==null)Album.peek(key) ?: Album.peek("${art.name}-false") else null)}
-        var epoch by remember {mutableIntStateOf(0)}
-        if(uri!=null && !bundled) {
-            val owner=androidx.lifecycle.compose.LocalLifecycleOwner.current
-            DisposableEffect(owner) {
-                var left=false
-                val hook=androidx.lifecycle.LifecycleEventObserver { _,ev ->
-                    if(ev==androidx.lifecycle.Lifecycle.Event.ON_PAUSE)left=true
-                    if(left && ev==androidx.lifecycle.Lifecycle.Event.ON_RESUME){left=false;epoch++}
-                }
-                owner.lifecycle.addObserver(hook)
-                onDispose {owner.lifecycle.removeObserver(hook)}
-            }
-        }
-        if(!bundled || custom==null)LaunchedEffect(epoch){
+        if(epoch!=null && (!bundled || custom==null))LaunchedEffect(epoch){
             if(uri!=null)custom=Album.load(ctx,art,large,uri)
             if(custom==null && (large || fallback==null)){
                 val loaded=Album.load(ctx,art,large,null)

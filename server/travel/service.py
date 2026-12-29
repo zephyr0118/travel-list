@@ -16,6 +16,7 @@ from .store import Store, busy
 from .workflow import Planner
 from .discovery import Registry
 from .album import AlbumWorker
+from .preflight import Worker as PreflightWorker
 
 
 def serve_workers(role, workers, closing):
@@ -144,7 +145,8 @@ def main():
             httpd.serve_forever()
     else:
         workers = ([Executor(store, gateway) for _ in range(args.lanes)]
-                   if args.role == "executor" else [Planner(store, atlas), AlbumWorker(store, atlas, gateway)])
+                   if args.role == "executor" else [Planner(store, atlas), AlbumWorker(store, atlas, gateway),
+                                                     PreflightWorker(store, atlas)])
         run_worker(args.role, workers)
 
 

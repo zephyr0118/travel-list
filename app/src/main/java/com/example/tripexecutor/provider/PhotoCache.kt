@@ -18,6 +18,8 @@ private fun OpenPhoto.local(ctx: Context): File {
 }
 fun OpenPhoto.uri(ctx: Context): String = FileProvider.getUriForFile(ctx,ctx.packageName+".files",local(ctx)).toString()
 
+internal fun OpenPhoto.storedSize(ctx:Context)=if(!legacy && available(ctx,true))local(ctx).length() else 0L
+
 internal fun OpenPhoto.available(ctx: Context,verify:Boolean=false): Boolean {
     if (!image.matches(shaPattern) || !cropAllowed || !redistribution || commonsFile(page)==null) return false
     if (PhotoReview.load(ctx)?.excludes(entity,sourceHash,image)!=false) return false
@@ -74,7 +76,7 @@ internal object PhotoCache {
         return expected==actual
     }
     private const val MAX_CACHE = 160L*1024*1024
-    private const val MAX_BYTES = 3_500_000
+    internal const val MAX_BYTES = 3_500_000
     private var additions=0
     internal suspend fun accept(ctx:Context,photo:OpenPhoto,bytes:ByteArray,generation:Long):OpenPhoto {
         require(bytes.size in 1..MAX_BYTES && bytes.fingerprint()==photo.image &&
@@ -182,7 +184,9 @@ internal object PhotoCache {
         val total = files.sumOf { it.length() }
         var removed = 0L
         if (total <= budget) return 0L
+        val retained=if(budget>0)OfflinePins.protectedImages(ctx) else emptySet()
         for (file in files.sortedBy { it.lastModified() }) {
+            if(file.name in retained)continue
             val length = file.length()
             if (file.delete()) removed+=length
             if (total-removed<=budget) break
@@ -191,6 +195,7 @@ internal object PhotoCache {
     }
     /** Called only while publicWrites.clear() owns the writer. */
     fun clear(ctx: Context): Long {
+        OfflinePins.clear(ctx)
         PublicPhotoText.clear(ctx)
         synchronized(fingerprints) { fingerprints.clear() }
         return trim(ctx,0L)

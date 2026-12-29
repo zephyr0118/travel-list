@@ -32,6 +32,13 @@ class DepartureWeatherDeviceTest {
             dao.upsertItem(stop)
             check(dao.departureDays(date,date)==listOf(DepartureDay("南京",date)))
             check(dao.departureDays("2031-01-03","2031-01-06").isEmpty())
+            val shifted=stop.copy(id="next",city="东京",timezoneId="Asia/Tokyo",dateShift=1)
+            dao.upsertItem(shifted)
+            check(dao.departureDays(date,"2031-01-03")==listOf(DepartureDay("南京",date),DepartureDay("东京","2031-01-03")))
+            dao.upsertItem(stop.copy(status=ItemStatus.COMPLETED))
+            check(!eligible())
+            check(dao.departureDays("2031-01-03","2031-01-03")==listOf(DepartureDay("东京","2031-01-03")))
+            dao.deleteItem(shifted)
             for (item in listOf(stop.copy(sourceType="HTML"),stop.copy(sourceType="导入｜ALONG"),
                 stop.copy(sourceType="LOCAL"),stop.copy(sourceText="导入原文"),stop.copy(sourceVisit="原文"))) {
                 dao.upsertItem(item)

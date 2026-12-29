@@ -37,6 +37,38 @@ def examples():
 
 
 class MediaEvidence(unittest.TestCase):
+    def test_verified_alias_is_only_for_the_same_building(self):
+        source = dict(id="ext_123456", role="SUBJECT", city="南京市", district="玄武区",
+                      kind="attraction", lat=32.04761, lon=118.84146, crs="WGS84", confidence="high",
+                      name="美龄宫", parentId="ext_park")
+        target = dict(source, id="Q11609487", name="国民政府主席官邸旧址", kind="heritage", parentId=None)
+        with patch.object(media,"by_id",return_value=target), patch.object(media,"point",side_effect=lambda x:x), \
+                patch.object(media,"canonical",side_effect=lambda db,x:x):
+            self.assertEqual(media.nearby_subject(None, source), target)
+            for wrong in (dict(kind="bus_stop"), dict(city="天津市"), dict(lat=32.06), dict(role="ENTRANCE"),
+                          dict(name="美龄宫东门"), dict(district="建邺区"), dict(confidence="low"),
+                          dict(precision="building"), dict(parentId=source["id"])):
+                self.assertIsNone(media.nearby_subject(None, dict(source, **wrong)))
+
+    def test_reviewed_portrait_is_bound_to_one_file_and_not_a_general_waiver(self):
+        _,_,page=examples()
+        page.update(title="File:ZeonSiPaaiFong.jpg",pageid=104729303)
+        info=page["imageinfo"][0]
+        info.update(thumbwidth=960,thumbheight=1280,sha1="b4d1cdd9265e226dc32cc6995174f3b4e119f300")
+        name="ZeonSiPaaiFong.jpg"
+        self.assertIsNotNone(commons.credit(page,[name]))
+        info["sha1"]="2"*40
+        self.assertIsNone(commons.credit(page,[name]))
+        self.assertRegex("Scenic photo with WATERMARK.jpg",commons._NONPHOTO)
+
+    def test_reviewed_views_do_not_allow_mixing_digests_and_titles(self):
+        villa=curated.PHOTOS["Q11609487"]
+        self.assertEqual(3,len(villa.views))
+        for name,source,sha in villa.views:
+            item=dict(title=name,sourceId=source,originalSha1=sha)
+            self.assertTrue(curated.matches(villa,item))
+            self.assertFalse(curated.matches(villa,dict(item,originalSha1="f"*40)))
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

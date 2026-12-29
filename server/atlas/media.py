@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import threading
 import time
 from urllib.parse import urlsplit, parse_qsl
 
@@ -60,7 +61,17 @@ def blocked(cache: Path | None, fingerprint: str):
     return not _DIGEST.fullmatch(fingerprint) or bool(cache and (cache / "blocked" / fingerprint).exists())
 
 
+_writers = [threading.Lock() for _ in range(32)]
+
+
 def publish(cache: Path, data: bytes, fingerprint: str):
+    # A parallel repair of a corrupt file may keep a Windows read handle
+    # open across replace(). Bound the lock set independently of cache size.
+    with _writers[hash(fingerprint) % len(_writers)]:
+        _publish(cache, data, fingerprint)
+
+
+def _publish(cache: Path, data: bytes, fingerprint: str):
     if blocked(cache, fingerprint) or sha256(data).hexdigest() != fingerprint:
         raise ValueError("Invalid picture fingerprint")
     directory = cache / "media"
@@ -83,8 +94,10 @@ def publish(cache: Path, data: bytes, fingerprint: str):
             if file.stat().st_size != len(data) or sha256(file.read_bytes()).hexdigest() != fingerprint:
                 os.replace(temporary, file)
         except OSError:
-            # Some shared filesystems do not support hard links.
-            os.replace(temporary, file)
+            # Some shared filesystems do not support hard links. Another
+            # process may already have published the same immutable bytes.
+            if not file.is_file() or sha256(file.read_bytes()).hexdigest() != fingerprint:
+                os.replace(temporary, file)
         if blocked(cache, fingerprint):
             file.unlink(missing_ok=True)
             raise ValueError("Picture was withdrawn during publication")
@@ -203,13 +216,34 @@ def nearby_subject(db, supplied):
     Keep the original approach/entrance untouched. Proximity alone, a shared
     brand, or a catalogue record in a different district is not a match.
     """
-    from .places import lookup
+    from .places import lookup, reviewed_walkway
+    street = reviewed_walkway(db, supplied)
+    if street:
+        return street
     if (not isinstance(supplied, dict) or supplied.get("confidence") != "high" or
             not str(supplied.get("id", "")).startswith("ext_") or
-            supplied.get("role") not in {"SUBJECT", "AREA"} or supplied.get("parentId") or
+            supplied.get("role") not in {"SUBJECT", "AREA"} or
             supplied.get("precision") or not coords(supplied) or not supplied.get("city")):
         return None
     name = supplied.get("name", "")
+    # https://zschina.nanjing.gov.cn/fjms/jqjd/mlg/ identifies the villa's
+    # two names. The other exact local name is a bus stop. Bind images only
+    # to the reviewed building; never substitute either POI for navigation.
+    if name == "美龄宫":
+        if (locality(supplied["city"]) != locality("南京市") or supplied.get("role") != "SUBJECT" or
+                supplied.get("kind") != "attraction" or supplied.get("crs") != "WGS84" or
+                supplied.get("district") not in (None, "", "玄武区", "玄武") or
+                supplied.get("parentId") == supplied["id"]):
+            return None
+        source = by_id(db, "Q11609487")
+        target = point(source) if source else {}
+        if (target.get("name") == "国民政府主席官邸旧址" and target.get("city") == "南京市" and
+                target.get("role") == "SUBJECT" and target.get("kind") == "heritage" and
+                coords(target) and metres(coords(target), coords(supplied)) <= 35):
+            return canonical(db, target)
+        return None
+    if supplied.get("parentId"):
+        return None
     if len(name) < 3 or re.search(r"入口|出口|售票|停车|分店|酒店|车站|站台|航站|[门門口站駅]$", name):
         return None
     match = lookup(db, name, supplied["city"], district=supplied.get("district") or "")
@@ -271,7 +305,10 @@ def photos(db, root, cache, base, online, supplied, limit):
         matched, code = fetch(root, cache, base, known, online=online, limit=limit)
     if matched:
         from .selection import rank
-        matched = rank(matched, cache if base else None)[:limit]
+        from .curated import binding
+        review = binding(known)
+        matched = rank(matched, cache if base else None, feature=limit>=5,
+                       primary=review.sha1 if review else None)[:limit]
         if not matched:
             return missing("候选照片清晰度或曝光不足", "quality")
         return dict(status="matched", photos=matched, code=code, source="Wikimedia Commons",

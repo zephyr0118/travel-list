@@ -30,15 +30,18 @@ import kotlinx.coroutines.*
     scale:ContentScale=ContentScale.Crop,onRatio:((Float)->Unit)?=null,markArt:Boolean=true) {
     val ctx=LocalContext.current.applicationContext
     var attempt by remember(uri){ mutableIntStateOf(0) }
-    var failed by remember(uri,attempt){ mutableStateOf(false) }
-    val image by key(uri,attempt,large) {
+    val access=photoAccessEpoch(uri)
+    var failed by remember(uri,attempt,access){ mutableStateOf(false) }
+    val image by key(uri,attempt,large,access) {
         // Use already decoded bundled images during the first frame. User
         // and downloaded content still goes through the storage checks.
         val preview=remember { if(uri.startsWith("asset://"))
             (Album.peek("$uri-$large") ?: Album.peek("$uri-false"))?.asImageBitmap() else null }
         produceState(preview) {
-            value=Album.load(ctx,Scene.BAY,large,uri)?.asImageBitmap()
-            failed=value==null
+            if(access!=null){
+                value=Album.load(ctx,Scene.BAY,large,uri)?.asImageBitmap()
+                failed=value==null
+            }
         }
     }
     val ratioReceiver by rememberUpdatedState(onRatio)

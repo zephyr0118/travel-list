@@ -139,6 +139,45 @@ class UpgradeRehearsalTest {
         restored.pause(cancel=true)
     }
 
+    /** An isolated second debug identity. Even an intact file described by
+     * a valid test-channel manifest must not reach the system installer. */
+    @Test fun rejectOtherApkSignerWithMatchingDigest()=runBlocking {
+        Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("wrongSigner")=="yes")
+        val ctx=disposable()
+        val host=LocalHost(ctx)
+        val update=Updater(ctx,this,host::open)
+        update.pause(cancel=true)
+        update.checkNow()
+        update.waitDone()
+        val offer=checkNotNull(update.offer)
+        check(offer.versionCode==expected && offer.applicationId==ctx.packageName && offer.channel=="test")
+        val testApk=File(ctx.cacheDir,"fixture.apk")
+        val sha=java.security.MessageDigest.getInstance("SHA-256")
+        testApk.inputStream().buffered().use{input->
+            val buf=ByteArray(65536)
+            while(true){
+                val n=input.read(buf)
+                if(n<0)break
+                sha.update(buf,0,n)
+            }
+        }
+        check(testApk.length()==offer.sizeBytes && sha.digest().joinToString(""){"%02x".format(it)}==offer.sha256)
+        val pm=ctx.packageManager
+        @Suppress("DEPRECATION")
+        val flags=android.content.pm.PackageManager.GET_SIGNATURES
+        val incoming=checkNotNull(pm.getPackageArchiveInfo(testApk.path,flags))
+        val installed=pm.getPackageInfo(ctx.packageName,flags)
+        @Suppress("DEPRECATION")
+        check(incoming.packageName==ctx.packageName && incoming.versionCode==expected &&
+            incoming.versionName==offer.versionName &&
+            checkNotNull(incoming.signatures).single()!=checkNotNull(installed.signatures).single())
+        update.download()
+        update.waitDone()
+        check(host.offsets.isNotEmpty() && !update.ready && update.progress==0f)
+        check(!File(ctx.filesDir,"updates/along.part").exists() && !File(ctx.filesDir,"updates/along.apk").exists())
+        update.pause(cancel=true)
+    }
+
     @Test fun downloadAndPrompt()=runBlocking {
         val ctx=disposable()
         val activity=androidx.test.core.app.ActivityScenario.launch(MainActivity::class.java)

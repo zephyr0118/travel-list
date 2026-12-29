@@ -48,6 +48,7 @@ internal data class LegTiming(
     val includesApproach: Boolean,
     /** Upper bound on transfer time, including any unscheduled waits. */
     val travelBudget: Long?,
+    val streetOnly: Boolean = false,
 ) {
     val boarding get() = kind == StopLayout.RAIL || kind == StopLayout.AIR || kind == StopLayout.FERRY
     val destinationLabel get() = when (kind) {
@@ -73,7 +74,7 @@ internal data class LegTiming(
     }
     val margin get() = spare?.let {
         when {
-            it < 0 -> "缺 " + shortMinutes(-it)
+            it < 0 -> (if(streetOnly)"至少缺 " else "缺 ") + shortMinutes(-it)
             it == 0L -> "没有余量"
             else -> "余 " + shortMinutes(it)
         }
@@ -109,9 +110,10 @@ private fun ZonedDateTime.labelOn(reference: ZonedDateTime): String {
 internal fun Book.legTiming(
     from: ItemEntity,
     to: ItemEntity,
-    minutes: Int? = plannedApproach(to),
+    minutes: Int? = approachEvidence(from,to)?.minutes,
     late: Int = 0,
     otherEndpoint: Boolean = false,
+    streetOnly: Boolean? = null,
 ): LegTiming {
     val gap = gapTo(from, to)
     val kind = to.layout()
@@ -122,7 +124,7 @@ internal fun Book.legTiming(
     // The original plan may reserve more than the measured door-to-door ETA.
     // Apply only that difference to this exact approach, never to a comparison.
     val original = if (!otherEndpoint && minutes != null && to.preferredMode() == null)
-        to.connectionClock()?.takeIf {
+        clockFor(to)?.takeIf {
             (it.seconds + 59) / 60 == minutes && from.stationSources()?.cloudVisit == it.fromVisit &&
                 (!it.variable || it.departure == null || departureSeconds(from) == it.departure)
         } else null
@@ -142,8 +144,14 @@ internal fun Book.legTiming(
     val spare = if (travel != null && budget != null) budget - travel else null
     val latest = if (travel != null) target?.minusMinutes(travel + reserve) else null
     fun local(value: ZonedDateTime?) = if (due != null) value?.labelOn(due) else null
+    // A walk measured to the street can prove a shortfall. It cannot
+    // establish spare time or the last safe departure for reaching a door.
+    val street=!covered && !otherEndpoint && (streetOnly ?: (clockFor(to)?.let{
+        it.streetOnly && (to.preferredMode()==null || to.preferredMode()==it.mode) &&
+            from.stationSources()?.cloudVisit==it.fromVisit
+    }==true))
     return LegTiming(
-        gap, travel, local(arrival), local(target), local(latest),
-        spare, reserve, kind, needsGate, covered, budget.takeUnless { covered }
+        gap, travel, local(arrival).takeUnless{street}, local(target), local(latest).takeUnless{street},
+        spare?.takeIf{!street || it<0L}, reserve, kind, needsGate, covered, budget.takeUnless { covered }, street
     )
 }

@@ -385,7 +385,7 @@ internal fun shiftStop(vm:MainViewModel,b:Book,s:ItemEntity,dest:Int) {
             Menu("问 AI", icon = Icons.Outlined.AutoAwesome) {
                 close()
                 val prompt = when (s.type) {
-                    ItemType.FOOD -> "这家排队太久，比较两家顺路替代，先不要改行程。"
+                    ItemType.FOOD -> mealPrompt(b,s)
                     ItemType.TRANSPORT, ItemType.TRANSIT -> "这段换地铁可行吗？比较换乘、出入口和时间余量，先别改行程。"
                     else -> "时间不够怎么逛？结合下一站，比较 45 分钟和 90 分钟的走法、取舍和雨备，不确定的入口和开放信息请说明核实途径。"
                 }
@@ -393,7 +393,7 @@ internal fun shiftStop(vm:MainViewModel,b:Book,s:ItemEntity,dest:Int) {
             }
             if (place) Menu("比较替代地点", icon = Icons.Outlined.SwapHoriz) {
                 close()
-                vm.studio.open(b.trip.id, s.id, "如果不去这里，比较两处顺路替代，先别修改。")
+                vm.studio.open(b.trip.id, s.id, if(s.type==ItemType.FOOD)mealPrompt(b,s) else "如果不去这里，比较两处顺路替代，先别修改。")
             }
             if (s.status != ItemStatus.PLANNED || s.missingStopAction(b.day(s.dayId)?.primaryCity) != null) {
                 Menu("导航", icon = JourneyIcons.navigation) {

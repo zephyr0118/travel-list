@@ -558,11 +558,21 @@ def permissions(tools, payload, ctx):
             enabled["air_options"]=True
         if active("tavily","fare"):
             enabled["air_fares"]=True
-    if active("aviationstack","flight") and not NO_FLIGHT.search(question):
+    enabled.update(requested_sources(payload, ctx, question, flight=active("aviationstack","flight"),
+                                     read_note=active("notes","get_feed_detail")))
+    return enabled
+
+
+def requested_sources(payload, ctx, question, *, flight, read_note):
+    """Only current passenger instructions can select notes or flight numbers."""
+    if not payload.get("routes") or not payload.get("search"):
+        return {}
+    enabled = {}
+    if flight and not NO_FLIGHT.search(question):
         nums=confirmed_flights([question,ctx.get("excerpt","")])
         if nums:
             enabled["flight"]=nums
-    if active("notes","get_feed_detail") and READ_LINK.search(question) and not NO_READ.search(question):
+    if read_note and READ_LINK.search(question) and not NO_READ.search(question):
         selected=[n for n,r in enumerate(payload.get("notes",[]),1)
                   if not r.get("text") and mcp.selected_link(r.get("url"))]
         if selected:

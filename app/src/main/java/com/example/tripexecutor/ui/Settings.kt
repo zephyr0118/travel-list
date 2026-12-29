@@ -55,26 +55,47 @@ import android.view.WindowManager
     val tripId by vm.chosen.collectAsState()
     val provider="ALONG"
     var token by remember(provider) { mutableStateOf("") }
+    var backupNotice by remember { mutableStateOf("") }
     var merge by remember { mutableStateOf(true) }
+    var restoring by remember{mutableStateOf(false)}
+    var archiveRevision by remember{mutableIntStateOf(0)}
     val restore=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if(uri!=null) vm.runAction {
-            withContext(Dispatchers.IO) {
-                val temp=File.createTempFile("restore",".zip",ctx.cacheDir)
-                try {
-                    ctx.contentResolver.openInputStream(uri)!!.use { input -> temp.outputStream().use { input.copyTo(it) } }
-                    val before=vm.db.dao().reminders()
-                    vm.backups.restoreAll(temp,merge)
-                    before.forEach { vm.alarms.cancel(it.id) }
-                    vm.alarms.restore(vm.db.dao())
-                } finally { temp.delete() }
+        val combine=merge
+        merge=true
+        if(uri!=null && !restoring){
+            restoring=true
+            vm.runAction {
+                try{
+                    backupNotice=""
+                    var missing=0
+                    withContext(Dispatchers.IO) {
+                        val temp=File.createTempFile("restore",".zip",ctx.cacheDir)
+                        try {
+                            ctx.contentResolver.openInputStream(uri)!!.use { input -> temp.outputStream().use { input.copyTo(it) } }
+                            val before=vm.db.dao().reminders()
+                            vm.backups.restoreAll(temp,combine){missing=it}
+                            before.forEach { vm.alarms.cancel(it.id) }
+                            vm.alarms.restore(vm.db.dao())
+                        } finally { temp.delete() }
+                    }
+                    if(missing>0)backupNotice="已合并可用内容，备份中有 "+missing+" 个照片附件缺失或归属不符，原记录保留。"
+                    vm.report(backupNotice.ifEmpty{"已恢复本地备份"})
+                }finally{
+                    restoring=false
+                    if(!combine)archiveRevision++
+                }
             }
-            vm.report("已恢复本地备份")
         }
     }
     val json=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if(uri!=null) vm.runAction {
-            val id=withContext(Dispatchers.IO) { vm.backups.importTrip(ctx.contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }) }
+            var skipped=0
+            val id=withContext(Dispatchers.IO) {
+                val text=ctx.contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }
+                vm.backups.importTrip(text){skipped=it}
+            }
             vm.choose(id);vm.go("日程")
+            if(skipped>0)vm.report("已创建副本。JSON 不含原图，"+skipped+" 个照片引用无法对应本机原图。可合并完整 ZIP 找回。")
         }
     }
     Sheet {
@@ -121,11 +142,74 @@ import android.view.WindowManager
         }
         if(recover){
         Caption("完整备份含私人内容，请妥善保管。")
+        if(backupNotice.isNotEmpty())Caption(backupNotice,C.error)
         if(tripId!=null)Menu("导出当前旅行","JSON · 不含图片文件",Icons.Rounded.UploadFile) {vm.runAction {vm.chosen.value?.let {vm.files.emit(withContext(Dispatchers.IO){vm.backups.exportTrip(it)})}}}
-        Menu("全量备份","ZIP · 含可读取的附件，不含密钥、私聊和撤销历史",Icons.Rounded.Inventory2){vm.runAction {vm.files.emit(withContext(Dispatchers.IO){vm.backups.exportAll()})}}
+        Menu("全量备份","ZIP · 含可读取的附件，不含密钥、私聊、改程版本和撤销历史",Icons.Rounded.Inventory2){vm.runAction {
+            backupNotice=""
+            var skipped=0
+            val file=withContext(Dispatchers.IO){vm.backups.exportAll{skipped=it}}
+            if(skipped>0){
+                backupNotice="有 "+skipped+" 个照片附件无法读取或超过 25 MB，未写入本次备份。原记录未改动。"
+                vm.report(backupNotice)
+            }
+            vm.files.emit(file)
+        }}
         Menu("导入 JSON","创建副本",Icons.Rounded.Download){json.launch(arrayOf("application/json","text/plain"))}
         Options(mapOf("merge" to "合并","replace" to "覆盖"),if(merge)"merge" else "replace"){merge=it=="merge"}
-        Menu(if(merge)"恢复 ZIP" else "确认替换本地数据，选择 ZIP",if(merge)"保留现有旅行" else "替换会清除现有旅行的私聊和撤销历史，安全副本无法恢复它们"){restore.launch(arrayOf("application/zip","application/octet-stream"))}
+        Menu(if(merge)"恢复 ZIP" else "确认替换本地数据，选择 ZIP",
+            if(merge)"保留现有旅行、私聊、改程版本和撤销历史"
+            else "覆盖会删除原旅行的私聊、改程版本和撤销历史，安全副本无法恢复这些内容。需要保留时请选择合并。"){
+            if(!restoring)restore.launch(arrayOf("application/zip","application/octet-stream"))
+        }
+        var latest by remember{mutableStateOf<File?>(null)}
+        var pending by remember{mutableStateOf<File?>(null)}
+        var recovered by rememberSaveable{mutableStateOf<String?>(null)}
+        LaunchedEffect(archiveRevision){
+            latest=withContext(Dispatchers.IO){
+                runCatching{vm.backups.latestSafetyBackup()}.getOrNull()
+            }
+        }
+        latest?.let{file->
+            val date=remember(file){
+                val stamp=file.name.removePrefix("pre-restore-").removeSuffix(".zip").toLong()
+                Instant.ofEpochMilli(stamp).atZone(ZoneId.systemDefault())
+                    .format(java.time.format.DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm"))
+            }
+            if(recovered==file.name)Caption("已合并 "+date+" 的安全副本。")
+            else Menu("找回覆盖前的行程",date+" · 最近的本机安全副本，仅合并",Icons.Rounded.History){
+                if(!restoring)pending=file
+            }
+        }
+        pending?.let{file->
+            AiSheet(onDismissRequest={pending=null},busy=restoring,scrollBody=true,
+                title={Head("合并安全副本？")},
+                text={Caption("恢复副本里的旅行、票务、费用、照片附件、收藏和草稿。同一旅行可能出现两份。保留当前旅行和设置。安全副本不含私聊、改程版本或撤销历史。")},
+                dismissButton={Action("取消",enabled=!restoring){pending=null}},
+                confirmButton={Action("确认合并",filled=true,enabled=!restoring){
+                    if(!restoring){
+                        restoring=true
+                        vm.runAction{
+                            try{
+                                backupNotice=""
+                                var missing=0
+                                withContext(Dispatchers.IO){
+                                    vm.backups.mergeSafetyBackup(file){missing=it}
+                                    vm.alarms.restore(vm.db.dao())
+                                }
+                                recovered=file.name
+                                merge=true
+                                if(missing>0)backupNotice="已合并可用内容，旧副本中有 "+missing+" 个照片附件缺失或归属不符。"
+                                vm.report(backupNotice.ifEmpty{"已合并覆盖前的行程，当前记录保留"})
+                            }finally{
+                                pending=null
+                                restoring=false
+                                archiveRevision++
+                            }
+                        }
+                    }
+                }}
+            )
+        }
         }
         GroupHeading("关于沿途")
         PaperGroup{
@@ -180,18 +264,22 @@ import android.view.WindowManager
             }
         }
         option("查找公开地点和实景图","使用城市和公开景点名查询 Wikimedia、Openverse 等公开来源。城市天气使用城市中心坐标。关闭后仍可查看已保存的资料。",research){
-            prefs.edit().putBoolean("research",it).apply()
+            prefs.edit().putBoolean("research",it).apply{
+                if(!it)putLong("reviewEpoch",prefs.getLong("reviewEpoch",0)+1)
+            }.apply()
             if(!it)vm.researchQueue(emptyList())
         }
         if(research){
-            option("出发前核查天气","仅在网络可用、电量充足时，每约 6 小时用城市中心坐标向 Open-Meteo 查询今明后三天的出行天气。仅检查已安排的非导入行程，结果在首页和跟走中提示，不调用 AI 或修改行程。",weather){
+            option("出发前核查天气","网络和电量允许时，本机每约 6 小时用城市中心坐标向 Open-Meteo 查询今明后三天。仅检查已安排的非导入行程。已委托云端复核的日期不重复查询。",weather){
                 DepartureChecks.set(ctx,it)
             }
             if(weather)DepartureDetails(vm)
             PublicSourceStatus()
         }
-        option("自动核对公开路网","规划时按需提交公开地点坐标、出行方式和出发时间。查看行程只读已有结果和本地路网，缺少的路段可单独查询。",network){
-            prefs.edit().putBoolean("routes61",it).apply()
+        option("自动核对公开路网","规划和改程按需核对公开地点、方式和出发时间。已授权的旧行程在云端保留期内按原回执补查缺段，临行只刷新过期的关键衔接。查看和滚动不会重复查询。",network){
+            prefs.edit().putBoolean("routes61",it).apply{
+                if(!it)putLong("reviewEpoch",prefs.getLong("reviewEpoch",0)+1)
+            }.apply()
             network=it
         }
         option("在线街道","OpenFreeMap 将收到当前显示区域的地图请求。",tiles){
@@ -201,7 +289,7 @@ import android.view.WindowManager
         Action("清理公开图片缓存",Icons.Rounded.DeleteOutline){reset=true}
         if(reset)ConfirmRemoval(
             "清理已下载的公开图片？",
-            "保留个人照片、旅行资料、已选位置和应用自带图片。允许公开检索时，打开地点可重新加载公开图片。旧攻略的配图可以在攻略内手动取回。",
+            "同时移除旅行离线包的公开图片保护。保留个人照片、旅行资料、已选位置和应用自带图片。允许公开检索时，打开地点可重新加载公开图片。旧攻略的配图可以在攻略内手动取回。",
             "清理",cancel={reset=false}
         ){
             reset=false

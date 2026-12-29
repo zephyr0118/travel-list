@@ -94,6 +94,37 @@ class HTTP(unittest.TestCase):
             for name in ["resource","editor_resources"]:
                 self.assertEqual(db.execute("SELECT count(*) FROM "+name).fetchone()[0],0)
 
+    def test_index_outage_keeps_one_basic_plan_without_album_charges(self):
+        from travel.executor import Executor
+        from travel.workflow import Planner
+
+        class OfflineDirectory:
+            def health(self):
+                return {"status": "unavailable"}
+
+            def tools_registry(self):
+                raise AssertionError("offline index must not start any tools")
+
+        self.api.service.atlas = OfflineDirectory()
+        body = dict(fixture(), media="complete", artLimit=2)
+        status, ticket = self.request("POST", "/plans", body)
+        self.assertEqual(status, 202)
+        self.assertEqual(self.request("POST", "/plans", body)[1]["id"], ticket["id"])
+        gateway = FakeGateway()
+        planner, worker = Planner(self.store, self.api.service.atlas), Executor(self.store, gateway)
+        for _ in range(32):
+            if not planner.step() and not worker.step():
+                break
+        result_status, report = self.request("GET", "/plans/"+ticket["id"]+"/result")
+        self.assertEqual(result_status, 200)
+        self.assertEqual(len(gateway.sent), 1)
+        self.assertTrue(report["complete"])
+        self.assertEqual(len(report["plan"]["days"]), 2)
+        self.assertTrue(any("地图" in msg for msg in report["notes"]))
+        with self.store.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM albums").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT count(*) FROM art_calls").fetchone()[0], 0)
+
     def test_lost_ack_and_commands(self):
         status, created = self.request("POST", "/plans", fixture())
         self.assertEqual(status, 202)

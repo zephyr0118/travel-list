@@ -1,10 +1,33 @@
 package com.example.tripexecutor
 
 import com.example.tripexecutor.data.*
+import com.example.tripexecutor.domain.Delta
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Test
 
 class HabitSuggestions85Test {
+    @Test fun decisionsCountDistinctDatesAndOnlyTheManualChangeStillInThePlan(){
+        val rows=signals("打车","打车","打车").mapIndexed{i,row->row.copy(item="s"+i,planned=90)}
+        fun change(row:CheckInSignal):String{
+            val stop=buildJsonObject{
+                put("title","不能发出的私人名称")
+                put("dayId",row.day);put("durationMinutes",60)
+            }
+            return Json.encodeToString(listOf(Delta("stop",row.item!!,stop,
+                JsonObject(stop+("durationMinutes" to JsonPrimitive(90))))))
+        }
+        val manual=rows.map(::change)
+        val found=rows.suggestHabits(manual)
+        assertEquals(3,found.size)
+        assertTrue(found.last().line.contains("多留"))
+        assertFalse(found.toString().contains("私人"))
+        assertTrue(rows.map{it.copy(exception=true)}.suggestHabits(manual).isEmpty())
+        assertTrue(rows.map{it.copy(arrived=rows.first().arrived)}.suggestHabits(manual).isEmpty())
+        assertTrue(rows.map{it.copy(planned=80)}.suggestHabits(manual).none{"多留" in it.line})
+        assertTrue(rows.suggestHabits(manual.take(2)+listOf("not valid")).none{"多留" in it.line})
+    }
     private fun signals(vararg modes:String)=modes.mapIndexed{index,mode->
         val date="2026-11-0"+(index+1)
         CheckInSignal("day"+index,date+"T00:30:00Z",date+"T01:00:00Z","Asia/Shanghai",mode)

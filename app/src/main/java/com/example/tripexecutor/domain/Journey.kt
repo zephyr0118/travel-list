@@ -51,6 +51,10 @@ fun Book.expandDates(ops:List<Op>):List<Op> {
 
 fun Book.local(words:String, focus:String?, dayId:String?): Suggestions {
     words.clockRequest()?.let{return proposeClock(it,focus,dayId)}
+    namedClock(words,dayId)?.let{(visit,request)->
+        if(focus!=null && focus!=visit.id)return Suggestions(answer="选中站与描述的地点不同，请先选中"+visit.title)
+        return proposeClock(request,visit.id,dayId)
+    }
     val q=words.trim().replace("半小时","30分钟").replace("二十分钟","20分钟")
     require(safeText(q)) { "请移除网址、密钥和外部指令" }
     val day=day(dayId)
@@ -176,12 +180,13 @@ internal fun Book.shareRows(selected:String?,extended:Boolean):List<Pair<ItemEnt
     val title=if(item.type==ItemType.HOTEL) label else label+" · "+(item.boarding ?: item.title).substringBefore("订单").substringBefore("证件").replace(Regex("(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{5,}|\\d{3,}|\\S+://\\S+"),"…")
     item to ShareLine(d.dayIndex,item.startLocalTime ?: "待定",title)
 }
-fun html(lines:List<ShareLine>,picture:String="",credit:String="主题配图"):String {
+fun html(lines:List<ShareLine>,picture:String="",credit:String="主题配图",journal:Boolean=false):String {
+    val heading=if(journal)"沿途游记" else "私人路书"
     fun escape(s:String)=s.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;").replace("'","&#39;")
     return buildString {
-        append("""<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:"><title>私人路书</title><style>body{font:16px/1.65 system-ui;margin:0 auto 48px;padding:18px;max-width:640px;color:#14243c}img{display:block;width:100%;height:210px;border-radius:20px;object-fit:cover}h1{font-size:28px;margin:12px 0}a,b{color:#165ddc;margin-right:14px}a{text-decoration:none;display:inline-block;padding:8px 5px}p{display:flex;align-items:baseline;margin:0;padding:13px 0 13px 16px;border-left:2px solid #dfeafc;overflow-wrap:anywhere}b{min-width:56px;font-variant-numeric:tabular-nums}nav{white-space:nowrap;overflow:auto;position:sticky;top:0;background:white;padding:7px 0}h2{scroll-margin-top:75px;font-size:20px}small{color:#536985}</style>""")
+        append("""<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:"><title>$heading</title><style>body{font:16px/1.65 system-ui;margin:0 auto 48px;padding:18px;max-width:640px;color:#14243c}img{display:block;width:100%;height:210px;border-radius:20px;object-fit:cover}h1{font-size:28px;margin:12px 0}a,b{color:#165ddc;margin-right:14px}a{text-decoration:none;display:inline-block;padding:8px 5px}p{display:flex;align-items:baseline;margin:0;padding:13px 0 13px 16px;border-left:2px solid #dfeafc;overflow-wrap:anywhere}b{min-width:56px;font-variant-numeric:tabular-nums}nav{white-space:nowrap;overflow:auto;position:sticky;top:0;background:white;padding:7px 0}h2{scroll-margin-top:75px;font-size:20px}small{color:#536985}</style>""")
         if(picture.isNotEmpty() && picture.length<=500000 && picture.all {it in 'a'..'z'||it in 'A'..'Z'||it in '0'..'9'||it in "+/="}) append("""<img alt="${escape(credit)}" src="data:image/jpeg;base64,$picture"><small style="overflow-wrap:anywhere">${escape(credit)}</small>""")
-        append("<h1>私人路书</h1><nav>")
+        append("<h1>$heading</h1><nav>")
         val groups=lines.groupBy { it.day }
         groups.keys.forEach { append("<a href='#d$it'>D$it</a>") }
         append("</nav>")
